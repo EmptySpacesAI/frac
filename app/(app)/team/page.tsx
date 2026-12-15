@@ -1,0 +1,76 @@
+import PageHeader from "@/components/PageHeader";
+import { requireWorkspace } from "@/lib/auth/workspace";
+import { INVITATION_DAYS, listTeam } from "@/lib/workspaces";
+import TeamCard from "./Team";
+
+export const dynamic = "force-dynamic";
+
+export const metadata = { title: "Team" };
+
+export default async function TeamPage() {
+  const { workspace, session, role } = await requireWorkspace();
+  const team = await listTeam(workspace.id);
+  const members = [
+    ...team.members.map((m) => ({
+      userId: m.userId,
+      email: m.email,
+      name: m.name,
+      role: m.role,
+      since: m.since,
+      pending: false,
+      expired: false,
+    })),
+    ...team.invitations.map((i) => ({
+      userId: null,
+      email: i.email,
+      name: "",
+      role: i.role,
+      since: i.since,
+      pending: true,
+      expired: i.expired,
+    })),
+  ];
+  const people = team.members.length;
+  const live = team.invitations.filter((i) => !i.expired).length;
+
+  return (
+    <div>
+      <PageHeader
+        title="Team"
+        subtitle={`${people} ${people === 1 ? "person" : "people"} in ${workspace.name}${
+          live ? ` · ${live} invited` : ""
+        }`}
+      />
+      <TeamCard
+        workspaceId={workspace.id}
+        members={members}
+        workspaceName={workspace.name}
+        currentEmail={session.email}
+        isOwner={role === "OWNER"}
+        invitationDays={INVITATION_DAYS}
+      />
+      <dl className="mt-6 grid max-w-4xl gap-x-8 gap-y-4 text-sm sm:grid-cols-3">
+        <div>
+          <dt className="font-medium">View only</dt>
+          <dd className="mt-1 text-muted-foreground">
+            Sees every report, transaction and receipt and can download them; changes nothing. For your CPA or an
+            advisor — and their AI assistant, which can only read.
+          </dd>
+        </div>
+        <div>
+          <dt className="font-medium">Member</dt>
+          <dd className="mt-1 text-muted-foreground">
+            Sees all of the company&rsquo;s books, works in them and syncs the banks.
+          </dd>
+        </div>
+        <div>
+          <dt className="font-medium">Owner</dt>
+          <dd className="mt-1 text-muted-foreground">
+            Everything a member can, plus renaming the company, managing the team, connecting banks
+            and closing the books.
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}

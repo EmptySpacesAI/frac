@@ -1,0 +1,206 @@
+import { cache } from "react";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
+import type { Role } from "@/lib/workspaces";
+import { getSession, type SessionClaims } from "./session";
+import { devAuthBypassEnabled, DEV_BYPASS_CLAIMS } from "./constants";
+
+// Which workspace this request is operating on. Not a security boundary on its
+// own — membership is re-checked against the database on every request, so a
+// forged or stale cookie just falls back to the user's first workspace.
+export const WORKSPACE_COOKIE = "rbk_workspace";
+
+export type WorkspaceSummary = { id: string; name: string; slug: string };
+
+export type WorkspaceContext = {
+  session: SessionClaims;
+  userId: string;
+  workspace: WorkspaceSummary;
+  // Enforced by requireRenderedOwner: team, company, closing the books, banks.
+  role: Role;
+  // Every workspace the user can switch to, oldest membership first.
+  workspaces: WorkspaceSummary[];
+  db: WorkspaceDb;
+};
+
+/**
+ * Call first in every server page and every exported server action that
+ * touches the ledger — in place of requireSession(), which it includes.
+ *
+ * Redirects to /login without a valid session (or when the user has since been
+ * disabled or deleted), and to /welcome when they belong to none.
+ * Memoized per request, so the layout and the page share one lookup.
+ */
+export const requireWorkspace = cache(async (): Promise<WorkspaceContext> => {
+  // getSession, not requireSession: the user lookup below re-reads isDisabled
+  // itself, so requireSession's own check would be a second query per request.
+  const session = await getSession();
+  if (!session) redirect("/login");
+  const userId = await resolveUserId(session);
+
+  const user = await systemDb.user.findUnique({
+    where: { id: userId },
+    select: {
+      isDisabled: true,
+      memberships: {
+        select: {
+          role: true,
+          workspace: { select: { id: true, name: true, slug: true, createdByUserId: true } },
+        },
+        orderBy: { createdAt: "asc" },
+      },
+    },
+  });
+  if (!user || user.isDisabled) redirect("/login");
+  if (user.memberships.length === 0) redirect("/welcome");
+
+  // The cookie's workspace if it is one of theirs; else the oldest one they
+  // created themselves; else the oldest membership. A company someone else
+  // named must never be where a founder lands by default (M32).
+  const wanted = (await cookies()).get(WORKSPACE_COOKIE)?.value;
+  const active =
+    user.memberships.find((m) => m.workspace.id === wanted) ??
+    user.memberships.find((m) => m.workspace.createdByUserId === userId) ??
+    user.memberships[0];
+
+  const summary = ({ id, name, slug }: { id: string; name: string; slug: string }) => ({ id, name, slug });
+  return {
+    session,
+    userId,
+    workspace: summary(active.workspace),
+    role: active.role as Role,
+    workspaces: user.memberships.map((m) => summary(m.workspace)),
+    db: workspaceDb(active.workspace.id),
+  };
+});
+
+/**
+ * For server actions that act on "the current workspace" rather than on a row —
+ * saving or dropping a bank token, a sync, a new account. The page
+ * passes the workspace it was rendered for, and the action refuses if the
+ * cookie has moved since (a switch in another tab) instead of writing to a
+ * different company's books.
+ *
+ * Actions that take a row id don't need this: under another workspace's scope,
+ * that row simply isn't found.
+ */
+export async function requireRenderedWorkspace(
+  renderedWorkspaceId: unknown,
+  opts: { allowViewer?: boolean } = {}
+): Promise<{ ok: true; ctx: WorkspaceContext } | { ok: false; error: string }> {
+  const ctx = await requireWorkspace();
+  if (renderedWorkspaceId !== ctx.workspace.id) {
+    // Not a switch if the page's company is no longer one of theirs: an owner
+    // removed them while it was open (A1-23).
+    const stillMember = ctx.workspaces.some((w) => w.id === renderedWorkspaceId);
+    return {
+      ok: false,
+      error: stillMember
+        ? `You've switched to ${ctx.workspace.name} in another tab. Reload this page, then try again.`
+        : `You no longer have access to the company this page shows. Reload to carry on in ${ctx.workspace.name}.`,
+    };
+  }
+  if (ctx.role === "VIEWER" && !opts.allowViewer) return { ok: false, error: VIEW_ONLY };
+  return { ok: true, ctx };
+}
+
+/** What a viewer is told when they try to change something (S88). */
+export const VIEW_ONLY = "You can view these books but not change them. An owner can change your access on Team.";
+
+/**
+ * requireWorkspace for a server action that changes something: a viewer is
+ * refused (S88). Every action that writes calls this or one of the
+ * requireRendered* helpers first.
+ */
+export async function requireEditor(): Promise<{ ok: true; ctx: WorkspaceContext } | { ok: false; error: string }> {
+  const ctx = await requireWorkspace();
+  return ctx.role === "VIEWER" ? { ok: false, error: VIEW_ONLY } : { ok: true, ctx };
+}
+
+/**
+ * requireRenderedWorkspace plus the OWNER role. For what docs/workspaces.md says
+ * only an owner does: the company and its team, closing the books, and the bank
+ * connections (M31). `message` is the refusal, in the action's own words.
+ */
+export async function requireRenderedOwner(
+  renderedWorkspaceId: unknown,
+  message = "Only an owner can do that."
+): Promise<{ ok: true; ctx: WorkspaceContext } | { ok: false; error: string }> {
+  const ws = await requireRenderedWorkspace(renderedWorkspaceId);
+  if (!ws.ok) return ws;
+  if (ws.ctx.role !== "OWNER") return { ok: false, error: message };
+  return ws;
+}
+
+// The bypass makes its user an OWNER of every company in the database. An
+// SSH tunnel to production is localhost too, and only one blank line in a
+// tunnel's .env kept the bypass off there — so the server itself is asked:
+// not Aurora, or nothing (D1-15).
+let devDatabaseChecked: Promise<void> | null = null;
+function assertDevDatabase(): Promise<void> {
+  return (devDatabaseChecked ??= systemDb.$queryRaw<Array<{ aurora: boolean }>>`
+    SELECT to_regproc('aurora_version') IS NOT NULL AS aurora
+  `
+    .then(([row]) => {
+      if (row?.aurora !== false) {
+        throw new Error("DEV_AUTH_BYPASS is on, but this database is Aurora (a tunnel to production?). Refusing to sign in as the dev user.");
+      }
+    })
+    .catch((e) => {
+      devDatabaseChecked = null;
+      throw e;
+    }));
+}
+
+/**
+ * The User row id behind a session. That is `session.userId` — except under
+ * DEV_AUTH_BYPASS, whose synthetic identity has no row. Locally that user is
+ * given one and made a member of every workspace, so a restored production dump
+ * is browsable (and the switcher testable) without signing in. Never reachable in
+ * production: see devAuthBypassEnabled().
+ */
+export async function resolveUserId(session: SessionClaims): Promise<string> {
+  if (!(devAuthBypassEnabled() && session.userId === DEV_BYPASS_CLAIMS.userId)) {
+    return session.userId;
+  }
+  await assertDevDatabase();
+  const userId = await (devUserId ??= systemDb.user
+    .upsert({
+      where: { email: DEV_BYPASS_CLAIMS.email },
+      update: {},
+      create: { email: DEV_BYPASS_CLAIMS.email, name: DEV_BYPASS_CLAIMS.name },
+    })
+    .then((u) => u.id)
+    .catch((e) => {
+      devUserId = null;
+      throw e;
+    }));
+  // Every request, so a workspace created while the server runs shows up too.
+  const workspaces = await systemDb.workspace.findMany({ select: { id: true } });
+  await systemDb.membership
+    .createMany({
+      data: workspaces.map((w) => ({ userId, workspaceId: w.id, role: "OWNER" })),
+      skipDuplicates: true,
+    })
+    .catch((e) => {
+      // The cached row is gone — a local database restored under a running server.
+      devUserId = null;
+      throw e;
+    });
+  return userId;
+}
+
+// One in-flight upsert per process, so parallel first requests (a page plus its
+// prefetches) can't race each other on User.email.
+let devUserId: Promise<string> | null = null;
+
+export function workspaceCookieOptions() {
+  return {
+    httpOnly: true as const,
+    sameSite: "lax" as const,
+    path: "/" as const,
+    secure: process.env.NODE_ENV === "production",
+    maxAge: 60 * 60 * 24 * 365,
+  };
+}

@@ -1,0 +1,152 @@
+"use client";
+
+import { useId, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { CircleAlert, FileUp } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { ACTION_FAILED, runAction, toastError } from "@/lib/runAction";
+
+type Imported = {
+  ok: true;
+  created: number;
+  alreadyThere: number;
+  closed: number;
+  skipped: number;
+  unreadable: number;
+  transfersPaired: number;
+  errors: string[];
+};
+
+/** Past the time budget the import carries on on the server (app/api/statements). */
+type StillImporting = { ok: true; background: true };
+
+const MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Imports a CSV statement onto a bank account Frac has no feed for — SVB,
+ * Chase, Mercury before its feed is connected (lib/csvImport.ts, sweep S28). Overlapping statements are fine:
+ * a row already imported is skipped.
+ */
+export default function ImportStatementButton({ accountId, accountName }: { accountId: string; accountName: string }) {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const file = useRef<HTMLInputElement>(null);
+  const router = useRouter();
+  const id = useId();
+
+  function submit() {
+    if (pending) return;
+    const f = file.current?.files?.[0];
+    if (!f) return setError("Pick the statement's CSV file.");
+    if (f.size > MAX_BYTES) return setError("That file is over 5 MB — import it a year at a time.");
+    setError(null);
+    start(async () => {
+      const body = new FormData();
+      body.set("accountId", accountId);
+      body.set("file", f);
+      const r = await runAction(
+        async () => {
+          const res = await fetch("/api/statements", { method: "POST", body });
+          const json = (await res.json().catch(() => null)) as Imported | StillImporting | { ok: false; error: string } | null;
+          return json && typeof json.ok === "boolean" ? json : { ok: false as const, error: ACTION_FAILED };
+        },
+        { quiet: true }
+      );
+      if (!r.ok) return setError(r.error);
+      setOpen(false);
+      if ("background" in r) {
+        toast.message(`${accountName}: still importing — the rows appear as they land.`);
+        return router.refresh();
+      }
+      const parts = [
+        `${r.created} imported`,
+        r.alreadyThere ? `${r.alreadyThere} already there` : "",
+        r.transfersPaired ? `${r.transfersPaired} matched as transfers` : "",
+        r.closed ? `${r.closed} in the closed period left out` : "",
+        r.skipped ? `${r.skipped} failed or pending at the bank skipped` : "",
+        r.unreadable ? `${r.unreadable} unreadable` : "",
+      ].filter(Boolean);
+      toast.success(`${accountName}: ${parts.join(" · ")}.`);
+      // Rows that didn't book are a failure to read, not a note that fades (R-M44).
+      if (r.errors.length) toastError(r.errors.slice(0, 3).join(" ") + (r.errors.length > 3 ? ` (and ${r.errors.length - 3} more)` : ""));
+      // A fetch to a route, not an action: the fresh page doesn't come back on its own.
+      router.refresh();
+    });
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (pending) return;
+        // A refusal from the last try is not this one's.
+        if (o) setError(null);
+        setOpen(o);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button variant="outline">
+          <FileUp />
+          Import statement
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Import a statement</DialogTitle>
+          <DialogDescription>
+            A CSV from {accountName}&rsquo;s bank. Each row is booked and categorised like a bank feed&rsquo;s, and
+            matched with the other half of any transfer. Rows already imported are skipped, so statements can overlap.
+          </DialogDescription>
+        </DialogHeader>
+        <Field>
+          <FieldLabel htmlFor={id}>Statement (.csv)</FieldLabel>
+          {/* The format it needs, and why a file was refused, read with the field (R-L90). */}
+          <Input
+            id={id}
+            ref={file}
+            type="file"
+            accept=".csv,text/csv"
+            disabled={pending}
+            aria-invalid={!!error || undefined}
+            aria-describedby={error ? `${id}-hint ${id}-error` : `${id}-hint`}
+          />
+          <FieldDescription id={`${id}-hint`}>
+            Needs a header row with a date, a description, and an amount — or debit and credit — column. SVB,
+            Chase and Mercury exports work as they are.
+          </FieldDescription>
+        </Field>
+        {error && (
+          <Alert variant="destructive" id={`${id}-error`}>
+            <CircleAlert />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => !pending && setOpen(false)} aria-disabled={pending}>
+            Cancel
+          </Button>
+          {/* Not disabled while it runs, so focus stays put if it's refused (R-M60). */}
+          <Button onClick={submit} aria-disabled={pending}>
+            {pending && <Spinner />}
+            Import
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

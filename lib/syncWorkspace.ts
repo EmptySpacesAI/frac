@@ -1,0 +1,529 @@
+import type { WorkspaceDb } from "@/lib/db";
+import type { Prisma } from "@prisma/client";
+import { syncBrex, type ReportedBalance, type SyncResult } from "@/lib/sync";
+import { syncMeow, type MeowSyncResult } from "@/lib/syncMeow";
+import { syncWise, type WiseSyncResult } from "@/lib/syncWise";
+import { syncRamp, type RampSyncResult } from "@/lib/syncRamp";
+import { syncMercury, type MercurySyncResult } from "@/lib/syncMercury";
+import {
+  ensureWorkspaceSettings,
+  updateWorkspaceSettings,
+  workspaceSettings,
+  type SecretField,
+  type WorkspaceSettingsRow,
+} from "@/lib/settings";
+import { fail, publicMessage } from "@/lib/result";
+import { bankOfAccount } from "@/lib/accounts";
+import { recategorizeUncategorized } from "@/lib/categorize/recategorize";
+import { autoMatchTransfers, pairMercuryInternalTransfers } from "@/lib/transfers";
+import { rebookMercuryIoPayments } from "@/lib/rebuild";
+
+// One workspace's banks, pulled. Shared by the Integrations buttons, the
+// 12-hourly cron and the MCP tool, so the sequence — each provider, then a
+// re-categorise pass — is decided in one place.
+
+// Also the order Integrations and the Overview list them in: the cards, then the banks.
+export type SyncTarget = "brex" | "ramp" | "mercury" | "meow" | "wise";
+export const ALL_TARGETS: SyncTarget[] = ["brex", "ramp", "mercury", "meow", "wise"];
+// The order a full sync pulls them in: Mercury before Ramp, so a failed Ramp
+// payment whose money Mercury booked back in this same sync is seen as
+// settled, not reported as needing a reversal until the next one.
+const SYNC_ORDER: SyncTarget[] = ["brex", "mercury", "ramp", "meow", "wise"];
+
+// An incremental pull reaches back this far behind lastSyncAt: a bank can
+// post a row days after its date, and the externalId dedupe makes the overlap
+// free. A first sync (no lastSyncAt) pulls the history (all of Brex's,
+// Ramp's and Mercury's, ten years of Wise's, a year of Meow's); so does one
+// whose last clean pull is older than FULL_PULL_AFTER_DAYS (M16).
+const OVERLAP_DAYS = 14;
+// Meow's startTime may filter on when a transaction happened rather than when
+// it posted (unverified), and rows that aren't POSTED yet aren't stored — so a
+// deposit held longer than the overlap would fall outside every later pull.
+// A wider window costs only requests; the dedupe makes it free (A3-32).
+const MEOW_OVERLAP_DAYS = 45;
+// A Ramp charge can clear weeks after its swipe (a hotel, a car hire), and the
+// swipe is the only date Ramp filters charges on; a payment can fail days
+// after it was booked, and only a payment the pull still sees is noticed.
+const RAMP_OVERLAP_DAYS = 45;
+// Mercury filters on when a row was created and Frac books it only once it
+// posts: a card hold can stay pending for 30 business days — 47 calendar
+// days across the year-end holidays — and a booked row that Mercury later
+// reverses is only noticed while it is still in the pull. (A row that posts
+// later still, a check cashed months on, comes in by its posted date:
+// lib/syncMercury.ts → mercuryWalks.)
+const MERCURY_OVERLAP_DAYS = 60;
+const FULL_PULL_AFTER_DAYS = 90;
+
+/**
+ * Where a Wise pull starts from: the cursor, but no later than the last time
+ * Wise's balances were seen (`asOf` in the reported balances, written by every
+ * sync that finds them). From 2026-10-30 to 2026-12-14 the sync advanced the
+ * cursor on an empty balance list while booking nothing (docs/wise.md →
+ * "Personal tokens can't list balances"); this reaches back over that, and
+ * over any cursor that moves without the balances being seen. Never seen:
+ * the whole history.
+ */
+export function wiseCursor(lastSyncAt: Date | null, seenAt: Date | null): Date | null {
+  if (!lastSyncAt || !seenAt) return null;
+  return seenAt < lastSyncAt ? seenAt : lastSyncAt;
+}
+
+/** When the sync last saw a Wise balance: the latest `asOf` among the Wise ledgers' reported balances. Exported for verify:sync. */
+export async function wiseSeenAt(db: WorkspaceDb, reportedBalances: Prisma.JsonValue | null): Promise<Date | null> {
+  const reported = (reportedBalances ?? {}) as Record<string, { asOf?: unknown } | undefined>;
+  const accounts = await db.account.findMany({ where: { id: { in: Object.keys(reported) } }, select: { id: true, code: true } });
+  const seen = accounts
+    .filter((a) => bankOfAccount(a.code) === "wise")
+    .map((a) => Date.parse(String(reported[a.id]?.asOf)))
+    .filter((t) => !Number.isNaN(t));
+  return seen.length ? new Date(Math.max(...seen)) : null;
+}
+
+export function pullSince(lastSyncAt: Date | null, now = new Date(), overlapDays = OVERLAP_DAYS): Date | undefined {
+  if (!lastSyncAt) return undefined;
+  const age = now.getTime() - lastSyncAt.getTime();
+  if (age > FULL_PULL_AFTER_DAYS * 24 * 60 * 60 * 1000) return undefined;
+  return new Date(lastSyncAt.getTime() - overlapDays * 24 * 60 * 60 * 1000);
+}
+
+export type SyncSummary = {
+  brex?: SyncResult;
+  meow?: MeowSyncResult;
+  wise?: WiseSyncResult;
+  ramp?: RampSyncResult;
+  mercury?: MercurySyncResult;
+  /** Still-uncategorised lines given another go with what the workspace knows now. */
+  recategorized?: number;
+  /** Transfers between the company's own banks paired up. */
+  transfersPaired?: number;
+  /** The feed booked, but the pairing/recategorising pass after it failed (A3-22). */
+  finishError?: string;
+};
+
+export type SyncAllResult = {
+  ran: Array<{ target: SyncTarget; result: SyncSummary }>;
+  /** Connected providers whose sync threw. The others still ran. */
+  failed: Array<{ target: SyncTarget; error: string }>;
+  /** Not connected, so nothing was attempted. */
+  skipped: SyncTarget[];
+  recategorized: number;
+  transfersPaired: number;
+  /** The post-sync pass threw; the feeds themselves landed. */
+  finishError?: string;
+};
+
+/**
+ * One provider's sync, stamping its own lastSyncAt. Returns null when that
+ * provider isn't connected, so a caller can tell "nothing to do" apart from
+ * "ran and found nothing". Does not re-categorise: the caller does that once,
+ * however many providers it ran.
+ */
+export async function syncProvider(
+  db: WorkspaceDb,
+  target: SyncTarget,
+  s: WorkspaceSettingsRow
+): Promise<SyncSummary | null> {
+  // lastSyncAt is the cursor: advanced only when every fetch in the pull
+  // succeeded (fetchedThrough), so a failed feed is pulled again next time
+  // rather than skipped past (M16). So is a row that failed to book for a
+  // reason that may pass — a busy database, a rate-limited bank (S11); a row
+  // that can never book (it fails validation) doesn't hold it back.
+  //
+  // Every attempt is recorded with what went wrong, if anything (S46): the
+  // Integrations row and the Overview say so, whoever started the sync — the
+  // button, an assistant, or the twice-daily schedule.
+  //
+  // `same`: the credentials it ran with are still the saved ones. A bank
+  // disconnected while it ran had its reported balances taken out
+  // (reportedWithout); putting this sync's back would leave the books
+  // compared against a bank nobody syncs. One reconnected or repointed had
+  // its cursor reset, which this sync's mustn't overwrite either.
+  const attemptedAt = new Date();
+  try {
+    if (target === "brex") {
+      if (!s.brexUserToken) return null;
+      const brex = await syncBrex(db, s.brexUserToken, { since: pullSince(s.brexLastSyncAt) });
+      const same = await sameCredential(db, "brexUserToken", s.brexUserToken);
+      await updateWorkspaceSettings(db, {
+        ...(brex.fetchedThrough && same ? { brexLastSyncAt: brex.fetchedThrough } : {}),
+        brexLastAttemptAt: attemptedAt,
+        brexLastError: syncProblem(brex.errors),
+        ...(brex.reported && same ? { reportedBalances: await withReported(db, brex.reported) } : {}),
+      });
+      return { brex };
+    }
+    if (target === "ramp") {
+      if (!s.rampClientId || !s.rampClientSecret) return null;
+      const ramp = await syncRamp(
+        db,
+        { clientId: s.rampClientId, clientSecret: s.rampClientSecret, entityId: s.rampEntityId },
+        { since: pullSince(s.rampLastSyncAt, new Date(), RAMP_OVERLAP_DAYS) }
+      );
+      // The app or entity changing while this ran resets the cursor too
+      // (saveRampCredentials), so all three must still be the saved ones.
+      const keep =
+        ramp.fetchedThrough &&
+        (await sameCredential(db, "rampClientSecret", s.rampClientSecret)) &&
+        (await sameRampSource(db, s.rampClientId, s.rampEntityId));
+      await updateWorkspaceSettings(db, {
+        ...(keep ? { rampLastSyncAt: ramp.fetchedThrough } : {}),
+        rampLastAttemptAt: attemptedAt,
+        rampLastError: syncProblem(ramp.errors),
+      });
+      return { ramp };
+    }
+    if (target === "mercury") {
+      if (!s.mercuryApiToken) return null;
+      const mercury = await syncMercury(db, s.mercuryApiToken, {
+        since: pullSince(s.mercuryLastSyncAt, new Date(), MERCURY_OVERLAP_DAYS),
+      });
+      const same = await sameCredential(db, "mercuryApiToken", s.mercuryApiToken);
+      const keep = !!mercury.fetchedThrough && same;
+      // The IO card's whole history just booked: it is live from now on, and
+      // the payments to it booked as spend until now move onto the card, so
+      // the spend isn't counted twice (lib/rebuild.ts). After every sync
+      // while it is live, so a move that failed is tried again (R-M29); the
+      // ones that can't move are said once, when the card turns on.
+      if (mercury.cardTurnedOn && keep) await updateWorkspaceSettings(db, { mercuryCardSince: attemptedAt });
+      if ((mercury.cardTurnedOn && keep) || s.mercuryCardSince) {
+        const moved = await rebookMercuryIoPayments(db);
+        mercury.errors.push(...moved.errors, ...(mercury.cardTurnedOn ? moved.stuck : []));
+      }
+      await updateWorkspaceSettings(db, {
+        ...(keep ? { mercuryLastSyncAt: mercury.fetchedThrough } : {}),
+        mercuryLastAttemptAt: attemptedAt,
+        mercuryLastError: syncProblem(mercury.errors),
+        ...(mercury.reported && same ? { reportedBalances: await withReported(db, mercury.reported) } : {}),
+      });
+      return { mercury };
+    }
+    if (target === "wise") {
+      if (!s.wiseApiToken) return null;
+      const cursor = wiseCursor(s.wiseLastSyncAt, await wiseSeenAt(db, s.reportedBalances));
+      const wise = await syncWise(db, s.wiseApiToken, s.wiseProfileId, { since: pullSince(cursor) });
+      // The profile too: saveWiseToken resets the cursor when it changes.
+      const same =
+        (await sameCredential(db, "wiseApiToken", s.wiseApiToken)) &&
+        (await samePlain(db, { wiseProfileId: s.wiseProfileId }));
+      await updateWorkspaceSettings(db, {
+        ...(wise.fetchedThrough && same ? { wiseLastSyncAt: wise.fetchedThrough } : {}),
+        wiseLastAttemptAt: attemptedAt,
+        wiseLastError: syncProblem(wise.errors),
+        ...(wise.reported && same ? { reportedBalances: await withReported(db, wise.reported) } : {}),
+      });
+      return { wise };
+    }
+    if (!s.meowApiKey) return null;
+    const meow = await syncMeow(db, s.meowApiKey, s.meowEntityId, { since: pullSince(s.meowLastSyncAt, new Date(), MEOW_OVERLAP_DAYS) });
+    // The entity too: saveMeowKey resets the cursor when it changes.
+    const keep =
+      meow.fetchedThrough &&
+      (await sameCredential(db, "meowApiKey", s.meowApiKey)) &&
+      (await samePlain(db, { meowEntityId: s.meowEntityId }));
+    await updateWorkspaceSettings(db, {
+      ...(keep ? { meowLastSyncAt: meow.fetchedThrough } : {}),
+      meowLastAttemptAt: attemptedAt,
+      meowLastError: syncProblem(meow.errors),
+    });
+    return { meow };
+  } catch (e) {
+    // The provider threw outright (the database, usually): say so on its row
+    // too, then let the caller report it as before.
+    await updateWorkspaceSettings(db, {
+      [`${target}LastAttemptAt`]: attemptedAt,
+      [`${target}LastError`]: syncProblem([publicMessage(e, `[sync] ${target}`)]),
+    }).catch(() => {});
+    throw e;
+  }
+}
+
+/**
+ * Whether the credential a sync ran with is still the saved one. A
+ * disconnect (or new credentials) while it ran cleared the cursor; stamping
+ * it afterwards would make the next connection start from this one's
+ * history and skip everything older (A3-30).
+ */
+async function sameCredential(db: WorkspaceDb, field: SecretField, used: string): Promise<boolean> {
+  try {
+    return (await workspaceSettings(db))[field] === used;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether these plaintext settings (a Meow entity, a Wise profile) are still what a sync ran with. */
+async function samePlain(db: WorkspaceDb, used: { meowEntityId?: string | null; wiseProfileId?: string | null }): Promise<boolean> {
+  const now = await db.workspaceSettings.findFirst({ select: { meowEntityId: true, wiseProfileId: true } });
+  if (!now) return false;
+  return Object.entries(used).every(([k, v]) => (now[k as keyof typeof now] ?? null) === (v ?? null));
+}
+
+/** Whether the Ramp app and entity a sync ran with are still the saved ones (plaintext columns). */
+async function sameRampSource(db: WorkspaceDb, clientId: string, entityId: string | null): Promise<boolean> {
+  const now = await db.workspaceSettings.findFirst({ select: { rampClientId: true, rampEntityId: true } });
+  return now?.rampClientId === clientId && (now?.rampEntityId ?? null) === (entityId ?? null);
+}
+
+/** The stored reported balances with these merged in, by ledger account id (lib/reconcile.ts). */
+async function withReported(db: WorkspaceDb, reported: ReportedBalance[]): Promise<Prisma.InputJsonValue> {
+  const row = await db.workspaceSettings.findFirst({ select: { reportedBalances: true } });
+  const current = (row?.reportedBalances ?? {}) as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...current };
+  for (const r of reported) next[r.accountId] = { cents: r.cents, currency: r.currency, asOf: r.asOf };
+  return next as Prisma.InputJsonValue;
+}
+
+/**
+ * The reported balances without `target`'s accounts, for its disconnect: no
+ * sync will refresh them, and the reconciliation would go on comparing the
+ * books with the bank's figure on the day it was cut off (R-L36).
+ */
+export async function reportedWithout(db: WorkspaceDb, target: SyncTarget): Promise<{ reportedBalances?: Prisma.InputJsonValue }> {
+  const row = await db.workspaceSettings.findFirst({ select: { reportedBalances: true } });
+  const current = (row?.reportedBalances ?? {}) as Record<string, unknown>;
+  const accounts = await db.account.findMany({
+    where: { id: { in: Object.keys(current) } },
+    select: { id: true, code: true, name: true, type: true, isCash: true },
+  });
+  const gone = new Set(accounts.filter((a) => bankOfAccount(a.code, a) === target).map((a) => a.id));
+  if (gone.size === 0) return {};
+  return { reportedBalances: Object.fromEntries(Object.entries(current).filter(([id]) => !gone.has(id))) as Prisma.InputJsonValue };
+}
+
+/**
+ * A sync's errors as one sentence for a person, or null when there were none.
+ * A refused credential is said plainly — that is the failure that needs an
+ * owner, and the bank's own words for it ("401 Unauthorized on /v2/…") are
+ * not for them; anything else keeps its first message and a count.
+ */
+export function syncProblem(errors: string[]): string | null {
+  if (errors.length === 0) return null;
+  // An HTTP status on a request ("401 Unauthorized on /v2/…", "(401 on /accounts)"
+  // — every bank client's refusal reads so, lib/http.ts), not a 401 or a
+  // "forbidden" in a row's words: a "$401.00" payment, a 401(k), Mercury's
+  // changed-row notes, which carry descriptions and amounts.
+  const refused = (e: string) => /\b(401|403)\b(\s+\w+)?\s+on\s+\//.test(e);
+  // Brex's pending charges need a scope of their own: a token without it
+  // still syncs every settled row, so that is not "refused credentials".
+  const pendingOnly = (e: string) => e.startsWith("pending card expenses:");
+  if (errors.some((e) => refused(e) && !pendingOnly(e))) {
+    return "The bank refused the saved credentials — an owner needs to update them on Integrations.";
+  }
+  if (errors.every((e) => pendingOnly(e) && refused(e))) {
+    return "This Brex token can't see pending card charges, so they show once they settle. Settled transactions sync as usual.";
+  }
+  const first = errors[0].length > 240 ? `${errors[0].slice(0, 240)}…` : errors[0];
+  return errors.length === 1 ? first : `${first} (and ${errors.length - 1} more)`;
+}
+
+// One sync per workspace at a time, across every process that might run one:
+// the web task (two of them during a deploy), the cron route, the MCP tool and
+// the ops scripts. The lease is WorkspaceSettings.syncingSince, claimed with a
+// conditional UPDATE; one older than LEASE_MINUTES belongs to a sync that died
+// (a Spot reclaim mid-run) and is taken over (S43, M18). A live sync renews it
+// every RENEW_MINUTES, so a first import of years of history that outlasts
+// LEASE_MINUTES keeps it; and it is released only while it is still this
+// sync's — its value is the token — so one that lost it to a takeover doesn't
+// clear the new holder's (R-M31).
+const LEASE_MINUTES = 15;
+const RENEW_MINUTES = 5;
+
+export type Locked<T> = { busy: true } | { busy: false; value: T };
+
+/** `renewMs`: how often the lease is renewed; the verify script shortens it. */
+export async function withSyncLock<T>(
+  db: WorkspaceDb,
+  fn: () => Promise<T>,
+  renewMs = RENEW_MINUTES * 60_000
+): Promise<Locked<T>> {
+  await ensureWorkspaceSettings(db);
+  // Compared as text: the column's own rendering, exact, where a Date round
+  // trip goes through the session's time zone.
+  const claimed = await db.$queryRaw<Array<{ token: string }>>`
+    UPDATE "WorkspaceSettings" SET "syncingSince" = now()
+    WHERE "syncingSince" IS NULL OR "syncingSince" < now() - make_interval(mins => ${LEASE_MINUTES}::int)
+    RETURNING "syncingSince"::text AS token
+  `;
+  if (claimed.length !== 1) return { busy: true };
+  let token: string | null = claimed[0].token;
+  let renewing: Promise<void> = Promise.resolve();
+  const renew = setInterval(() => {
+    renewing = renewing.then(async () => {
+      if (token === null) return;
+      const held = await db.$queryRaw<Array<{ token: string }>>`
+        UPDATE "WorkspaceSettings" SET "syncingSince" = now()
+        WHERE "syncingSince"::text = ${token}
+        RETURNING "syncingSince"::text AS token
+      `.catch((e) => {
+        console.error("[sync] renewing the lease:", e);
+        return [{ token }];
+      });
+      if (held.length === 1) token = held[0].token;
+      else {
+        console.error("[sync] the lease was taken over while this sync ran");
+        token = null;
+      }
+    });
+  }, renewMs);
+  renew.unref?.();
+  try {
+    return { busy: false, value: await fn() };
+  } finally {
+    clearInterval(renew);
+    await renewing;
+    if (token !== null) {
+      await db.$executeRaw`UPDATE "WorkspaceSettings" SET "syncingSince" = NULL WHERE "syncingSince"::text = ${token}`.catch((e) =>
+        console.error("[sync] releasing the lease:", e)
+      );
+    }
+  }
+}
+
+/** When a sync of this workspace started, if one is running (a live lease); null otherwise. */
+export function syncingSince(s: { syncingSince: Date | null }): Date | null {
+  if (!s.syncingSince) return null;
+  return Date.now() - s.syncingSince.getTime() < LEASE_MINUTES * 60_000 ? s.syncingSince : null;
+}
+
+/**
+ * Waits for `work` up to `ms`, then lets it carry on alone. A first sync of a
+ * year of history runs for minutes, and the load balancer drops a request
+ * idle for 60 s, which turned the first thing a new customer saw into "That
+ * didn't go through" (S21). The caller answers "still importing" instead, and
+ * the page shows the lease until it's done. The process keeps running the
+ * work — ECS, not a serverless function that freezes after the response.
+ */
+export async function withinBudget<T>(
+  work: Promise<T>,
+  ms = 40_000
+): Promise<{ done: true; value: T } | { done: false }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<"slow">((resolve) => {
+    timer = setTimeout(() => resolve("slow"), ms);
+  });
+  const first = await Promise.race([work.then((value) => ({ value })), slow]);
+  clearTimeout(timer);
+  if (first === "slow") {
+    work.catch((e) => console.error("[sync] in the background:", e));
+    return { done: false };
+  }
+  return { done: true, value: first.value };
+}
+
+/**
+ * After the feeds. First the transfers between the company's own banks are
+ * paired — before categorising, because a paired transfer has no category
+ * line to categorise. Then anything still uncategorised gets another look: a
+ * rule learned since the last sync, a teammate added since, a vendor the
+ * table gained since — all apply to old transactions too, not just new ones.
+ */
+export async function finishSync(
+  db: WorkspaceDb
+): Promise<{ recategorized: number; transfersPaired: number }> {
+  const mercury = await pairMercuryInternalTransfers(db);
+  const { paired } = await autoMatchTransfers(db);
+  const { recategorized } = await recategorizeUncategorized(db);
+  return { recategorized, transfersPaired: mercury.paired + paired };
+}
+
+export const ALREADY_SYNCING = "A sync is already running for this company — give it a moment.";
+
+const NOT_CONNECTED: Record<SyncTarget, string> = {
+  brex: "Connect Brex first.",
+  meow: "Connect Meow first.",
+  wise: "Connect Wise first.",
+  ramp: "Connect Ramp first.",
+  mercury: "Connect Mercury first.",
+};
+
+/** One bank, then the post-sync pass — the Sync button on its card, and the MCP tool. */
+export async function syncOne(
+  db: WorkspaceDb,
+  target: SyncTarget
+): Promise<{ ok: true; result: SyncSummary } | { ok: false; error: string }> {
+  try {
+    const outcome = await withSyncLock(db, async () => {
+      const result = await syncProvider(db, target, await workspaceSettings(db));
+      if (!result) return null;
+      // The rows are booked and the cursor moved; a failure in the pass after
+      // them is said beside the result rather than replacing it (A3-22), as
+      // syncAllProviders does.
+      try {
+        Object.assign(result, await finishSync(db));
+      } catch (e) {
+        result.finishError = publicMessage(e, "[sync]");
+      }
+      return result;
+    });
+    if (outcome.busy) return { ok: false, error: ALREADY_SYNCING };
+    if (outcome.value === null) return { ok: false, error: NOT_CONNECTED[target] };
+    return { ok: true, result: outcome.value };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** Every connected bank — "Sync all". Refuses when none is connected. */
+export async function syncEverything(
+  db: WorkspaceDb
+): Promise<{ ok: true; result: SyncAllResult } | { ok: false; error: string }> {
+  try {
+    const locked = await withSyncLock(db, () => syncAllProviders(db));
+    if (locked.busy) return { ok: false, error: ALREADY_SYNCING };
+    if (locked.value.ran.length === 0 && locked.value.failed.length === 0) {
+      return { ok: false, error: "No connections to sync. Connect a provider first." };
+    }
+    return { ok: true, result: locked.value };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/**
+ * Every connected provider, in turn.
+ *
+ * Sequential, deliberately. syncWise allocates chart-of-accounts codes from a
+ * shared band — running these concurrently is the exact contention its
+ * retry-on-collision path exists to survive, not something to invite.
+ *
+ * `failed` is for a provider that throws outright. In practice every sync
+ * catches its own vendor errors and hands them back in `errors[]`, so a dead
+ * token lands in `ran`, not here — this catch is for the layer underneath
+ * them (the database write, say). One provider's infrastructure failure still
+ * can't abort the others.
+ *
+ * The settings are read again before each provider: a first import can run
+ * for minutes, and a bank disconnected (or reconnected) meanwhile must not be
+ * synced with the token it had when this started. Call it holding the lease.
+ */
+export async function syncAllProviders(db: WorkspaceDb): Promise<SyncAllResult> {
+  const out: SyncAllResult = { ran: [], failed: [], skipped: [], recategorized: 0, transfersPaired: 0 };
+  // The first read throws as it always did (a token the key can't open is
+  // the whole sync's failure); the later ones are each provider's own.
+  let first: WorkspaceSettingsRow | null = await workspaceSettings(db);
+  for (const target of SYNC_ORDER) {
+    try {
+      const s = first ?? (await workspaceSettings(db));
+      first = null;
+      const result = await syncProvider(db, target, s);
+      if (result) out.ran.push({ target, result });
+      else out.skipped.push(target);
+    } catch (e) {
+      // Infrastructure underneath the feed (a database write, a key that can't
+      // open a token): the person gets a sentence, the log gets the error.
+      out.failed.push({ target, error: publicMessage(e, "[sync]") });
+    }
+  }
+  if (out.ran.length > 0) {
+    try {
+      const done = await finishSync(db);
+      out.recategorized = done.recategorized;
+      out.transfersPaired = done.transfersPaired;
+    } catch (e) {
+      // The feeds are booked; only the pairing/recategorising pass failed.
+      // Say so rather than turning a finished sync into a blank error (M13).
+      out.finishError = publicMessage(e, "[sync]");
+    }
+  }
+  return out;
+}

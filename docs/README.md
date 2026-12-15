@@ -1,0 +1,17 @@
+# Frac's docs
+
+New here? Start with the [README](../README.md), or [run Frac yourself](quickstart.md).
+
+| | |
+|---|---|
+| [Quick start](quickstart.md) | Frac on your own machine, in one block of commands |
+| [Development](development.md) | Local setup, signing in locally, CI |
+| [Deploying](deploying.md) | Images, environment variables, the scheduled bank sync |
+| [Database](database.md) | The two roles, TLS, secrets at rest, schema changes |
+| [Workspaces and row-level security](workspaces.md) | How companies are kept apart, adding a ledger model, the admin command line |
+| [Sign-in](sign-in.md) | Google, GitHub and email, sessions, invitations |
+| [Bookkeeping](bookkeeping.md) | The categorizer, reports, closing the books, paperwork |
+| [Connected banks](banks.md) | What each feed books and how transfers are matched. Deeper notes: [Wise](wise.md), [Mercury](mercury/DECISIONS.md) |
+| [AI access (MCP)](mcp.md) | The tools, tokens and OAuth |
+| [ChatGPT plugin](chatgpt-plugin.md) | The plugin package and how it is submitted |
+| [UI](ui.md) and [brand](brand.md) | Theme, shared components, the logo kit |

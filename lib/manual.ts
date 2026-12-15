@@ -1,0 +1,209 @@
+import { Prisma } from "@prisma/client";
+import type { WorkspaceDb } from "@/lib/db";
+import { createJournalEntry, type JournalLineInput } from "@/lib/journal";
+import { lockError } from "@/lib/lock";
+import { isCashAccount, RAMP_CARD_CODE } from "@/lib/accounts";
+import { Refused, fail } from "@/lib/result";
+import { FAR_PAST } from "@/lib/period";
+import { RECLASS_PREFIX } from "@/lib/reclassify";
+import { otherSideProblem } from "@/lib/journalEdits";
+
+// What the bank feeds cannot carry, written by hand. See docs/bookkeeping.md → "The books,
+// beyond the feeds". Both take a Date already parsed by the action
+// (lib/period.ts → parseInputDate), never a string.
+
+type Created = { ok: true; id: string; repeated?: boolean } | { ok: false; error: string };
+
+/**
+ * The entry a caller already booked under `clientReference`, if any — a
+ * retried call gets it back instead of booking twice (S70). Also called after
+ * a unique-index clash, when two retries raced.
+ */
+async function alreadyBooked(db: WorkspaceDb, clientReference: string | undefined) {
+  if (!clientReference) return null;
+  return db.journalEntry.findFirst({
+    where: { clientReference },
+    select: { id: true, transaction: { select: { id: true } } },
+  });
+}
+
+// "reclass:" names a reclassification's correcting entry (lib/reclassify.ts);
+// a caller's own reference using it would be read as one.
+function referenceError(clientReference: string | undefined): string | null {
+  return clientReference?.startsWith(RECLASS_PREFIX) ? `References starting with "${RECLASS_PREFIX}" are reserved — pick another.` : null;
+}
+
+function isReferenceClash(e: unknown): boolean {
+  return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
+}
+
+/**
+ * Why a hand-entered date can't be used, or null (S51). Not before 2000 —
+ * "All time" starts there, so the balance sheet and the P&L would disagree —
+ * and not after tomorrow: a future-dated row is saved and then listed nowhere
+ * until its day comes. Tomorrow, because a founder east of UTC is already in it.
+ */
+export function manualDateError(date: Date): string | null {
+  const now = new Date();
+  if (Number.isNaN(date.getTime())) return "That isn't a date.";
+  if (date.getTime() < FAR_PAST.getTime()) return "That's before 2000 — check the year.";
+  const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 23, 59, 59, 999);
+  if (date.getTime() > tomorrow) return "That date is in the future. Add it on the day it happens.";
+  return null;
+}
+
+export type ManualEntryInput = {
+  date: Date;
+  memo: string;
+  clientReference?: string;
+  lines: Array<{ accountId: string; debitCents: number; creditCents: number; memo?: string | null }>;
+};
+
+/** The debit/credit grid: opening balances, a SAFE converting, a correction. */
+export async function createManualEntry(db: WorkspaceDb, input: ManualEntryInput): Promise<Created> {
+  const badDate = manualDateError(input.date) ?? referenceError(input.clientReference);
+  if (badDate) return { ok: false, error: badDate };
+  const before = await alreadyBooked(db, input.clientReference);
+  if (before) return { ok: true, id: before.id, repeated: true };
+  try {
+    return await db.$tx(async (tx) => {
+      const locked = await lockError(tx, input.date);
+      if (locked) throw new Refused(locked);
+      const ids = [...new Set(input.lines.map((l) => l.accountId))];
+      const accounts = await tx.account.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, code: true, name: true, isArchived: true, currency: true },
+      });
+      if (accounts.length !== ids.length) throw new Refused("One or more accounts not found.");
+      const archived = accounts.find((a) => a.isArchived);
+      if (archived) throw new Refused(`Account ${archived.code} ${archived.name} is archived.`);
+      // The grid is US dollars: a line on a foreign-currency account would
+      // carry no native amount, and the account would drift from the bank's
+      // own balance — as for addTransaction (A5-30, R-L54).
+      const foreign = accounts.find((a) => (a.currency || "USD").toUpperCase() !== "USD");
+      if (foreign) {
+        throw new Refused(`${foreign.code} ${foreign.name} holds ${foreign.currency}, and a journal entry here is in US dollars — let its feed bring the transaction in.`);
+      }
+      const je = await createJournalEntry(
+        {
+          date: input.date,
+          memo: input.memo,
+          clientReference: input.clientReference,
+          lines: input.lines.map((l) => ({
+            accountId: l.accountId,
+            debitCents: l.debitCents,
+            creditCents: l.creditCents,
+            memo: l.memo || null,
+          })),
+        },
+        tx
+      );
+      return { ok: true as const, id: je.id };
+    });
+  } catch (e) {
+    const raced = isReferenceClash(e) ? await alreadyBooked(db, input.clientReference) : null;
+    if (raced) return { ok: true, id: raced.id, repeated: true };
+    return fail(e);
+  }
+}
+
+export type AddTransactionInput = {
+  direction: "OUT" | "IN";
+  date: Date;
+  description: string;
+  amountCents: number;
+  /** A bank, the card, or 2600 Due to Founders when a founder paid personally. */
+  fundsAccountId: string;
+  /** What it was for: usually an expense or income account. */
+  categoryAccountId: string;
+  /** The caller's reference: a repeat returns the transaction already added (S70). */
+  clientReference?: string;
+};
+
+/**
+ * A transaction the feeds don't have, in founder language: money out or in,
+ * what for, from where. Books DR category / CR funds (money out) or the
+ * reverse, and records a MANUAL transaction beside the feed's, so it shows up
+ * on the Transactions page like everything else. The founder-paid case is the
+ * one that matters most: incorporation, the registered agent, the domain —
+ * paid personally before the bank account existed — land in Due to Founders
+ * until the company pays them back.
+ */
+export async function addTransaction(db: WorkspaceDb, input: AddTransactionInput): Promise<Created> {
+  const { direction, date, description, amountCents, fundsAccountId, categoryAccountId } = input;
+  if (fundsAccountId === categoryAccountId) {
+    return { ok: false, error: "Pick a different account for what it was for." };
+  }
+  const badDate = manualDateError(date) ?? referenceError(input.clientReference);
+  if (badDate) return { ok: false, error: badDate };
+  const before = await alreadyBooked(db, input.clientReference);
+  if (before?.transaction) return { ok: true, id: before.transaction.id, repeated: true };
+  if (before) return { ok: false, error: "That reference is already used by a journal entry — pick another." };
+  try {
+    return await db.$tx(async (tx) => {
+      const locked = await lockError(tx, date);
+      if (locked) throw new Refused(locked);
+      const accounts = await tx.account.findMany({
+        where: { id: { in: [fundsAccountId, categoryAccountId] }, isArchived: false },
+        select: { id: true, type: true, code: true, name: true, isCash: true, isArchived: true, currency: true },
+      });
+      const funds = accounts.find((a) => a.id === fundsAccountId);
+      const category = accounts.find((a) => a.id === categoryAccountId);
+      if (!funds || !category) throw new Refused("One or more accounts not found.");
+      // A bank (a cash account), a card or other liability, or 2600 Due to
+      // Founders — what the dialog offers. A non-cash asset is not somewhere
+      // money moves through, and the entry would have no bank side.
+      const throughMoney =
+        (funds.type === "ASSET" && isCashAccount(funds)) || funds.type === "LIABILITY";
+      if (!throughMoney) {
+        throw new Refused("Money moves through a bank, a card, or a founder — not that account.");
+      }
+      // Money onto the Ramp card is a payment, which Ramp books itself while
+      // connected (lib/syncRamp.ts): one by hand pays the card twice (R-L49).
+      // A charge by hand is offered for merging with Ramp's (lib/duplicates.ts).
+      const ontoRampCard = category.code === RAMP_CARD_CODE || (funds.code === RAMP_CARD_CODE && direction === "IN");
+      if (ontoRampCard && (await tx.workspaceSettings.findFirst({ select: { rampClientSecret: true } }))?.rampClientSecret) {
+        throw new Refused("Ramp is connected and books its card's payments itself — this would pay the card twice.");
+      }
+      // The amount is US dollars; in a foreign-currency account — either
+      // side — it would carry no native amount, and the account would drift
+      // from the bank's own balance (A5-30).
+      const foreign = [funds, category].find((a) => (a.currency || "USD").toUpperCase() !== "USD");
+      if (foreign) {
+        throw new Refused(`${foreign.name} holds ${foreign.currency}, and this takes US dollars — let its feed bring the transaction in.`);
+      }
+      // What it was for, by the rule a category pick on a feed row obeys: not
+      // a bank whose feed is connected — "SVB → Mercury" typed here counted
+      // the money twice once Mercury's feed brought its side in.
+      const problem = await otherSideProblem(tx, category, funds.id, "MANUAL");
+      if (problem) throw new Refused(problem);
+      const lines: JournalLineInput[] =
+        direction === "OUT"
+          ? [
+              { accountId: category.id, debitCents: amountCents },
+              { accountId: funds.id, creditCents: amountCents },
+            ]
+          : [
+              { accountId: funds.id, debitCents: amountCents },
+              { accountId: category.id, creditCents: amountCents },
+            ];
+      const je = await createJournalEntry({ date, memo: description, lines, clientReference: input.clientReference }, tx);
+      const t = await tx.transaction.create({
+        data: {
+          source: "MANUAL",
+          date,
+          description,
+          amountCents: direction === "OUT" ? -amountCents : amountCents,
+          rawPayload: null,
+          journalEntryId: je.id,
+        },
+        select: { id: true },
+      });
+      return { ok: true as const, id: t.id };
+    });
+  } catch (e) {
+    const raced = isReferenceClash(e) ? await alreadyBooked(db, input.clientReference) : null;
+    if (raced?.transaction) return { ok: true, id: raced.transaction.id, repeated: true };
+    return fail(e);
+  }
+}

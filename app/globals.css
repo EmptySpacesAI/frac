@@ -1,0 +1,315 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+  Theme: shadcn/ui, style "radix-vega" (the classic look, which theme builders
+  such as tweakcn design for), with a tweakcn theme applied. Every colour in the
+  app comes from these variables — use the semantic utilities (bg-background,
+  text-muted-foreground, border-border, text-positive…) rather than a palette
+  colour, so a theme change reaches everything.
+
+  To apply another tweakcn theme: `pnpm dlx shadcn@latest add <its /r/themes
+  URL>`, which rewrites the values below and leaves the rest of this file
+  alone. The web fonts are self-hosted through next/font in app/layout.tsx,
+  which sets --font-chakra-petch and --font-plex-mono; the font-* stacks below
+  read those. A theme naming other fonts: change the
+  imports in layout.tsx and the heading, sans, mono and serif stacks in
+  @theme inline. tweakcn also writes --font-* copies into :root and .dark:
+  delete them — not inert, they're what a runtime var(--font-sans) finds,
+  with family names next/font never registers (R-M52). Leave the
+  --color-brand pair alone: it is the product's logo (components/Brand.tsx),
+  not the theme.
+
+  Beyond shadcn's set, books has four of its own:
+    --positive  money in, success, a balanced entry
+    --negative  money out, errors that aren't destructive actions
+    --warning   needs attention (uncategorized, unbalanced, unmatched)
+    --scrim     the dimmed page behind a dialog or sheet
+*/
+/* The Empty Spaces core palette (from its website): Ink #151515, Paper #FAFAF6,
+   Flame #FA520F (the action colour: buttons, focus, the active nav item's
+   tint), Rebase Green #2AB857 (money in; deepened in light mode, where the
+   palette green is 2.6:1 on white). Teal and Sun belong to the main product
+   and stay out. Flame carries Ink text, never white (white on Flame is 3.3:1),
+   and is never used for text itself. */
+:root {
+  --card: oklch(1.0000 0 0);
+  --card-foreground: oklch(0.1957 0 0);
+  --popover: oklch(1.0000 0 0);
+  --popover-foreground: oklch(0.1957 0 0);
+  --primary: oklch(0.6649 0.2141 37.64);
+  --primary-foreground: oklch(0.1957 0 0);
+  --secondary: oklch(0.9512 0.0080 98.88);
+  --secondary-foreground: oklch(0.1957 0 0);
+  --muted: oklch(0.9512 0.0080 98.88);
+  /* 0.50 L: secondary text on the tinted surfaces it sits on — table header
+     rows (muted/50), tab lists and selected rows (muted) — needs 4.5:1, and
+     0.5555 measured 4.1–4.4 there (D2-10). */
+  --muted-foreground: oklch(0.5000 0 0);
+  --accent: oklch(0.9512 0.0080 98.88);
+  --accent-foreground: oklch(0.1957 0 0);
+  /* Destructive is only ever text (alerts, Delete buttons on a /10 tint), so
+     it takes --negative's value: 6.1:1 on the card, where the theme's red was
+     3.8:1 (sweep S14). */
+  --destructive: oklch(0.514 0.222 16.935);
+  --border: oklch(0.3211 0 0);
+  /* A text input's only visible edge, 3:1 against the card (M47). */
+  --input: oklch(0.3211 0 0);
+  --ring: oklch(0.6649 0.2141 37.64);
+  --chart-1: oklch(0.6649 0.2141 37.64);
+  --chart-2: oklch(0.3211 0 0);
+  --chart-3: oklch(0.6886 0.1803 148.86);
+  --chart-4: oklch(0.6830 0 0);
+  --chart-5: oklch(0.8452 0 0);
+  --radius: 0rem;
+  --sidebar: oklch(0.9840 0.0053 106.50);
+  --sidebar-foreground: oklch(0.1957 0 0);
+  --sidebar-primary: oklch(0.6649 0.2141 37.64);
+  --sidebar-primary-foreground: oklch(0.1957 0 0);
+  --sidebar-accent: oklch(0.9600 0.0300 41.00);
+  --sidebar-accent-foreground: oklch(0.1957 0 0);
+  --sidebar-border: oklch(0.9200 0.0070 98.88);
+  --sidebar-ring: oklch(0.6649 0.2141 37.64);
+
+  --positive: oklch(0.5200 0.1400 150.00);
+  --negative: oklch(0.514 0.222 16.935);
+  /* 0.50 L: the warning Badge is 12 px text on bg-warning/10 and needs 4.5:1 (M47). */
+  --warning: oklch(0.500 0.160 49);
+  /* Ink at 15 %: the light dimming shadcn's bg-black/10 gave. */
+  --scrim: oklch(0.1957 0 0 / 0.15);
+  --destructive-foreground: oklch(1.0000 0 0);
+  --shadow-color: #1a1a1a;
+  --shadow-opacity: 0;
+  --shadow-blur: 0px;
+  --shadow-spread: 0px;
+  --shadow-offset-x: 0px;
+  --shadow-offset-y: 0px;
+  --letter-spacing: 0em;
+  --spacing: 0.22rem;
+  --shadow-2xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00);
+  --shadow-xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00);
+  --shadow-sm: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-md: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 2px 4px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-lg: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 4px 6px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 8px 10px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-2xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00);
+  --tracking-normal: 0em;
+  --background: oklch(0.9840 0.0053 106.50);
+  --foreground: oklch(0.1957 0 0);
+}
+
+.dark {
+  /* Ink page, cards a step lighter, Paper text; Flame and Rebase Green as in
+     :root (the palette green itself here, where it reads at 7:1 on Ink). */
+  --background: oklch(0.1957 0 0);
+  --foreground: oklch(0.9840 0.0053 106.50);
+  --card: oklch(0.2178 0 0);
+  --card-foreground: oklch(0.9840 0.0053 106.50);
+  --popover: oklch(0.2393 0 0);
+  --popover-foreground: oklch(0.9840 0.0053 106.50);
+  --primary: oklch(0.6649 0.2141 37.64);
+  --primary-foreground: oklch(0.1957 0 0);
+  --secondary: oklch(0.2393 0 0);
+  --secondary-foreground: oklch(0.9840 0.0053 106.50);
+  --muted: oklch(0.2393 0 0);
+  --muted-foreground: oklch(0.7252 0 0);
+  --accent: oklch(0.2686 0 0);
+  --accent-foreground: oklch(0.9840 0.0053 106.50);
+  /* A light red on Ink, as --negative: the theme's dark-red fill value was
+     1.7:1 as text on the card, and every error alert, out-of-balance banner
+     and Delete button is text (sweep S14). */
+  --destructive: oklch(0.712 0.194 13.428);
+  --border: oklch(0.3715 0 0);
+  /* A text input's only visible edge: 3.25:1 against the card (M47). */
+  --input: oklch(0.5200 0 0);
+  --ring: oklch(0.6649 0.2141 37.64);
+  --chart-1: oklch(0.6649 0.2141 37.64);
+  --chart-2: oklch(0.8853 0 0);
+  --chart-3: oklch(0.6886 0.1803 148.86);
+  --chart-4: oklch(0.5103 0 0);
+  --chart-5: oklch(0.3211 0 0);
+  --sidebar: oklch(0.1957 0 0);
+  --sidebar-foreground: oklch(0.8853 0 0);
+  --sidebar-primary: oklch(0.6649 0.2141 37.64);
+  --sidebar-primary-foreground: oklch(0.1957 0 0);
+  --sidebar-accent: oklch(0.2700 0.0500 41.00);
+  --sidebar-accent-foreground: oklch(0.9840 0.0053 106.50);
+  --sidebar-border: oklch(0.2686 0 0);
+  --sidebar-ring: oklch(0.6649 0.2141 37.64);
+
+  --positive: oklch(0.6886 0.1803 148.86);
+  --negative: oklch(0.712 0.194 13.428);
+  --warning: oklch(0.828 0.189 84.429);
+  /* Black at 60 %: on an Ink page, black/10 hardly dimmed anything. */
+  --scrim: oklch(0 0 0 / 0.6);
+  --destructive-foreground: oklch(1.0000 0 0);
+  --radius: 0rem;
+  --shadow-color: #1a1a1a;
+  --shadow-opacity: 0;
+  --shadow-blur: 0px;
+  --shadow-spread: 0px;
+  --shadow-offset-x: 0px;
+  --shadow-offset-y: 0px;
+  --letter-spacing: 0em;
+  --spacing: 0.22rem;
+  --shadow-2xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00);
+  --shadow-xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00);
+  --shadow-sm: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-md: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 2px 4px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-lg: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 4px 6px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00), 0px 8px 10px -1px hsl(0 0% 10.1961% / 0.00);
+  --shadow-2xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.00);
+}
+
+@theme inline {
+  /* The sans stack spelled out, not var(--font-sans): inlined, that var was
+     resolved at runtime against tweakcn's :root copy, whose bare "Chakra
+     Petch" next/font never registers — headings fell back to the system font
+     (R-M52). */
+  --font-heading: var(--font-chakra-petch, ui-sans-serif), ui-sans-serif, system-ui, sans-serif;
+  /* The product logo (components/Brand.tsx): the Flame of its mark; the dark
+     icon tile. The colours repeat BRAND.colors in lib/brand.ts, which can't be
+     imported here — change both. */
+  --color-brand: #fa520f;
+  --color-brand-tile: #151515;
+  /* Fallbacks for a page rendered without the root layout's next/font classes
+     (app/global-error.tsx): an unset var() made the whole stack invalid. */
+  --font-sans: var(--font-chakra-petch, ui-sans-serif), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono, ui-monospace), ui-monospace, 'SF Mono', Menlo, monospace;
+  /* Nothing uses font-serif; the theme's Instrument Serif is no longer loaded. */
+  --font-serif: Georgia, serif;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-positive: var(--positive);
+  --color-negative: var(--negative);
+  --color-warning: var(--warning);
+  --color-scrim: var(--scrim);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius: 0rem;
+  --tracking-tighter: calc(var(--tracking-normal) - 0.05em);
+  --tracking-tight: calc(var(--tracking-normal) - 0.025em);
+  --tracking-wide: calc(var(--tracking-normal) + 0.025em);
+  --tracking-wider: calc(var(--tracking-normal) + 0.05em);
+  --tracking-widest: calc(var(--tracking-normal) + 0.1em);
+  --tracking-normal: var(--tracking-normal);
+  --shadow-2xl: var(--shadow-2xl);
+  --shadow-xl: var(--shadow-xl);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-md: var(--shadow-md);
+  --shadow: var(--shadow);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-2xs: var(--shadow-2xs);
+  --spacing: var(--spacing);
+  --letter-spacing: var(--letter-spacing);
+  --shadow-offset-y: var(--shadow-offset-y);
+  --shadow-offset-x: var(--shadow-offset-x);
+  --shadow-spread: var(--shadow-spread);
+  --shadow-blur: var(--shadow-blur);
+  --shadow-opacity: var(--shadow-opacity);
+  --color-shadow-color: var(--shadow-color);
+  --color-destructive-foreground: var(--destructive-foreground);
+}
+
+@layer base {
+  /* A solid focus outline: at 50 % alpha the ring was 2:1 on a bare link or a KPI card (M47). */
+  * {
+    @apply border-border outline-ring;
+  }
+  body {
+    @apply antialiased bg-background text-foreground;
+    /* A ledger: every digit the same width, so columns of money line up. */
+    font-variant-numeric: tabular-nums;
+    letter-spacing: var(--tracking-normal);
+  }
+  html {
+    @apply font-sans;
+  }
+  /* Motion is decoration here; anyone who asked for less gets none (L23). */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* components/RouteProgress.tsx: the bar creeps toward the end while the
+   server is working and never gets there on its own — finishing is the
+   component's job. One interval, so the ease-out reads as one slowing creep
+   (a timing function applies to each keyframe interval afresh). With reduced
+   motion it is a still line, short of the end so it doesn't read as done. */
+@keyframes route-progress {
+  from {
+    scale: 0 1;
+  }
+  to {
+    scale: 0.9 1;
+  }
+}
+.route-progress {
+  animation: route-progress 10s cubic-bezier(0.1, 0.7, 0.2, 1) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-progress {
+    animation: none;
+    scale: 0.6 1;
+  }
+}
+
+/* components/OpeningBooks.tsx: the "still coming" line, shown only once a
+   load is slow. The delay holds with reduced motion (only durations are
+   cut), so it still appears, just without the fade. */
+@keyframes reveal-later {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.reveal-later {
+  animation: reveal-later 0.4s ease-out 3s both;
+}

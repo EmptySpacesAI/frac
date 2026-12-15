@@ -1,0 +1,125 @@
+"use server";
+
+import { cookies } from "next/headers";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import {
+  requireRenderedOwner,
+  requireWorkspace,
+  resolveUserId,
+  WORKSPACE_COOKIE,
+  workspaceCookieOptions,
+} from "@/lib/auth/workspace";
+import { requireSession } from "@/lib/auth/session";
+import { safeNextPath } from "@/lib/auth/constants";
+import { companyNameError, deleteUserAccount, deleteWorkspace, renameWorkspace } from "@/lib/workspaces";
+import { SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
+import { updateWorkspaceSettings } from "@/lib/settings";
+import { TIME_ZONES } from "@/lib/period";
+import { noteWeb } from "@/lib/activity";
+
+// Form action for the sidebar's workspace switcher. Only a workspace the user
+// is a member of is accepted; anything else is ignored rather than trusted.
+export async function switchWorkspace(formData: FormData): Promise<void> {
+  const { workspaces } = await requireWorkspace();
+  const id = formData.get("workspaceId");
+  if (typeof id === "string" && workspaces.some((w) => w.id === id)) {
+    (await cookies()).set(WORKSPACE_COOKIE, id, workspaceCookieOptions());
+  }
+  redirect(withoutEntities(safeNextPath(formData.get("next"))));
+}
+
+/**
+ * The page to land on in the other company: the same section, without what
+ * names a row of the first one — /accounts/<id> or ?account=<id> would be a
+ * not-found or an empty list there (A6-35). Period and view filters stay.
+ */
+function withoutEntities(next: string): string {
+  const url = new URL(next, "http://x");
+  const path = url.pathname.replace(/^\/accounts\/[^/]+$/, "/accounts");
+  url.searchParams.delete("account");
+  url.searchParams.delete("page");
+  const q = url.searchParams.toString();
+  return q ? `${path}?${q}` : path;
+}
+
+// From the Settings dialog (components/SettingsDialog.tsx). Owners only.
+export async function renameCompany(
+  workspaceId: string,
+  rawName: unknown
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId);
+  if (!ws.ok) return ws;
+  const name = typeof rawName === "string" ? rawName.trim() : "";
+  const badName = companyNameError(name);
+  if (badName) return { ok: false, error: badName };
+
+  await renameWorkspace(workspaceId, name);
+  await noteWeb(ws.ctx, "Renamed the company", `${ws.ctx.workspace.name} → ${name}`);
+  // The name is in the sidebar on every page.
+  revalidatePath("/", "layout");
+  return { ok: true, message: `Renamed to ${name}.` };
+}
+
+/**
+ * Deletes the company and everything in it (S64) — owners only, and only with
+ * its name typed back, since there is no undo. Lands on the next company the
+ * person belongs to, or /welcome.
+ */
+export async function deleteCompany(
+  workspaceId: string,
+  typedName: unknown
+): Promise<{ ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, "Only an owner can delete the company.");
+  if (!ws.ok) return ws;
+  if (typeof typedName !== "string" || typedName.trim() !== ws.ctx.workspace.name) {
+    return { ok: false, error: `Type ${ws.ctx.workspace.name} exactly to delete it.` };
+  }
+  await deleteWorkspace(workspaceId);
+  (await cookies()).delete(WORKSPACE_COOKIE);
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+/**
+ * The company's time zone (S36): the day a bank's timestamp is booked on from
+ * the next sync, and where "this month" is on the Overview. Rows already
+ * booked keep their dates.
+ */
+export async function setTimeZone(
+  workspaceId: string,
+  raw: unknown
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, "Only an owner can change the company's time zone.");
+  if (!ws.ok) return ws;
+  if (typeof raw !== "string" || !(TIME_ZONES as readonly string[]).includes(raw)) {
+    return { ok: false, error: "Pick a time zone from the list." };
+  }
+  await updateWorkspaceSettings(ws.ctx.db, { timeZone: raw });
+  await noteWeb(ws.ctx, "Changed the time zone", raw);
+  revalidatePath("/", "layout");
+  return { ok: true, message: `Time zone set to ${raw.replace(/_/g, " ")}.` };
+}
+
+/**
+ * Deletes the signed-in person's account (S64), with their email typed back.
+ * Refused while they're the only owner of a company. Signs them out. A
+ * session, not a workspace: someone in no company — on /welcome — can delete
+ * theirs too (R-M3).
+ */
+export async function deleteMyAccount(typedEmail: unknown): Promise<{ ok: false; error: string }> {
+  const session = await requireSession();
+  const userId = await resolveUserId(session);
+  if (typeof typedEmail !== "string" || typedEmail.trim().toLowerCase() !== session.email.toLowerCase()) {
+    return { ok: false, error: `Type ${session.email} exactly to delete your account.` };
+  }
+  const r = await deleteUserAccount(userId);
+  if (!r.ok) return r;
+  const jar = await cookies();
+  // A `__Secure-` cookie is only replaced by one set with Secure: deleted
+  // without it, the browser kept the dead session's cookie (R-L5).
+  for (const name of [...SESSION_COOKIE_NAMES, WORKSPACE_COOKIE]) {
+    jar.delete({ name, path: "/", secure: name.startsWith("__Secure-") || workspaceCookieOptions().secure });
+  }
+  redirect("/login?deleted=1");
+}

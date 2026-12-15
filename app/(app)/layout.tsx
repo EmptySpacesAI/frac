@@ -1,0 +1,80 @@
+import { Suspense } from "react";
+import { cookies } from "next/headers";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import AppSidebar from "@/components/AppSidebar";
+import AppHeader from "@/components/AppHeader";
+import { CommandPaletteProvider } from "@/components/CommandPalette";
+import { SettingsDialogProvider } from "@/components/SettingsDialog";
+import InvitationList from "@/components/InvitationList";
+import { requireWorkspace } from "@/lib/auth/workspace";
+import { pendingInvitations } from "@/lib/workspaces";
+import { companyTimeZone } from "@/lib/settings";
+import OpeningBooks from "@/components/OpeningBooks";
+import Announcer from "@/components/Announcer";
+
+// The shell waits on the database (who you are, which company), and a page's
+// loading.tsx sits inside it — so on a full load nothing at all reached the
+// browser until the database answered, 15–30 s after it had paused (sweep
+// S17). The boundary here streams OpeningBooks at once instead. A redirect
+// from requireWorkspace after that still works: Next sends it to the client.
+export default function AppLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <Suspense fallback={<OpeningBooks />}>
+      <AppShell>{children}</AppShell>
+    </Suspense>
+  );
+}
+
+async function AppShell({ children }: { children: React.ReactNode }) {
+  // Redirects to /login or /welcome itself when there's nothing to show.
+  const { session, workspace, workspaces, role, db } = await requireWorkspace();
+  // The sidebar remembers collapsed/expanded in this cookie (components/ui/sidebar.tsx).
+  const [cookieStore, invitations, timeZone] = await Promise.all([
+    cookies(),
+    pendingInvitations(session.email),
+    companyTimeZone(db),
+  ]);
+  const sidebarOpen = cookieStore.get("sidebar_state")?.value !== "false";
+
+  return (
+    <SidebarProvider defaultOpen={sidebarOpen}>
+      {/* Settings → General and the ⌘K palette: dialogs the sidebar and the
+          header both open, mounted above them (the palette can open General). */}
+      <SettingsDialogProvider workspace={workspace} isOwner={role === "OWNER"} timeZone={timeZone}>
+        <CommandPaletteProvider workspace={workspace} workspaces={workspaces}>
+          {/* First in the tab order, before the sidebar's ~18 stops it skips
+              (D2-3); fixed, so it shows over the sidebar when focused. */}
+          <a
+            href="#main"
+            className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:ring-2 focus:ring-ring"
+          >
+            Skip to content
+          </a>
+          <AppSidebar
+            user={{ email: session.email, name: session.name }}
+            workspace={workspace}
+            workspaces={workspaces}
+          />
+          <SidebarInset>
+            <Announcer />
+            <AppHeader />
+            {/* SidebarInset is the page's <main>; this is the content column. */}
+            <div id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl px-4 py-8 md:px-8 lg:px-10 outline-none">
+              {role === "VIEWER" && (
+                <p className="mb-4 text-xs text-muted-foreground" role="note">
+                  You have view-only access to {workspace.name}: read and download anything, change nothing.
+                </p>
+              )}
+              {invitations.length > 0 && (
+                <section aria-label="Invitations" className="mb-6">
+                  <InvitationList invitations={invitations} from="app" />
+                </section>
+              )}
+              {children}
+            </div>
+          </SidebarInset>
+        </CommandPaletteProvider>
+      </SettingsDialogProvider>
+    </SidebarProvider>
+  );
+}

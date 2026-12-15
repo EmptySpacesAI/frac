@@ -1,0 +1,296 @@
+name: Check and deploy
+
+# Checks run on every pull request and every push to main. Only a push to
+# main of the Empty Spaces organisation's own repository deploys (to
+# my.usefrac.app): a fork, whose owner is someone else, runs the checks and
+# never reaches the deploy job, whose AWS identifiers are repository
+# variables. The owner's ID, not its name or the repository's ID, so a renamed
+# organisation or a recreated repository deploys without an edit here.
+on:
+  push:
+    branches: [main]
+    # A push that only touches docs doesn't need a build, a migration and a
+    # roll — but the plugin's skills are checked (pnpm plugin:package), so
+    # they count. Later patterns win.
+    paths: ["**", "!**/*.md", "!docs/**", "plugin/**"]
+  pull_request:
+    paths: ["**", "!**/*.md", "!docs/**", "plugin/**"]
+  workflow_dispatch:
+
+# A newer push to a pull request supersedes its running checks; runs on main
+# queue instead, so a deploy is never cut off halfway.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Nothing here may assume the deploy role but the deploy job (S74): `check`
+# and `db-check` run third-party install scripts and repo code.
+permissions:
+  contents: read
+
+env:
+  # The public origin. Production's APP_BASE_URL must say the same.
+  APP_URL: https://my.usefrac.app
+
+jobs:
+  # What is pure and cheap runs before anything is built or pushed, so a red push
+  # never reaches the registry.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit
+      - run: pnpm run verify:wise
+      - run: pnpm run verify:categorize
+      - run: pnpm run verify:sync
+      - run: pnpm run verify:ramp
+      - run: pnpm run verify:mercury
+      # The ChatGPT plugin's skills and test prompts name the server's tools:
+      # one renamed or removed here must not leave them pointing at nothing
+      # (R-L107). The packager checks that before it zips; the zip is left in
+      # the workspace and never uploaded.
+      - run: pnpm run plugin:package
+      - run: pnpm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+      # Server code that reached a browser chunk breaks that page on load with
+      # every check above green (R-H1): the built chunks are read for it.
+      - run: node scripts/checkClientBundle.mjs
+
+  # The database-backed suites against a throwaway Postgres in Docker: the
+  # migrations apply from empty and match schema.prisma, and verify:rls,
+  # ledger, mcp, oauth, the database halves of mercury and ramp, and last
+  # verify:auth pass (S75). verify:auth runs `next dev` cold, compiling each
+  # page on its first request. scripts/ciDbCheck.sh runs on a laptop too.
+  db-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: bash scripts/ciDbCheck.sh
+
+  deploy:
+    needs: [check, db-check]
+    # A dispatch from another branch, a pull request or a fork builds nothing;
+    # the role's trust policy (main of this repository) says the same, this
+    # says it first. The repository is named by its ID, which survives a rename
+    # of the repo or the org: by name, a rename would skip the deploy with the
+    # run still green.
+    if: github.repository_owner_id == '195989061' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Two uncached builds take most of it (R-M12).
+    timeout-minutes: 45
+    concurrency:
+      group: frac-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # OIDC: the deploy role
+    env:
+      # Frac's hosted instance runs on ECS Fargate (Spot) with an Aurora
+      # Serverless v2 cluster. The task definitions (factor-web, -migrate, -ops)
+      # are the source of truth for everything but the image: this job copies
+      # the current revision, swaps the image, and registers it. Change env,
+      # secrets or size there, not here.
+      AWS_REGION: us-east-1
+      DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE }}
+      REPO: ${{ vars.ECR_REPO }}
+      CLUSTER: factor
+      SERVICE: factor-web
+      # The tasks' public subnets (no NAT: tasks reach the banks, Google and
+      # ECR through their own public IP) and their security group.
+      SUBNETS: ${{ vars.SUBNETS }}
+      TASK_SG: ${{ vars.TASK_SG }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Check the deploy variables
+        run: |
+          for v in DEPLOY_ROLE REPO SUBNETS TASK_SG; do
+            [[ -n "${!v}" ]] || { echo "repository variable for $v is not set"; exit 1; }
+          done
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # linux/amd64 because the task definitions are X86_64. Two images from one
+      # Dockerfile: `runner` serves, `migrate` runs migrations and is also the
+      # ops image (pnpm, tsx, scripts/). --pull so the base image carries its
+      # latest security fixes. The task definitions name the pushed digest, not
+      # the tag. The runner is a fresh VM per job, so nothing outlives it.
+      - name: Build and push images
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO%%/*}"
+          docker build --pull --platform linux/amd64 --target runner --build-arg GIT_SHA="$GITHUB_SHA" -t "$REPO:web-$GITHUB_SHA" .
+          docker build --pull --platform linux/amd64 --target migrate -t "$REPO:migrate-$GITHUB_SHA" .
+          docker push "$REPO:web-$GITHUB_SHA"
+          docker push "$REPO:migrate-$GITHUB_SHA"
+          WEB_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:web-$GITHUB_SHA")
+          MIGRATE_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:migrate-$GITHUB_SHA")
+          [[ "$WEB_IMAGE" == "$REPO@sha256:"* && "$MIGRATE_IMAGE" == "$REPO@sha256:"* ]] \
+            || { echo "no registry digest: $WEB_IMAGE $MIGRATE_IMAGE"; exit 1; }
+          echo "WEB_IMAGE=$WEB_IMAGE" >> "$GITHUB_ENV"
+          echo "MIGRATE_IMAGE=$MIGRATE_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Register task definitions
+        run: |
+          # A revision registered by hand may have no tags, and ECS refuses an
+          # empty `tags` list, so it is dropped rather than copied.
+          # One container per task definition: a sidecar added later must not
+          # silently get the app's image, so more than one stops the deploy.
+          # Kept in a file: factor-ops is registered after the migration.
+          cat > "$RUNNER_TEMP/register.sh" <<'SH'
+          register() {
+            aws ecs describe-task-definition --task-definition "$1" --include TAGS --output json \
+              | jq --arg img "$2" '.taskDefinition + {tags: .tags}
+                  | if (.tags // []) == [] then del(.tags) else . end
+                  | if (.containerDefinitions | length) != 1 then error("expected one container in \(.family)") else . end
+                  | .containerDefinitions[0].image = $img
+                  | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)' \
+              > "$RUNNER_TEMP/td.json"
+            aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/td.json" \
+              --query taskDefinition.taskDefinitionArn --output text
+          }
+          SH
+          . "$RUNNER_TEMP/register.sh"
+          # Assigned on their own lines so a failed register stops the step
+          # here (`-e` ignores a failure inside `echo "$(…)"`), instead of
+          # surfacing later as an empty --task-definition.
+          WEB_TD=$(register factor-web "$WEB_IMAGE")
+          MIGRATE_TD=$(register factor-migrate "$MIGRATE_IMAGE")
+          echo "WEB_TD=$WEB_TD" >> "$GITHUB_ENV"
+          echo "MIGRATE_TD=$MIGRATE_TD" >> "$GITHUB_ENV"
+
+      # Before the service is touched: a failed migration stops the deploy here and
+      # the running tasks go on serving. On-demand Fargate, not Spot — a migration
+      # should not be interrupted halfway.
+      - name: Migrate
+        run: |
+          TASK=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$MIGRATE_TD" \
+            --capacity-provider-strategy capacityProvider=FARGATE,weight=1 \
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$TASK_SG],assignPublicIp=ENABLED}" \
+            --query 'tasks[0].taskArn' --output text)
+          echo "migrate task $TASK"
+          aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$TASK"
+          aws logs get-log-events --log-group-name /ecs/factor --log-stream-name "migrate/migrate/${TASK##*/}" \
+            --query 'events[].message' --output text | tr '\t' '\n' | tail -40 || true
+          read -r CODE REASON < <(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" \
+            --query 'tasks[0].[containers[0].exitCode, stoppedReason]' --output text)
+          [[ "$CODE" == "0" ]] || { echo "migrate failed: exit $CODE — $REASON"; exit 1; }
+
+      # factor-ops runs scripts against the schema, so it moves to this
+      # commit's image only once this commit's migrations are in: registered
+      # before, a failed migration left it on new code and the old schema
+      # (R-L104).
+      - name: Register the ops task
+        run: |
+          . "$RUNNER_TEMP/register.sh"
+          register factor-ops "$MIGRATE_IMAGE"
+
+      # One task: maximumPercent 200 / minimumHealthyPercent 100 start the new one
+      # and wait for the load balancer to pass it before the old one stops. The
+      # circuit breaker rolls back a revision that never gets healthy — and a
+      # rolled-back service is "stable" too, so the waiter alone would call that
+      # a success (S24). The primary deployment must be this revision.
+      - name: Roll the service
+        run: |
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$WEB_TD" >/dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          # The waiter can return a moment before ECS marks the rollout COMPLETED:
+          # on 2026-10-14 rev 21 rolled out fine and this step failed on its
+          # IN_PROGRESS. So wait for the state to settle before judging it.
+          for _ in $(seq 1 30); do
+            read -r TD STATE < <(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+              --query 'services[0].deployments[?status==`PRIMARY`]|[0].[taskDefinition,rolloutState]' --output text)
+            [[ "$STATE" != "IN_PROGRESS" ]] && break
+            sleep 10
+          done
+          if [[ "$TD" != "$WEB_TD" || "$STATE" != "COMPLETED" ]]; then
+            echo "the primary deployment is $TD ($STATE), not $WEB_TD COMPLETED: rolled back, or never settled"
+            aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+              --query 'services[0].events[:10].message' --output text | tr '\t' '\n'
+            exit 1
+          fi
+
+      # /login answering isn't enough: a task with the wrong APP_BASE_URL serves
+      # it too, and sends everything else to that origin. A signed-out `/` must
+      # redirect to this host's own /login; /api/version must be this commit,
+      # not the one the breaker rolled back to; and Better Auth must answer a
+      # session check (it fails there without its secret) (S24, S80). None of
+      # those reads the database, so last a token request from a client nobody
+      # registered: invalid_client is the database answering, server_error a
+      # task that can't reach it (R-L104).
+      - name: Smoke test
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$APP_URL/login" || echo 000)
+            to=$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 10 "$APP_URL/" || true)
+            build=$(curl -s --max-time 10 "$APP_URL/api/version" | jq -r '.build // empty' 2>/dev/null || true)
+            auth=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$APP_URL/api/auth/get-session" || echo 000)
+            db=$(curl -s --max-time 40 -X POST -H 'content-type: application/x-www-form-urlencoded' \
+              --data 'grant_type=refresh_token&refresh_token=rbkr_smoke&client_id=deploy-smoke-test' \
+              "$APP_URL/api/oauth/token" | jq -r '.error // empty' 2>/dev/null || true)
+            echo "attempt $i: /login $code, / -> ${to:-nothing}, build ${build:-?}, session check $auth, database ${db:-?}"
+            if [[ "$code" == "200" && "$to" == "$APP_URL/login" && "$build" == "$GITHUB_SHA" && "$auth" == "200" && "$db" == "invalid_client" ]]; then
+              echo "OK"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "smoke test failed"
+          aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+            --query 'services[0].events[:10].message' --output text | tr '\t' '\n'
+          exit 1
+
+  # Its own job, so a red `check` or `db-check` on main is announced too, not
+  # only a failed deploy. Pull requests and forks announce nothing.
+  notify:
+    needs: [check, db-check, deploy]
+    if: always() && github.repository_owner_id == '195989061' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Notify Slack
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_DEPLOY_WEBHOOK_URL }}
+          RESULT: ${{ contains(needs.*.result, 'failure') && 'failure' || (contains(needs.*.result, 'cancelled') && 'cancelled' || (needs.deploy.result == 'success' && 'success' || 'skipped')) }}
+        run: |
+          if [[ -z "$SLACK_WEBHOOK" ]]; then
+            echo "SLACK_DEPLOY_WEBHOOK_URL not set; skipping notification"
+            exit 0
+          fi
+          [[ "$RESULT" == "skipped" ]] && { echo "deploy skipped (not main)"; exit 0; }
+          case "$RESULT" in
+            success)   TEXT=":white_check_mark: frac \`${GITHUB_SHA:0:7}\` deployed to ${APP_URL#https://}" ;;
+            cancelled) TEXT=":warning: frac \`${GITHUB_SHA:0:7}\` deploy cancelled" ;;
+            *)         TEXT=":x: frac \`${GITHUB_SHA:0:7}\` deploy failed" ;;
+          esac
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -sS -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"${TEXT} — <${RUN_URL}|View Run>\"}" \
+            "$SLACK_WEBHOOK"

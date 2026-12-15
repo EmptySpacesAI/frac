@@ -1,0 +1,139 @@
+import {
+  ArrowLeftRight,
+  Blocks,
+  BookText,
+  Bot,
+  CalendarCheck,
+  Hourglass,
+  LayoutDashboard,
+  ListTree,
+  Scale,
+  Settings,
+  Sigma,
+  ListChecks,
+  TrendingUp,
+  Users,
+  Waves,
+  Rows3,
+  type LucideIcon,
+  History,
+} from "lucide-react";
+
+// `keywords` are the other words someone types for a page in the ⌘K palette
+// (components/CommandPalette.tsx), which takes its pages from here so it can
+// never offer one the sidebar doesn't have.
+export type NavItem = { href: string; label: string; icon: LucideIcon; keywords?: string[] };
+
+export const NAV: Array<{ label?: string; items: NavItem[] }> = [
+  {
+    // Where the work is done: what the banks sent, what was written by hand,
+    // and the accounts both are booked to.
+    items: [
+      { href: "/", label: "Overview", icon: LayoutDashboard, keywords: ["home", "dashboard"] },
+      {
+        href: "/transactions",
+        label: "Transactions",
+        icon: ArrowLeftRight,
+        keywords: ["bank", "feed", "categorise", "categorize", "uncategorised", "spend"],
+      },
+      {
+        href: "/journal",
+        label: "Journal",
+        icon: BookText,
+        keywords: ["entries", "journal entry", "debits", "credits"],
+      },
+      { href: "/accounts", label: "Chart of accounts", icon: ListTree, keywords: ["coa", "accounts"] },
+    ],
+  },
+  {
+    // The statements first, then the two views underneath them, then the
+    // handoff to whoever files the return.
+    label: "Reports",
+    items: [
+      {
+        href: "/reports/pnl",
+        label: "Profit & loss",
+        icon: TrendingUp,
+        keywords: ["pnl", "p&l", "income statement", "revenue", "expenses"],
+      },
+      {
+        href: "/reports/balance-sheet",
+        label: "Balance sheet",
+        icon: Scale,
+        keywords: ["assets", "liabilities", "equity"],
+      },
+      { href: "/reports/cash-flow", label: "Cash flow", icon: Waves, keywords: ["cash"] },
+      { href: "/reports/runway", label: "Runway", icon: Hourglass, keywords: ["burn", "months left"] },
+      { href: "/reports/trial-balance", label: "Trial balance", icon: Sigma, keywords: ["tb"] },
+      { href: "/reports/general-ledger", label: "General ledger", icon: Rows3, keywords: ["gl", "ledger"] },
+      {
+        href: "/reports/year-end",
+        label: "Year-end",
+        icon: CalendarCheck,
+        keywords: ["close the books", "lock", "tax", "accountant"],
+      },
+    ],
+  },
+];
+
+// The Settings group, pinned to the bottom of the sidebar: what the books are
+// wired to, rather than the books themselves. General sits under these, but it
+// is a dialog opened in place (components/SettingsDialog.tsx), not a page.
+export const NAV_FOOTER: NavItem[] = [
+  {
+    href: "/integrations",
+    label: "Integrations",
+    icon: Blocks,
+    keywords: ["banks", "cards", "brex", "ramp", "mercury", "meow", "wise", "connect", "sync"],
+  },
+  {
+    href: "/rules",
+    label: "Rules",
+    // Not Sparkles: that's every product's AI glyph, and rules are plain
+    // matching a person taught (A6-33).
+    icon: ListChecks,
+    keywords: ["categorisation", "categorization", "learned"],
+  },
+  { href: "/team", label: "Team", icon: Users, keywords: ["users", "members", "invite", "people"] },
+  {
+    href: "/activity",
+    label: "Activity",
+    icon: History,
+    keywords: ["audit", "log", "history", "who changed", "changes"],
+  },
+  {
+    href: "/mcp",
+    label: "MCP",
+    icon: Bot,
+    keywords: ["ai", "claude", "chatgpt", "cursor", "assistant", "api", "token", "connector"],
+  },
+];
+
+// The last item in the Settings group. A dialog, not a page
+// (components/SettingsDialog.tsx), so it has no href.
+export const GENERAL = {
+  label: "General",
+  icon: Settings,
+  keywords: ["settings", "company name", "rename", "theme", "dark mode", "light mode", "appearance"],
+};
+
+// Pages reached from somewhere other than the sidebar, for the header label.
+const OTHER_PAGES: Array<{ href: string; label: string }> = [
+  { href: "/companies/new", label: "New company" },
+];
+
+const ALL_PAGES = [...NAV.flatMap((g) => g.items), ...NAV_FOOTER, ...OTHER_PAGES];
+
+function matches(href: string, pathname: string): boolean {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(href + "/");
+}
+
+/**
+ * The page a pathname belongs to: the most specific one that matches, so a
+ * page nested under another lights only itself.
+ */
+export function currentNavItem(pathname: string): { href: string; label: string } | undefined {
+  return ALL_PAGES.filter((p) => matches(p.href, pathname)).sort(
+    (a, b) => b.href.length - a.href.length
+  )[0];
+}

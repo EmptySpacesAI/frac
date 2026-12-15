@@ -1,0 +1,239 @@
+# Bookkeeping
+
+## Categorisation
+
+Nobody at a customer is going to categorise transactions by hand, so the
+categoriser is the product. `lib/categorize/` decides which account a bank-feed
+line lands on, in order of trust — and says which of these put it there: under
+each category on Transactions, and as `why` in `list_transactions` ("Your rule ·
+“figma inc”", "Vendor table · “aws”", "A founder's name", "Marked by the bank",
+"Picked by hand"; `explain` in `decide.ts`, replaying the order below against what
+the workspace knows now):
+
+1. **What the workspace taught it** — a `CategoryRule`: `merchantKey(description)`
+   (lower-case, punctuation and reference numbers gone, four words at most, so
+   next month's payment from the same customer keys the same) plus direction
+   (`IN` / `OUT`, since money *to* a founder and money *from* one differ) → account.
+   Re-categorising a bank-feed line in the UI writes one and moves the
+   counterparty's other still-uncategorised lines at once (not reversed entries,
+   and not lines someone moved meanwhile). A rule may point at any account but a
+   bank — `3200` for an investor's next SAFE wire, `2000` for a card paid from
+   Wise. Not learned: a bank target (money between your own banks is **Match
+   transfer**; the bank's own feed books its side, so a rule would book it
+   twice), a description that is only bank boilerplate ("Wire out"), a
+   hand-added transaction, or a founder's payment picked onto `2600` or `5210` —
+   which of the two it is depends on what is owed that day, so step 3 decides
+   each one, and an older such rule is ignored. Moving a line back to Uncategorized forgets
+   the rule. A pick that swept others offers **Undo** for ten seconds — the line, the
+   swept lines and the rule all go back (`undoRecategorization`). In **To review**,
+   tick rows and "Categorise as…" files them at once, each teaching its rule
+   (`categorize_transactions` for an assistant).
+2. **What the feed itself says** — Brex marks a row `FEE`, Wise marks cashback and
+   interest — beats everything below but never a rule.
+3. **The founders' names** — the company's owners (`Membership` with role OWNER →
+   `User.name`, minus any word in the company's own name); a member invited to work
+   in the books is not a founder. Money in from one is `2600 Due to Founders`.
+   Money out to one first repays what 2600 says the company owes them (a cost they
+   paid personally), drawn down as each repayment books; once nothing is owed it
+   is `5210 Founder Compensation`, and a payment larger than what is owed is left
+   in Uncategorized for a person to split (**Split**, part to 2600 and part to
+   5210). If 2600 is ever paid past zero, the close checklist and the Overview
+   say so. Tolerant of the bank spelling a name a little differently from
+   Google. A name comes from Google or GitHub, or is typed once when an email
+   account is created (`/login/create`), and can't be changed afterwards: Better
+   Auth's `/update-user` is disabled. So a name that matches a vendor is one an
+   owner chose for themselves on their way in — only owners count as founders,
+   and only in their own company's books.
+4. **The vendor table** (`vendors.ts`) — what a SaaS startup actually pays,
+   matched as whole words, longest phrase wins. Money in has its own short table
+   (Stripe and friends → `4000`, cashback → `4100`); anything else in is
+   `4990 Uncategorized Income`, never revenue by default. After the table, a Ramp
+   charge takes Ramp's own spend category where it maps cleanly
+   (`lib/categorize/rampCategories.ts`: Airlines → Travel, Restaurants → Meals…), and a
+   Mercury row its merchant category (`lib/categorize/mercuryCategories.ts`) — a
+   hint from the card network, coarser than the table, so it only fills a gap.
+5. **Uncategorized** — `6900` out, `4990` in. What's left is for a person, and
+   one click on it teaches rule 1. Deterministic all the way down: no model,
+   no API, nothing that answers differently twice.
+
+Every sync ends with `finishSync` (`lib/syncWorkspace.ts`): pair the obvious
+transfers between the company's own banks (`lib/transfers.ts` — same amount in the
+same currency, opposite sign, different banks, within three days, and one side
+saying "transfer", "top up", "funding" or the company's name; card charges are never
+candidates), then re-run the categoriser over whatever is still uncategorised, so a
+rule learned today applies to last year too. A rebuild replays the feeds through the
+same categoriser, so learned rules survive it — pairings between two feed
+transactions, hand re-categorisations of *categorised* lines, splits, memos edited by
+hand and the category a merged hand-added duplicate brought are reset (the payload
+knows none of them); `scripts/rebuild.ts` then runs the post-sync pass itself.
+
+`pnpm run verify:categorize` pins the decisions down with real feed lines, and
+`pnpm run verify:sync` the Brex and Meow booking rules, `pnpm run verify:ramp` Ramp's,
+`pnpm run verify:mercury` Mercury's; run them after touching `lib/categorize/`,
+`lib/sync.ts`, `lib/syncMeow.ts`, `lib/syncRamp.ts` or `lib/syncMercury.ts`. `pnpm tsx
+scripts/recategorize.ts <slug>` runs the post-sync pass by hand. What has been
+learned is on Rules, where a wrong click can be forgotten
+(`app/(app)/rules`).
+
+## The books, beyond the feeds
+
+Cash basis, calendar fiscal year, one reporting currency — every customer is a
+Delaware C-corp running a SaaS business, so none of that is configurable. What
+the bank feeds cannot carry is written by hand, and the year is closed once it
+is filed.
+
+- **Add transaction** (Transactions) — money out or in, how much, what for, and
+  whether the company or a founder paid. A founder paying personally
+  (incorporation, the registered agent, the domain, before a bank existed) lands
+  in `2600 Due to Founders` until the company pays it back. Creates a `MANUAL`
+  transaction with its entry (`lib/manual.ts → addTransaction`; the server
+  action is a thin caller), so it shows up in the list like everything else and
+  can be deleted outright (no feed to keep it out of, so no tombstone).
+- **A bank without a feed** (SVB, Chase) is an asset marked "This is a
+  bank account" on Accounts (`Account.isCash`; `bank_account` on the MCP
+  `create_account`/`update_account` tools). Its balance is then cash — cash on
+  hand, runway, the cash-flow statement — and Add transaction offers it as "paid
+  from". The feeds' own accounts (1010, 1020, Wise's band, 1090) are cash by their
+  code (`lib/accounts.ts → isCashAccount`); Mercury's 1070 by its seeded flag, since a
+  company may hold its own account at that code. New codes follow the chart's ranges:
+  1000s assets, 2000s liabilities, 3000s equity, 4000s income, 5000s–6000s
+  expenses; 7000s–9000s are free.
+- **New entry** (Journal) — the debit/credit grid, for what the dialog cannot
+  express: opening balances, a SAFE converting to stock, a correction.
+- **A rebuild never touches either.** `rebuildJournalEntries` (`lib/rebuild.ts`)
+  replays entries that have a `rawPayload` and leaves everything else — manual
+  entries, hand-added transactions, reversals, a transfer paired with a hand-added
+  transaction, a deleted feed entry, and anything dated inside the closed period —
+  exactly as it is. Each entry is replaced atomically, keeping its `createdAt`.
+- **A bank without a feed** (SVB, Chase): add it on the Chart of accounts as
+  an asset marked as a bank, then **Import statement** on its page — a CSV with a header
+  row naming a date, a description and an amount (or debit and credit) column
+  (`lib/csvImport.ts`, `/api/statements`, `import_bank_statement`). Rows book like feed
+  rows (`source: "CSV"`): categorised by the rules and the vendor table, paired with
+  transfers, replayed by a rebuild. Each row's id is the account, day, amount and words
+  plus its repeat count in the file, so overlapping statements add nothing twice;
+  failed, cancelled and pending rows are left out, and so is the closed period.
+  Slashed dates read the way the whole file says: a first number over 12 makes every
+  date day first, a second over 12 month first, a file that says both is refused, and
+  one that never says reads the US way. An import holds the sync lease, so it never runs
+  beside a sync or another import, and past 40 s it carries on in the background.
+- **Added by hand, then imported.** A transaction typed in on a bank that has a feed,
+  which the feed later imports too (same bank, amount and direction, within three
+  days, one candidate each way), is flagged "The bank has this too" and counted on the
+  close checklist; **Merge with the bank's** keeps the feed's row with the hand-picked
+  category and files (`lib/duplicates.ts`). An assistant's `add_transaction` and
+  `create_journal_entry` take a `client_reference`: a retry with it returns the first
+  booking (`JournalEntry.clientReference`, unique per company), and attaching the same
+  file to the same transaction twice keeps one.
+- **Who changed what** (Settings → Activity; `lib/activity.ts`, `list_activity`): every
+  change a person makes in the app, and every write an assistant makes over MCP on
+  their behalf (recorded centrally in the tool registrar, with the token's or OAuth
+  app's name), with what it was done to. Bank syncs aren't listed. Recorded after
+  the change commits and never fatal to it.
+- **Before closing** (Reports → Year-end, "Before you send it"; `lib/close.ts`,
+  `get_close_checklist`): what's still waiting for a category, card charges not yet
+  settled, banks the books disagree with, and Wise's two residuals — a non-zero
+  `1090 Wise Transfers Clearing` (a conversion's spread) and a foreign balance spent
+  to nothing that still carries USD (the rates it moved at) — each booked to `4950`
+  in one click (`bookResidual`, `book_fx_residual`); plus notes for the CPA (owed to
+  founders, opening balance equity).
+- **Closing the books** (Reports → Year-end). An owner closes them through a
+  date (`WorkspaceSettings.booksLockedThrough`, `lib/lock.ts`) — yesterday at the
+  latest, so today stays open for corrections; after that every action that changes
+  a booked amount dated inside the closed period refuses — re-categorise, split,
+  pair, unmatch, add, delete, the post-sync pass, a learned rule's sweep, a rebuild
+  — with a message saying where to reopen; so does rewriting an entry's memo. Corrections go in dated
+  today: **Reclassify…** (on the row, or `reclassify_transaction`) moves a closed-period
+  transaction's category with a correcting entry, the bank untouched — tied to its line by
+  `clientReference` `reclass:<lineId>:<n>` (`lib/reclassify.ts`), so a second pick moves it
+  from where it sits now, the row shows that account, and reopening the books folds the
+  corrections back into the line; **Reverse** cancels an
+  entry whole, bank line included — for something that didn't happen. Syncs still import a transaction the bank posts
+  late into the closed period (a fact is a fact); the Year-end page counts how many
+  have landed since the close so nobody is surprised. A pending card charge there isn't
+  rewritten: it leaves for the settled row that replaces it, or — declined, cancelled —
+  is reversed by an entry dated today.
+- **Exports.** Every statement page has "Export CSV" (`/api/export/<report>`,
+  `lib/exports.ts` — the same `lib/reports.ts` functions the pages render, so the
+  two can't disagree), and the Year-end page bundles a fiscal year's — profit &
+  loss (total and by month), balance sheet, trial balance, general ledger — for the
+  tax preparer, or all of them with every receipt from the year in one ZIP
+  (`/api/export/year-end?year=`, streamed a file at a time through `lib/zip.ts`, a
+  stored-not-compressed writer with no dependency). The P&L also has a **By month** view (`profitAndLossByMonth`, up to 24
+  columns, clipped to the period so they add up to the total; `by_month` on
+  `get_profit_and_loss`) for the investor update and the board deck, and the Year-end
+  page lists who was paid $600 or more on 5300 Contractors and 5800 Professional Fees
+  (`paymentsByPayee`, grouped by the rule key; `payees` CSV; `get_payments_by_payee`) —
+  the list a January 1099-NEC filing starts from. Amounts
+  are plain numbers; a text cell that could be read as a formula is disarmed; the
+  file starts with a UTF-8 BOM so Excel reads "€" as "€".
+- **The books close at each year end, by construction.** No closing entry is
+  posted: the balance sheet, the trial balance and every ledger derive it. Income
+  and expense accounts open each fiscal year at zero; `3900 Retained Earnings`
+  carries every earlier year's net income on top of whatever is booked to it
+  (`lib/reports.ts → openingBalance`, `trialBalance`, `generalLedger`,
+  `accountLedger`). So the Year-end package's trial balance shows the year's P&L
+  and agrees with its balance sheet. A closing entry booked by hand anyway (a CPA
+  used to posting one) would close the year a second time, so every statement and
+  ledger leaves it out (`lib/balances.ts → statementEntries`, `STATEMENT_ENTRY_SQL`)
+  and the Journal marks it "Closing entry". Only what is unmistakably one: typed by
+  hand, nothing on it but 3900 and income or expense, dated Dec 31 or Jan 1 — and its
+  reversal, whenever that's dated. A prior-period adjustment against 3900 booked
+  mid-year, a reclassification, or anything with a bank line stays in the statements;
+  so does a closing entry that also moves other equity (the 3950 clean-up), which the
+  Journal flags "Closes the year twice" — book the equity move as its own entry.
+- **Books against the bank** (Integrations, `lib/reconcile.ts`). Brex, Mercury and Wise report
+  their balances on every sync (`WorkspaceSettings.reportedBalances`); each bank
+  account's balance in the books sits beside the bank's, in the account's own
+  currency, and the Overview says when they disagree — the one control a company
+  with no bookkeeper most needs. The commonest gap, history that starts after the
+  account did, is one click: an opening balance the day before the first imported
+  row, against `3950 Opening Balance Equity` for the CPA to reclassify (the cash-flow
+  statement counts it in opening cash, not as money raised). A bank that
+  reports no balance (Meow, any added by hand) is matched from a statement on its
+  ledger page ("Match a statement"); `set_opening_balance` is the same for an
+  assistant. Wise's first sync reaches back ten years; Meow's one (its API's reach
+  isn't verified), so a Meow account older than that needs its statement matched.
+- **SAFEs are equity** (`3200 SAFE Notes`), not debt: never repaid, converts to
+  Common Stock + APIC on the priced round. Booking them as a liability is what
+  makes a funded startup look insolvent on working capital.
+
+`pnpm run verify:ledger` checks all of this against a throwaway workspace — the
+rebuild, the lock, the edits' refusals, the reports and the exports; run it after
+touching `lib/rebuild.ts`, `lib/journalEdits.ts`, `lib/lock.ts`, `lib/reports.ts`,
+`lib/exports.ts` or `lib/transfers.ts`.
+
+## Paperwork
+
+Every transaction can carry its paperwork — the receipt for a card charge, the
+invoice behind a payment, a bill — which is what a tax preparer, an auditor or an
+acquirer's diligence asks for. The paperclip on a Transactions row opens it: drop
+files in, open them, remove them. An assistant does the same with
+`attach_document`, `get_document` and `remove_document` ([AI access](mcp.md)).
+`lib/documents.ts` has the rules:
+
+- **PDF, PNG, JPEG or WebP, up to 10 MB**, the type read from the file's own first
+  bytes and never from its name or the upload's claim — so nothing served back from
+  `/api/documents/<id>` can be an HTML or SVG page running script on this origin.
+- **On the `Transaction`, not the journal entry**: a rebuild replaces entries, and
+  the paperwork must outlive that. Attaching is allowed in a closed period (adding
+  support changes no number); removing is refused there.
+- **It follows the transaction when the row on screen changes.** A pending card
+  charge settles under a new id, so the sync moves its files to the settled row
+  (Brex's expense id when the card row carries one, else the same merchant within
+  30 % of the amount — a tip or a hotel hold changes it); until that row posts, the
+  pending row stays hidden without an entry, holding them, for up to 45 days.
+  Pairing a transfer moves the hidden half's files to the visible one. Deleting a
+  hand-added transaction is refused while it has files — the row and its files
+  would go together.
+- **In Postgres, two tables**: `Document` (name, type, size, SHA-256, who) and
+  `DocumentContent` (the bytes), both under row-level security like the rest of the
+  ledger, so a listing can never load files by accident and the nightly dump backs
+  them up with the books. At receipt sizes that is cents; if it ever isn't, moving
+  the bytes to S3 is a change to `lib/documents.ts` alone.
+- Upload is `POST /api/documents` (multipart), not a server action — a server
+  action's body stops at 1 MB. It checks the request's `Origin` as well as relying
+  on the `SameSite=Lax` session cookie.
+
+`verify:rls` checks that one workspace's paperwork is invisible to another and
+can't be attached across; `verify:mcp` checks the tools.

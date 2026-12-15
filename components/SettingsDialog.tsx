@@ -1,0 +1,295 @@
+"use client";
+
+import { createContext, useContext, useId, useMemo, useRef, useState, useTransition } from "react";
+import { flushSync } from "react-dom";
+import { toast } from "sonner";
+import { runAction } from "@/lib/runAction";
+import { deleteCompany, renameCompany, setTimeZone } from "@/app/(app)/workspaceActions";
+import { TIME_ZONES } from "@/lib/period";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import ThemeToggle from "@/components/ThemeToggle";
+import { useFocusReturn } from "@/hooks/use-focus-return";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
+
+const SettingsDialogContext = createContext<{ open: () => void } | null>(null);
+
+/** Opens Settings → General: the sidebar's item and the ⌘K palette both do. */
+export function useSettingsDialog(): { open: () => void } {
+  const ctx = useContext(SettingsDialogContext);
+  if (!ctx) throw new Error("useSettingsDialog needs a SettingsDialogProvider above it.");
+  return ctx;
+}
+
+/**
+ * Settings → General, opened in place: the company's name and this browser's
+ * theme. Everything with a page of its own — banks, the team, AI access,
+ * rules — is in the sidebar instead. The dialog lives here, above the sidebar,
+ * which on a phone is a sheet that unmounts when it closes.
+ */
+export function SettingsDialogProvider({
+  workspace,
+  isOwner,
+  timeZone,
+  children,
+}: {
+  workspace: { id: string; name: string };
+  isOwner: boolean;
+  /** The company's IANA zone (lib/settings.ts → companyTimeZone). */
+  timeZone: string;
+  children: React.ReactNode;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const focus = useFocusReturn();
+  const api = useMemo(
+    () => ({
+      open: () => {
+        focus.remember();
+        setIsOpen(true);
+      },
+    }),
+    [focus]
+  );
+
+  return (
+    <SettingsDialogContext.Provider value={api}>
+      {children}
+      <Dialog open={isOpen} onOpenChange={setIsOpen}>
+        {/* Focus goes to the dialog itself, not its first field: that would
+            select the company name, one keystroke from replacing it. */}
+        <DialogContent
+          className="gap-0 p-0 sm:max-w-lg"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            (e.currentTarget as HTMLElement).focus();
+          }}
+          onCloseAutoFocus={focus.restore}
+        >
+          <DialogHeader className="p-6 pb-4">
+            <DialogTitle>General</DialogTitle>
+            <DialogDescription>{workspace.name}</DialogDescription>
+          </DialogHeader>
+          <Separator />
+          {/* Mounted per open, so the field starts from the saved name. */}
+          <CompanyName workspaceId={workspace.id} name={workspace.name} isOwner={isOwner} />
+          <Separator />
+          <CompanyTimeZone workspaceId={workspace.id} timeZone={timeZone} isOwner={isOwner} />
+          <Separator />
+          <Row label="Theme" hint="For this browser. System follows your device.">
+            <ThemeToggle />
+          </Row>
+          {isOwner && (
+            <>
+              <Separator />
+              <DeleteCompany workspaceId={workspace.id} name={workspace.name} />
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </SettingsDialogContext.Provider>
+  );
+}
+
+function Row({
+  label,
+  hint,
+  htmlFor,
+  hintId,
+  children,
+}: {
+  label: string;
+  hint: string;
+  htmlFor?: string;
+  /** For the control's aria-describedby, so the hint is read with it (R-L90). */
+  hintId?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-6 py-5">
+      <div className="min-w-0">
+        {htmlFor ? (
+          <label htmlFor={htmlFor} className="text-sm font-medium">
+            {label}
+          </label>
+        ) : (
+          <div className="text-sm font-medium">{label}</div>
+        )}
+        <p id={hintId} className="mt-0.5 text-xs text-muted-foreground">
+          {hint}
+        </p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function CompanyName({ workspaceId, name, isOwner }: { workspaceId: string; name: string; isOwner: boolean }) {
+  const id = useId();
+  const [value, setValue] = useState(name);
+  const [pending, start] = useTransition();
+  const dirty = value.trim() !== name && value.trim() !== "";
+
+  // The action revalidates the layout; its response carries the new name to
+  // the sidebar and to `name` here (M37).
+  function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!dirty || pending) return;
+    start(async () => {
+      const r = await runAction(() => renameCompany(workspaceId, value));
+      if (r.ok) toast.success(r.message);
+    });
+  }
+
+  return (
+    <Row
+      label="Company name"
+      hint={isOwner ? "The name on every report." : "The name on every report. An owner can change it."}
+      htmlFor={id}
+      hintId={`${id}-hint`}
+    >
+      <form onSubmit={save} className="flex w-full items-center gap-2">
+        <Input
+          id={id}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          maxLength={80}
+          disabled={!isOwner}
+          autoComplete="off"
+          aria-describedby={`${id}-hint`}
+        />
+        {isOwner && (
+          // aria-disabled, not disabled: saved, the name is no longer
+          // changed, and a disabled Save would drop focus to the top (R-M60).
+          <Button type="submit" variant="outline" aria-disabled={!dirty || pending}>
+            {pending && <Spinner />}
+            Save
+          </Button>
+        )}
+      </form>
+    </Row>
+  );
+}
+
+/**
+ * Deletes the company for good (S64). Behind a typed name, with the export
+ * pointed out first: nothing can bring the books back.
+ */
+function DeleteCompany({ workspaceId, name }: { workspaceId: string; name: string }) {
+  const id = useId();
+  const [confirming, setConfirming] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [pending, start] = useTransition();
+  const deleteRef = useRef<HTMLButtonElement>(null);
+
+  function remove(e: React.FormEvent) {
+    e.preventDefault();
+    if (typed.trim() !== name || pending) return;
+    start(async () => {
+      await runAction(() => deleteCompany(workspaceId, typed));
+    });
+  }
+
+  // Each of Delete… and Cancel swaps itself out; focus follows to what
+  // replaced it rather than dropping to the top of the dialog (R-M60).
+  function cancel() {
+    if (pending) return;
+    flushSync(() => setConfirming(false));
+    deleteRef.current?.focus();
+  }
+
+  if (!confirming) {
+    return (
+      <Row label="Delete company" hint="Its books, bank connections, receipts and team, for good.">
+        {/* The destructive variant, not red text on the outline button: that
+            was 4.3:1 on the dialog in dark mode, 3.4:1 hovered. */}
+        <Button ref={deleteRef} variant="destructive" onClick={() => setConfirming(true)}>
+          Delete…
+        </Button>
+      </Row>
+    );
+  }
+  return (
+    <form onSubmit={remove} className="space-y-3 px-6 py-5">
+      <label htmlFor={id} className="block text-sm">
+        This deletes <span className="font-medium">{name}</span> and everything in it — no undo. Download what you
+        want to keep first (Reports → Year-end). Type the company&rsquo;s name to confirm.
+      </label>
+      <div className="flex items-center gap-2">
+        {/* autoFocus: it takes the place of the Delete… just pressed. */}
+        <Input id={id} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" autoFocus />
+        <Button type="submit" variant="destructive" disabled={typed.trim() !== name} aria-disabled={pending}>
+          {pending && <Spinner />}
+          Delete
+        </Button>
+        <Button type="button" variant="ghost" onClick={cancel} aria-disabled={pending}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const US_ZONE: Record<string, string> = {
+  "America/New_York": "Eastern — New York",
+  "America/Chicago": "Central — Chicago",
+  "America/Denver": "Mountain — Denver",
+  "America/Phoenix": "Arizona — Phoenix",
+  "America/Los_Angeles": "Pacific — Los Angeles",
+  "America/Anchorage": "Alaska — Anchorage",
+  "Pacific/Honolulu": "Hawaii — Honolulu",
+};
+const zoneLabel = (z: string) => US_ZONE[z] ?? (z.split("/").pop() ?? z).replace(/_/g, " ");
+
+/**
+ * The company's time zone (S36): the day a bank's evening transaction is
+ * booked on, and where "this month" starts on the Overview.
+ */
+function CompanyTimeZone({ workspaceId, timeZone, isOwner }: { workspaceId: string; timeZone: string; isOwner: boolean }) {
+  const hintId = useId();
+  const [pending, start] = useTransition();
+  const zones: readonly string[] = (TIME_ZONES as readonly string[]).includes(timeZone) ? TIME_ZONES : [timeZone, ...TIME_ZONES];
+
+  function change(next: string) {
+    if (next === timeZone || pending) return;
+    start(async () => {
+      const r = await runAction(() => setTimeZone(workspaceId, next));
+      if (r.ok) toast.success(r.message);
+    });
+  }
+
+  return (
+    <Row
+      label="Time zone"
+      hint={
+        isOwner
+          ? "The day a bank's timestamp is booked on, from the next sync. Your bank's own zone is usually right."
+          : "The day a bank's timestamp is booked on. An owner can change it."
+      }
+      hintId={hintId}
+    >
+      {/* Not disabled while it saves: the list hands focus back to its
+          trigger as it closes, and a disabled one can't take it (R-M60). */}
+      <Select value={timeZone} onValueChange={change} disabled={!isOwner}>
+        <SelectTrigger className="w-56" aria-label="Time zone" aria-describedby={hintId}>
+          <SelectValue placeholder={zoneLabel(timeZone)} />
+        </SelectTrigger>
+        <SelectContent>
+          {zones.map((z) => (
+            <SelectItem key={z} value={z}>
+              {zoneLabel(z)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Row>
+  );
+}

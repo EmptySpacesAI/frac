@@ -1,0 +1,14 @@
+node_modules
+# Hidden files and folders: env files, git, CI, editor and local tool state.
+.*
+docs
+README.md
+tsconfig.tsbuildinfo
+# A database dump, a key or a certificate left in the checkout must never reach
+# an image's build context (R-L105).
+**/*.dump
+**/*.sql.gz
+**/*.pem
+# The social card's font isn't ours to redistribute (scripts/renderOg.tsx), so
+# it stays out of images as it stays out of git.
+scripts/assets/*.otf

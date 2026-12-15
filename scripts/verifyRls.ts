@@ -1,0 +1,393 @@
+// Verifies that workspaces are isolated by the database, not by app code.
+//
+//   pnpm run verify:rls
+//
+// Needs a real Postgres with migrations applied, reached through
+// APP_DATABASE_URL as the runtime role (books_app) — docs/development.md → "Local dev". It
+// creates two throwaway workspaces, writes to both, and tries every way one
+// could reach the other: reads, updates, deletes, cross-workspace foreign keys,
+// forged workspaceIds, unscoped queries, and pooled-connection leakage. Then it
+// deletes them. Local databases only; it refuses anything else. DATABASE_URL
+// (the owner) is used once, to check the RLS guard refuses it.
+//
+// Run it after touching lib/db.ts, a migration, or anything that adds a model.
+import { PrismaClient } from "@prisma/client";
+import { systemDb, workspaceDb, assertRlsInForce, rlsProblems, type WorkspaceDb } from "@/lib/db";
+// deleteWorkspace — the Settings → Delete company path — is also the cleanup.
+import { createWorkspace, DEFAULT_ACCOUNTS, deleteWorkspace } from "@/lib/workspaces";
+import { createJournalEntry } from "@/lib/journal";
+import { rebuildJournalEntries } from "@/lib/rebuild";
+import { bookFeedTransaction } from "@/lib/feedBooking";
+import { workspaceSettings, updateWorkspaceSettings } from "@/lib/settings";
+import { attachDocument, documentFile, removeDocument } from "@/lib/documents";
+import { assertLocalDatabase } from "./localOnly";
+import { listActivity, recordActivity } from "@/lib/activity";
+
+let pass = 0, fail = 0;
+function check(name: string, cond: boolean, detail?: string) {
+  if (cond) { pass++; console.log(`  ok   ${name}`); }
+  else { fail++; console.log(`  FAIL ${name}${detail ? ` — ${detail}` : ""}`); }
+}
+async function rejects(name: string, fn: () => Promise<unknown>, match?: RegExp) {
+  try {
+    await fn();
+    check(name, false, "succeeded, should have been refused");
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    check(name, !match || match.test(msg), match ? `wrong error: ${msg.slice(0, 160)}` : undefined);
+  }
+}
+
+const SLUGS = ["rls-test-a", "rls-test-b"];
+const OWNER = "rls-test@example.invalid";
+
+
+async function cleanup() {
+  const leftovers = await systemDb.workspace.findMany({ where: { slug: { in: SLUGS } } });
+  for (const w of leftovers) await deleteWorkspace(w.id);
+  await systemDb.user.deleteMany({ where: { email: OWNER } });
+}
+
+async function seedWorkspace(db: WorkspaceDb, tag: string, externalId = "rls-test-dup") {
+  const [cash, expense] = await Promise.all([
+    db.account.findUniqueOrThrow({ where: { workspaceId_code: { workspaceId: db.workspaceId, code: "1010" } } }),
+    db.account.findUniqueOrThrow({ where: { workspaceId_code: { workspaceId: db.workspaceId, code: "6900" } } }),
+  ]);
+  const entry = await createJournalEntry(
+    {
+      date: new Date("2026-01-15"),
+      memo: `${tag} entry`,
+      lines: [
+        { accountId: expense.id, debitCents: 1000 },
+        { accountId: cash.id, creditCents: 1000 },
+      ],
+    },
+    db
+  );
+  const txn = await db.transaction.create({
+    data: {
+      // Same externalId in both workspaces: uniqueness is per workspace.
+      externalId,
+      source: "MANUAL",
+      date: new Date("2026-01-15"),
+      description: `${tag} txn`,
+      amountCents: -1000,
+      rawPayload: null,
+    },
+  });
+  await updateWorkspaceSettings(db, { wiseApiToken: `${tag}-token` });
+  return { cash, expense, entry, txn };
+}
+
+async function main() {
+  await assertLocalDatabase("verify:rls", ["APP_DATABASE_URL", "DATABASE_URL"]);
+
+  await cleanup();
+
+  console.log("\n— the connection is one RLS applies to —");
+  await assertRlsInForce().then(
+    () => check("assertRlsInForce passes for the runtime role", true),
+    (e) => check("assertRlsInForce passes for the runtime role", false, String(e))
+  );
+  // The guard is only worth having if it fires: connected as the owner — the
+  // likeliest misconfiguration, APP_DATABASE_URL copied from DATABASE_URL —
+  // every policy is a no-op, and it must say so.
+  const owner = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+  try {
+    const { problems } = await rlsProblems(owner);
+    check("the guard refuses the table owner", problems.some((p) => /owns/.test(p)), problems.join("; ") || "no problems reported");
+    // A ledger table someone forgot to list: found from the catalog (R-M11).
+    await owner.$executeRawUnsafe(`CREATE TABLE "RlsTestForgotten" (id TEXT PRIMARY KEY, "workspaceId" TEXT NOT NULL)`);
+    try {
+      const after = await rlsProblems(systemDb);
+      check("a new table with a workspaceId that no list names is a problem (R-M11)", after.problems.some((p) => /RlsTestForgotten/.test(p)), after.problems.join("; ") || "no problems reported");
+    } finally {
+      await owner.$executeRawUnsafe(`DROP TABLE "RlsTestForgotten"`);
+    }
+    check("…and gone with the table", (await rlsProblems(systemDb)).problems.length === 0);
+  } finally {
+    await owner.$disconnect();
+  }
+
+  const a = await createWorkspace({ slug: SLUGS[0], name: "RLS test A", ownerEmail: OWNER });
+  const b = await createWorkspace({ slug: SLUGS[1], name: "RLS test B", ownerEmail: OWNER });
+  const dbA = workspaceDb(a.id);
+  const dbB = workspaceDb(b.id);
+  const A = await seedWorkspace(dbA, "A");
+  const B = await seedWorkspace(dbB, "B");
+
+  console.log("\n— each workspace sees only itself —");
+  const accountsA = await dbA.account.findMany();
+  check("A sees exactly its default chart", accountsA.length === DEFAULT_ACCOUNTS.length, `${accountsA.length}`);
+  check("every account A sees is A's", accountsA.every((x) => x.workspaceId === a.id));
+  const txnsA = await dbA.transaction.findMany();
+  check("A sees one transaction, its own", txnsA.length === 1 && txnsA[0].id === A.txn.id);
+  check("the same externalId exists in both", B.txn.externalId === A.txn.externalId);
+  check("A sees only its own entry", (await dbA.journalEntry.count()) === 1);
+  check("A sees only its own lines", (await dbA.journalLine.count()) === 2);
+  const raw = await dbA.$queryRaw<Array<{ n: bigint }>>`SELECT count(*) AS n FROM "JournalLine"`;
+  check("raw SQL is scoped too", Number(raw[0].n) === 2, String(raw[0].n));
+  check("A's settings hold A's token", (await workspaceSettings(dbA)).wiseApiToken === "A-token");
+  check("B's settings hold B's token", (await workspaceSettings(dbB)).wiseApiToken === "B-token");
+
+  console.log("\n— reaching into the other workspace by id —");
+  check("read B's transaction from A → null", (await dbA.transaction.findUnique({ where: { id: B.txn.id } })) === null);
+  check("read B's account from A → null", (await dbA.account.findUnique({ where: { id: B.cash.id } })) === null);
+  await rejects("update B's entry from A", () =>
+    dbA.journalEntry.update({ where: { id: B.entry.id }, data: { memo: "hijacked" } })
+  );
+  check(
+    "updateMany on B's entry from A touches nothing",
+    (await dbA.journalEntry.updateMany({ where: { id: B.entry.id }, data: { memo: "hijacked" } })).count === 0
+  );
+  check(
+    "deleteMany on B's lines from A touches nothing",
+    (await dbA.journalLine.deleteMany({ where: { journalEntryId: B.entry.id } })).count === 0
+  );
+  check("B's entry is untouched", (await dbB.journalEntry.findUnique({ where: { id: B.entry.id } }))?.memo === "B entry");
+
+  console.log("\n— linking to the other workspace's rows —");
+  await rejects(
+    "an entry in A cannot post to B's account",
+    () =>
+      createJournalEntry(
+        {
+          date: new Date(),
+          memo: "cross",
+          lines: [
+            { accountId: B.expense.id, debitCents: 1 },
+            { accountId: A.cash.id, creditCents: 1 },
+          ],
+        },
+        dbA
+      ),
+    /Foreign key constraint|violates foreign key/i
+  );
+  const lineA = await dbA.journalLine.findFirstOrThrow({ where: { journalEntryId: A.entry.id } });
+  await rejects(
+    "a line in A cannot be recategorized onto B's account",
+    () => dbA.journalLine.update({ where: { id: lineA.id }, data: { accountId: B.expense.id } }),
+    /Foreign key constraint|violates foreign key/i
+  );
+  await rejects(
+    "createMany of a line onto B's entry from A",
+    () => dbA.journalLine.createMany({ data: [{ journalEntryId: B.entry.id, accountId: A.cash.id, debitCents: 1 }] }),
+    /Foreign key constraint|violates foreign key/i
+  );
+
+  await rejects(
+    "a reversal in A cannot point at B's entry (M34)",
+    () => dbA.journalEntry.create({ data: { date: new Date(), memo: "cross reversal", reversesId: B.entry.id } }),
+    /Foreign key constraint|violates foreign key/i
+  );
+  await rejects(
+    "a transaction in A cannot point at B's entry (M34)",
+    () => dbA.transaction.update({ where: { id: A.txn.id }, data: { journalEntryId: B.entry.id } }),
+    /Foreign key constraint|violates foreign key/i
+  );
+  // The partial SET NULL: deleting the original clears reversesId and nothing else.
+  const rev = await dbA.journalEntry.create({
+    data: {
+      date: new Date(),
+      memo: "reversal",
+      reversesId: A.entry.id,
+      lines: { create: [{ accountId: A.cash.id, debitCents: 1000 }, { accountId: A.expense.id, creditCents: 1000 }] },
+    },
+  });
+  await dbA.journalEntry.delete({ where: { id: A.entry.id } });
+  const revAfter = await dbA.journalEntry.findUnique({ where: { id: rev.id } });
+  check("deleting a reversed entry clears reversesId and keeps the reversal in its workspace", revAfter !== null && revAfter.reversesId === null && revAfter.workspaceId === a.id);
+  await dbA.journalEntry.delete({ where: { id: rev.id } });
+  A.entry = await createJournalEntry(
+    { date: new Date("2026-01-15"), memo: "A entry", lines: [{ accountId: A.expense.id, debitCents: 1000 }, { accountId: A.cash.id, creditCents: 1000 }] },
+    dbA
+  );
+
+  console.log("\n— money columns (H12, M10) —");
+  const big = await createJournalEntry(
+    {
+      date: new Date("2026-02-01"),
+      memo: "Series A wire",
+      lines: [{ accountId: A.cash.id, debitCents: 3_000_000_000_00 }, { accountId: A.expense.id, creditCents: 3_000_000_000_00 }],
+    },
+    dbA
+  );
+  const bigLine = await dbA.journalLine.findFirstOrThrow({ where: { journalEntryId: big.id, accountId: A.cash.id } });
+  check("a $3B line round-trips as a number", typeof bigLine.debitCents === "number" && bigLine.debitCents === 300_000_000_000);
+  await dbA.journalEntry.delete({ where: { id: big.id } });
+  await rejects(
+    "the database refuses a negative debit",
+    () => dbA.$executeRaw`INSERT INTO "JournalLine" ("id", "journalEntryId", "accountId", "debitCents", "creditCents") VALUES ('rls-neg', ${A.entry.id}, ${A.cash.id}, -1, 0)`,
+    /check constraint/i
+  );
+  await rejects(
+    "the database refuses a line that is both a debit and a credit",
+    () => dbA.$executeRaw`INSERT INTO "JournalLine" ("id", "journalEntryId", "accountId", "debitCents", "creditCents") VALUES ('rls-both', ${A.entry.id}, ${A.cash.id}, 5, 5)`,
+    /check constraint/i
+  );
+  await rejects(
+    "the database refuses a native amount without its currency",
+    () => dbA.$executeRaw`INSERT INTO "JournalLine" ("id", "journalEntryId", "accountId", "debitCents", "creditCents", "nativeDebitCents") VALUES ('rls-native', ${A.entry.id}, ${A.cash.id}, 5, 0, 5)`,
+    /check constraint/i
+  );
+
+  console.log("\n— category rules: what A learned stays A's —");
+  await dbA.categoryRule.create({ data: { matchKey: "acme", direction: "OUT", accountId: A.expense.id } });
+  check("A sees its rule", (await dbA.categoryRule.count()) === 1);
+  check("B sees no rule", (await dbB.categoryRule.count()) === 0);
+  await rejects(
+    "a rule in A cannot point at B's account",
+    () => dbA.categoryRule.create({ data: { matchKey: "cross", direction: "OUT", accountId: B.expense.id } }),
+    /Foreign key constraint|violates foreign key/i
+  );
+
+  console.log("\n— the activity log: what changed in A stays A's (S87) —");
+  await recordActivity(dbA, { userId: null, who: "Alice", via: "web" }, "Categorised", "something in A");
+  await recordActivity(dbB, { userId: null, who: "Bob", via: "assistant", client: "Claude" }, "Categorised", "something in B");
+  // Counted, not only checked row by row: recordActivity swallows a failed
+  // write, and every row of an empty list is anyone's.
+  const [logA, logB] = await Promise.all([listActivity(dbA), listActivity(dbB)]);
+  check(
+    "each sees only its own changes",
+    logA.length === 1 && logA[0].who === "Alice" && logB.length === 1 && logB[0].who === "Bob",
+    JSON.stringify({ A: logA.map((r) => r.who), B: logB.map((r) => r.who) })
+  );
+  check("an unscoped read sees none", (await systemDb.activityEvent.count()) === 0);
+  await rejects("the app can't rewrite its own company's log (R-M10)", () =>
+    dbA.activityEvent.updateMany({ data: { who: "Mallory" } }), /permission denied/);
+  await rejects("…nor delete from it (R-M10)", () => dbA.activityEvent.deleteMany({}), /permission denied/);
+  // L64: a bulk change is several rows at one instant; paging between them
+  // by time alone skipped the rest.
+  const at = new Date(Date.UTC(2026, 0, 5, 12));
+  await dbA.activityEvent.createMany({
+    data: ["one", "two", "three"].map((detail) => ({ workspaceId: a.id, at, who: "Alice", via: "web", action: "Bulk", detail })),
+  });
+  const firstPage = await listActivity(dbA, { limit: 2, before: new Date(at.getTime() + 1) });
+  const last = firstPage[firstPage.length - 1];
+  const secondPage = await listActivity(dbA, { limit: 2, before: last.at, beforeId: last.id });
+  const paged = [...firstPage, ...secondPage].filter((r) => r.action === "Bulk").map((r) => r.detail).sort();
+  check("paging through changes made in the same instant skips none", paged.join() === "one,three,two", paged.join());
+
+  console.log("\n— paperwork: A's receipts stay A's —");
+  const pdf = new TextEncoder().encode("%PDF-1.4\n% receipt\n");
+  const attached = await attachDocument(dbA, { transactionId: A.txn.id, filename: "receipt.pdf", bytes: pdf, uploadedByUserId: null });
+  check("A attaches a receipt to its transaction", attached.ok, attached.ok ? undefined : attached.error);
+  const disguised = await attachDocument(dbA, { transactionId: A.txn.id, filename: "inv‮fdp.pdf.hta", bytes: new TextEncoder().encode("%PDF-1.4\n% other\n"), uploadedByUserId: null });
+  check("a file is named for what it is, not what it claimed, and shows as typed (R-M9)", disguised.ok && disguised.document.filename === "invfdp.pdf", disguised.ok ? disguised.document.filename : disguised.error);
+  if (disguised.ok) await removeDocument(dbA, disguised.document.id);
+  const docId = attached.ok ? attached.document.id : "";
+  check("A sees the document and its file", (await documentFile(dbA, docId))?.bytes.byteLength === pdf.byteLength);
+  check("B sees neither", (await documentFile(dbB, docId)) === null && (await dbB.documentContent.count()) === 0);
+  const intoB = await attachDocument(dbA, { transactionId: B.txn.id, filename: "x.pdf", bytes: pdf, uploadedByUserId: null });
+  check("A can't attach to B's transaction", !intoB.ok && /not found/i.test(intoB.error));
+  await rejects(
+    "a document in A cannot point at B's transaction, even written directly",
+    () => dbA.document.create({ data: { transactionId: B.txn.id, filename: "x", contentType: "application/pdf", sizeBytes: 1, sha256: "x" } }),
+    /Foreign key constraint|violates foreign key/i
+  );
+  check("B can't remove A's document", !(await removeDocument(dbB, docId)).ok && (await dbA.document.count()) === 1);
+  check("an HTML file is refused whatever it's called", !(await attachDocument(dbA, { transactionId: A.txn.id, filename: "r.pdf", bytes: new TextEncoder().encode("<html><script>"), uploadedByUserId: null })).ok);
+
+  console.log("\n— forging or omitting the workspace —");
+  await rejects(
+    "A cannot insert a row stamped with B's workspaceId",
+    () => dbA.account.create({ data: { workspaceId: b.id, code: "9999", name: "forged", type: "ASSET", normalBalance: "DEBIT" } }),
+    /row-level security/i
+  );
+  await rejects(
+    "the unscoped client cannot insert ledger rows",
+    () => systemDb.account.create({ data: { workspaceId: a.id, code: "9998", name: "unscoped", type: "ASSET", normalBalance: "DEBIT" } }),
+    /row-level security/i
+  );
+  const [acc, lines, txns, settings, rules, docs, files] = await Promise.all([
+    systemDb.account.count(),
+    systemDb.journalLine.count(),
+    systemDb.transaction.count(),
+    systemDb.workspaceSettings.count(),
+    systemDb.categoryRule.count(),
+    systemDb.document.count(),
+    systemDb.documentContent.count(),
+  ]);
+  check(
+    "the unscoped client sees no ledger rows at all",
+    acc + lines + txns + settings + rules + docs + files === 0,
+    `${acc}/${lines}/${txns}/${settings}/${rules}/${docs}/${files}`
+  );
+
+  console.log("\n— interactive transactions —");
+  const inTx = await dbA.$tx(async (tx) => ({
+    accounts: await tx.account.count(),
+    foreign: await tx.transaction.findUnique({ where: { id: B.txn.id } }),
+  }));
+  check("$tx is scoped to A", inTx.accounts === DEFAULT_ACCOUNTS.length && inTx.foreign === null);
+
+  console.log("\n— pooled connections never carry a scope over —");
+  // Interleave scoped work for both workspaces with unscoped reads, far more
+  // than the pool has connections, so every connection serves all three.
+  const results = await Promise.all(
+    Array.from({ length: 60 }, (_, i) =>
+      i % 3 === 0
+        ? dbA.transaction.findMany().then((r) => r.every((t) => t.workspaceId === a.id) && r.length === 1)
+        : i % 3 === 1
+          ? dbB.transaction.findMany().then((r) => r.every((t) => t.workspaceId === b.id) && r.length === 1)
+          : systemDb.transaction.count().then((n) => n === 0)
+    )
+  );
+  check("60 interleaved queries each saw only their own scope", results.every(Boolean), `${results.filter((x) => !x).length} leaked`);
+
+  console.log("\n— a rebuild's deletes stay in its workspace —");
+  // A feed row with a payload, so the rebuild has an entry to delete and book
+  // again: on a workspace with none it does nothing at all.
+  const feedRow = await bookFeedTransaction(dbA, {
+    externalId: "rls-test-feed",
+    source: "CSV",
+    date: new Date("2026-01-20"),
+    description: "Zzyzx Supplies",
+    amountCents: -500,
+    rawPayload: { accountId: A.cash.id, description: "Zzyzx Supplies", amountCents: -500 },
+    lines: [{ accountId: A.expense.id, debitCents: 500 }, { accountId: A.cash.id, creditCents: 500 }],
+  });
+  const bookedAs = (await dbA.transaction.findUniqueOrThrow({ where: { id: feedRow } })).journalEntryId;
+  const rebuilt = await rebuildJournalEntries(dbA);
+  const rebookedAs = (await dbA.transaction.findUniqueOrThrow({ where: { id: feedRow } })).journalEntryId;
+  check(
+    "rebuilding A deletes its feed entry and books it again",
+    rebuilt.rebuilt === 1 && rebuilt.errors.length === 0 && !!rebookedAs && rebookedAs !== bookedAs,
+    JSON.stringify(rebuilt)
+  );
+  check("rebuilding A leaves B's entry", (await dbB.journalEntry.count()) === 1);
+  check("rebuilding A leaves B's lines", (await dbB.journalLine.count()) === 2);
+
+  console.log("\n— deleting a workspace takes only its own rows —");
+  await rejects(
+    "a workspace with journal lines cannot be deleted in one statement",
+    () => systemDb.workspace.delete({ where: { id: b.id } }),
+    /Foreign key constraint/i
+  );
+  await seedWorkspace(dbA, "A again", "rls-test-again");
+  check("A has journal lines to delete", (await dbA.journalLine.count()) > 0);
+  await deleteWorkspace(a.id);
+  check("B's accounts survive A's deletion", (await dbB.account.count()) === DEFAULT_ACCOUNTS.length);
+  check("B's transaction survives", (await dbB.transaction.count()) === 1);
+  check("B's lines survive", (await dbB.journalLine.count()) === 2);
+  check("A's rows are gone", (await dbA.account.count()) + (await dbA.transaction.count()) === 0);
+  check(
+    "…its entries, lines, settings and invitations too",
+    (await dbA.journalEntry.count()) + (await dbA.journalLine.count()) + (await dbA.workspaceSettings.count()) === 0 &&
+      (await systemDb.invitation.count({ where: { workspaceId: a.id } })) === 0 &&
+      (await systemDb.workspace.count({ where: { id: a.id } })) === 0
+  );
+  check("…and its activity log, which the app itself can't delete from (R-M10)", (await dbA.activityEvent.count()) === 0);
+}
+
+main()
+  .catch((e) => {
+    fail++;
+    console.error(e);
+  })
+  .finally(async () => {
+    await cleanup().catch((e) => console.error("cleanup failed:", e));
+    await systemDb.$disconnect();
+    console.log(`\n${pass} passed, ${fail} failed\n`);
+    process.exit(fail ? 1 : 0);
+  });

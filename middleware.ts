@@ -1,0 +1,76 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { SESSION_COOKIE_NAMES, appOrigin, devAuthBypassEnabled } from "@/lib/auth/constants";
+
+// /api/auth/* is Better Auth's (sign-in, OAuth callbacks) plus our logout.
+// /api/cron/* has its own bearer-token auth (CRON_SECRET) and must be reachable
+// without a session cookie so the scheduled sync (EventBridge → factor-sync)
+// can hit it.
+// /api/mcp is the same for AI assistants: a bearer API token per request
+// (lib/apiTokens.ts), never a cookie. /api/oauth/* is how an assistant gets
+// one (lib/oauth.ts): registration, the token endpoint and the metadata take
+// no cookie. The consent page, /oauth/authorize, is not public — signing in
+// is the point of it.
+// /api/warm only starts the database waking for the sign-in page (no data);
+// /api/version says which commit is serving, for the deploy's smoke test.
+// /upload/<token> is an upload link an assistant handed out: the signed
+// token is the authority (lib/uploadLinks.ts).
+// /api/openai-apps-challenge is the ChatGPT plugin portal's domain check: a
+// public token, served under /.well-known/ by a rewrite (next.config.ts).
+const PUBLIC_PREFIXES = [
+  "/login",
+  "/api/auth/",
+  "/api/cron/",
+  "/api/mcp",
+  "/api/oauth/",
+  "/api/openai-apps-challenge",
+  "/api/warm",
+  "/api/version",
+  "/upload/",
+];
+
+function isPublic(pathname: string): boolean {
+  return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(p));
+}
+
+// Only whether a session cookie is present — the Edge runtime has no database.
+// (Named here rather than via better-auth/cookies, which would pull Better
+// Auth's JWT code into the Edge bundle for a cookie lookup.)
+// That is enough to send the signed-out to /login; it is not the check. Every
+// page and server action validates the session against the database itself
+// (requireSession / requireWorkspace), so a forged or revoked cookie gets no
+// further than the first of those.
+export async function middleware(req: NextRequest) {
+  const { pathname, search } = req.nextUrl;
+
+  if (isPublic(pathname)) return NextResponse.next();
+
+  // Local dev without OAuth credentials. See devAuthBypassEnabled() for why
+  // this cannot be enabled in production.
+  if (devAuthBypassEnabled()) return NextResponse.next();
+
+  if (SESSION_COOKIE_NAMES.some((name) => req.cookies.has(name))) return NextResponse.next();
+
+  // A server action or an API call isn't a page to bounce to /login: the
+  // fetch would follow the redirect to the login page's HTML, which no
+  // caller can read ("Check your connection", on every click, forever —
+  // sweep S16). An action is let through, and its own requireWorkspace
+  // answers with a redirect the client router does follow; an API route gets
+  // a 401 it can say something about.
+  if (req.headers.has("next-action")) return NextResponse.next();
+  if (pathname.startsWith("/api/")) {
+    return NextResponse.json({ ok: false, error: "You've been signed out — sign in again." }, { status: 401 });
+  }
+  // Only a page a GET can come back to is worth remembering as `next`.
+  const loginUrl = new URL("/login", appOrigin(req.url));
+  const next = pathname + search;
+  if (req.method === "GET" && next && next !== "/") loginUrl.searchParams.set("next", next);
+  return NextResponse.redirect(loginUrl);
+}
+
+// Skips static files and the routes that authenticate every request
+// themselves and carry big bodies: Next copies a request's body for
+// middleware and cuts it at 10 MB, which truncated a 10 MB receipt or an MCP
+// attach_document near it (sweep S69).
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|api/documents|api/statements|api/mcp|api/oauth/|.*\\..*).*)"],
+};

@@ -1,0 +1,657 @@
+// Double-entry bookkeeping schema.
+//
+// Every economic event is a JournalEntry with two or more JournalLines.
+// Sum(debits) == Sum(credits) per entry — enforced in application code.
+//
+// Money is stored in integer cents (BIGINT — see lib/db.ts for why reads come
+// back as JavaScript numbers) to avoid float drift.
+// Enum-like fields are plain strings; the allowed values are documented inline.
+//
+// Multi-tenant: every ledger table carries `workspaceId` and is isolated by
+// Postgres row-level security, not by application `where` clauses. Read
+// docs/workspaces.md ("Adding a ledger model") before adding a
+// model or touching lib/db.ts. In short:
+//   - A new ledger model needs `workspaceId` with the same dbgenerated default,
+//     and its own ENABLE ROW LEVEL SECURITY + policy in the migration (ENABLE,
+//     never FORCE — FORCE would subject the owner too and break pg_dump) —
+//     Prisma does not manage policies, so nothing reminds you.
+//   - A reference from one ledger row to another is a composite
+//     (workspaceId, id) foreign key where user input can choose it, so the
+//     database refuses a cross-workspace link (foreign-key checks bypass RLS).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Two roles, two URLs. See docs/workspaces.md.
+//   APP_DATABASE_URL — the running app, as `books_app`. Row-level security
+//                      applies to it; it can read and write rows, nothing else.
+//   DATABASE_URL     — the table owner `books`, which RLS exempts. Used by
+//                      `prisma migrate` (as directUrl) and by the nightly
+//                      factor-backup task's pg_dump.
+datasource db {
+  provider  = "postgresql"
+  url       = env("APP_DATABASE_URL")
+  directUrl = env("DATABASE_URL")
+}
+
+model Account {
+  id            String  @id @default(cuid())
+  workspaceId   String  @default(dbgenerated("current_workspace_id()"))
+  code          String
+  name          String
+  // AccountType: ASSET | LIABILITY | EQUITY | INCOME | EXPENSE
+  type          String
+  // NormalBalance: DEBIT | CREDIT
+  normalBalance String
+  description   String?
+
+  // Native currency of this account (ISO 4217). Reports are always in USD —
+  // this says what the account's *own* ledger is denominated in, which is what
+  // the Wise per-currency accounts (codes 1030-1069) need. See docs/wise.md.
+  currency String @default("USD")
+
+  // A bank account: its balance is cash (cash on hand, runway, the cash-flow
+  // statement) and money can be "paid from" it by hand. Set on the feeds'
+  // own accounts and on any asset a person marks as a bank (Mercury, SVB…);
+  // the feeds' codes count as cash whatever this says (lib/accounts.ts).
+  isCash Boolean @default(false)
+
+  isArchived Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lines     JournalLine[]
+  rules     CategoryRule[]
+
+  @@unique([workspaceId, code])
+  // Target of JournalLine's composite foreign key; `id` alone is the PK.
+  @@unique([workspaceId, id])
+  @@index([workspaceId, type])
+}
+
+model JournalEntry {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  date        DateTime
+  memo        String?
+  createdAt   DateTime @default(now())
+
+  // Reversal relationship: a reversing entry sets reversesId to the original
+  // it offsets. Composite, like every browser-chosen reference: the id comes
+  // from a server action, and a foreign-key check bypasses RLS. The migration
+  // writes it as ON DELETE SET NULL ("reversesId") — Postgres 15's column
+  // list, so deleting the original clears the link and not workspaceId.
+  reversesId String?
+  reverses   JournalEntry? @relation("Reversal", fields: [workspaceId, reversesId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
+  reversedBy JournalEntry? @relation("Reversal")
+
+  // The caller's own name for a hand entry, so a retried call returns this
+  // entry instead of booking a second one — an assistant's add_transaction
+  // or create_journal_entry whose response was lost (S70). Null otherwise.
+  clientReference String?
+
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lines       JournalLine[]
+  transaction Transaction?
+
+  // Target of the composite foreign keys; `id` alone is the PK.
+  @@unique([workspaceId, id])
+  // One reversal per entry, per workspace (a global unique on reversesId would
+  // let a bypassed id lock another tenant out of reversing their own entry).
+  @@unique([workspaceId, reversesId])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, date])
+}
+
+// debitCents/creditCents are ALWAYS the USD reporting amount, so every entry
+// balances in one currency and every report can keep summing them directly.
+// A foreign-currency line carries its native amount alongside; the four native*
+// fields are null when the line is natively USD (i.e. native == reporting).
+// The migration adds CHECKs: cents are >= 0, and a line is a debit or a
+// credit, never both (M10); lib/journal.ts validates the same before writing.
+model JournalLine {
+  id             String  @id @default(cuid())
+  workspaceId    String  @default(dbgenerated("current_workspace_id()"))
+  journalEntryId String
+  accountId      String
+  debitCents     BigInt  @default(0)
+  creditCents    BigInt  @default(0)
+  memo           String?
+
+  // Null => this line is natively USD and native amount == debit/creditCents.
+  nativeCurrency    String?
+  nativeDebitCents  BigInt?
+  nativeCreditCents BigInt?
+  // Units of USD per 1 unit of nativeCurrency, as applied at booking time.
+  fxRateToUsd       Float?
+
+  // Both composite, so a line can never sit in a different workspace from its
+  // entry or its account. accountId arrives from the browser in several server
+  // actions, and a foreign-key check bypasses RLS — without the workspaceId in
+  // the key, a guessed id from another workspace would be accepted.
+  journalEntry JournalEntry @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: Cascade)
+  // Restrict (the default) also means a workspace that still has journal lines
+  // cannot be deleted in one statement — delete its lines first. Deliberate: a
+  // company's books should not disappear on a single DELETE.
+  account      Account      @relation(fields: [workspaceId, accountId], references: [workspaceId, id])
+
+  @@index([workspaceId, accountId])
+  @@index([journalEntryId])
+}
+
+// A raw imported transaction (e.g., from Brex). Each maps to exactly one JournalEntry.
+model Transaction {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  externalId  String?
+  // TxnSource (lib/types.ts TXN_SOURCES): MANUAL | BREX_CARD | BREX_CASH |
+  // MEOW_CHECKING | WISE_BALANCE | CSV | RAMP_CARD | RAMP_PAYMENT |
+  // MERCURY_CHECKING | MERCURY_CARD
+  source      String
+  date        DateTime
+  description String
+  // Signed USD cents. lib/feedSigns.ts has the sign convention and its two
+  // exceptions (a Brex card purchase and a Ramp card payment, stored positive).
+  amountCents BigInt
+  // The native currency of the row (a Wise balance's); "USD" for the rest.
+  currency    String   @default("USD")
+  // The bank's own account the row came from (a Brex cash account, a Meow
+  // deposit account): two of them share one ledger account, and a move
+  // between them pairs as a transfer when this differs (lib/transfers.ts).
+  providerAccountId String?
+  rawPayload  String?
+
+  // USD per 1 unit of `currency`, resolved from Wise's historical rates at
+  // import time and frozen here. Persisted so that rebuilding journal entries
+  // from rawPayload (scripts/rebuild.ts) stays offline — re-fetching rates
+  // would silently re-value history at today's rate. Null for natively-USD rows.
+  fxRateToUsd Float?
+
+  // Composite, like the schema header says every ledger-to-ledger reference
+  // is. The migration writes ON DELETE SET NULL ("journalEntryId").
+  journalEntryId String?
+  journalEntry   JournalEntry? @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
+
+  // Soft-delete tombstone. Stays in the DB so the externalId-based dedupe in
+  // sync keeps the row out on subsequent runs. The UI filters these out.
+  isIgnored Boolean @default(false)
+
+  // True for a provisional entry mirroring a still-pending (PROCESSING) Brex
+  // card charge, sourced from the Expenses API. The pending sync updates it in
+  // place while the charge is pending and deletes it once the charge settles
+  // (the settled-transactions feed then books it permanently) or is declined /
+  // canceled. See syncPendingCardExpenses in lib/sync.ts.
+  isPending Boolean @default(false)
+
+  // Two halves of a transfer between two of our own bank accounts get the
+  // same transferPairId. The "primary" half keeps a journalEntry (the
+  // consolidated DR/CR transfer entry); the "mirror" half has
+  // journalEntryId=null and is hidden from listings.
+  transferPairId String?
+
+  createdAt DateTime @default(now())
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  documents Document[]
+
+  // Per workspace: two workspaces connecting the same bank account must not
+  // collide on each other's transaction ids.
+  @@unique([workspaceId, externalId])
+  @@unique([workspaceId, journalEntryId])
+  // Target of Document's composite foreign key; `id` alone is the PK.
+  @@unique([workspaceId, id])
+  @@index([workspaceId, date])
+  @@index([workspaceId, source])
+  @@index([transferPairId])
+}
+
+// The paperwork behind a transaction: a receipt, an invoice, a bill. On
+// Transaction, not JournalEntry, because a rebuild replaces entries and the
+// paperwork must outlive that. The file itself is in DocumentContent, so no
+// query that lists documents can drag the bytes along. lib/documents.ts;
+// docs/bookkeeping.md → "Paperwork".
+model Document {
+  id               String   @id @default(cuid())
+  workspaceId      String   @default(dbgenerated("current_workspace_id()"))
+  transactionId    String
+  filename         String
+  // Decided from the file's own first bytes, never from what the upload
+  // claimed: application/pdf | image/png | image/jpeg | image/webp.
+  contentType      String
+  sizeBytes        Int
+  sha256           String
+  // Who attached it, in the app or through their AI token. Not a foreign key:
+  // someone leaving the team doesn't take the company's paperwork with them.
+  uploadedByUserId String?
+  createdAt        DateTime @default(now())
+
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // Composite, like every browser-chosen reference: the transaction id comes
+  // from the upload, and a foreign-key check bypasses RLS.
+  transaction Transaction      @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+  content     DocumentContent?
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, transactionId])
+}
+
+// A Document's file. One row per document, read only to serve it.
+model DocumentContent {
+  documentId  String @id
+  workspaceId String @default(dbgenerated("current_workspace_id()"))
+  bytes       Bytes
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  document  Document  @relation(fields: [workspaceId, documentId], references: [workspaceId, id], onDelete: Cascade)
+
+  // One file per document; also what makes the relation one-to-one.
+  @@unique([workspaceId, documentId])
+}
+
+// "Money to/from <counterparty> goes to <account>" — what a workspace has
+// taught the categoriser. Written when someone re-categorises a bank-feed
+// transaction (lib/categorize/rules.ts), read first on every sync and rebuild,
+// so a correction made once holds from then on. matchKey is merchantKey() of
+// the transaction description; direction is IN or OUT, since the same
+// counterparty means different things each way (a founder paid vs. a founder
+// putting money in).
+model CategoryRule {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  matchKey    String
+  // Direction: IN | OUT
+  direction   String
+  accountId   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // Composite, like JournalLine's: the account id comes from the browser.
+  account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, matchKey, direction])
+  @@index([workspaceId, accountId])
+}
+
+// A tenant: one company's books. Every ledger row belongs to exactly one.
+// Not itself under RLS — read through the system client (auth, the cron, the
+// ops scripts), always by id or by a membership. See docs/workspaces.md.
+model Workspace {
+  id              String   @id @default(cuid())
+  name            String
+  // Stable handle for scripts and logs (`pnpm workspace add-member rebase ...`).
+  slug            String   @unique
+  // Who named it on /welcome or /companies/new. The workspace someone created
+  // is their default over one they were invited into, so an invitation from a
+  // stranger can never be where a founder lands first (M32). Null for
+  // workspaces made by the CLI for someone who had not signed in yet.
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  memberships      Membership[]
+  invitations      Invitation[]
+  apiTokens        ApiToken[]
+  oauthCodes       OAuthCode[]
+  settings         WorkspaceSettings?
+  accounts         Account[]
+  entries          JournalEntry[]
+  transactions     Transaction[]
+  rules            CategoryRule[]
+  documents        Document[]
+  activity         ActivityEvent[]
+  documentContents DocumentContent[]
+}
+
+// Who can open which workspace. A user with no membership signs in and lands
+// on /welcome to name a company or join one; nothing is granted by email domain.
+model Membership {
+  id          String   @id @default(cuid())
+  userId      String
+  workspaceId String
+  // OWNER | MEMBER | VIEWER (a CHECK since 20261014120000). Enforced by
+  // lib/auth/workspace.ts: the company and its team, the bank connections and
+  // closing the books are owners' (requireRenderedOwner); the books are
+  // members' too; a viewer reads them and changes nothing (requireEditor).
+  role        String   @default("MEMBER")
+  createdAt   DateTime @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+// Someone invited to a workspace. Turned into a Membership when a user with
+// this (verified: by Google or GitHub, or by a create-account link) email clicks Join — /api/invitations/accept; never
+// on sign-in alone (M32). Lapses after 30 days. Not a User row: Better Auth only links a sign-in to an
+// existing user whose email is already verified, so a placeholder user would
+// lock the invitee out instead.
+model Invitation {
+  id          String   @id @default(cuid())
+  email       String
+  workspaceId String
+  // MembershipRole the invitee gets.
+  role        String   @default("MEMBER")
+  // When it was sent, or last renewed by inviting again; it lapses 30 days on.
+  createdAt   DateTime @default(now())
+  // Who sent it, shown to the invitee (S61). Null for one the CLI wrote.
+  invitedByUserId String?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invitedBy User?     @relation("InvitationsSent", fields: [invitedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([workspaceId, email])
+  @@index([email])
+}
+
+// A person, across every workspace they belong to. Created by Better Auth on
+// their first sign-in with Google or GitHub, only when the provider says the
+// email is verified — or by a create-account link, once it reached the address
+// (lib/auth/signUp.ts). The User, Session, AuthAccount and Verification models are
+// Better Auth's — field names are its contract. See docs/sign-in.md.
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String    @default("")
+  // Always true for a row Better Auth created: an unverified provider email is
+  // refused, and a password user is made only once a create-account link
+  // reached the address (lib/auth/signUp.ts). Account linking relies on it: a
+  // second provider only attaches to a user whose email is verified.
+  emailVerified Boolean   @default(false)
+  image         String?
+  isDisabled    Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  lastLoginAt   DateTime?
+
+  memberships Membership[]
+  sessions    Session[]
+  accounts    AuthAccount[]
+  apiTokens   ApiToken[]
+  oauthCodes  OAuthCode[]
+  invitationsSent Invitation[] @relation("InvitationsSent")
+}
+
+// What an AI assistant presents instead of a browser session: a bearer token
+// for the MCP endpoint (/api/mcp), made by a member on the MCP page for one
+// workspace. It acts as that member — their role is re-read from Membership on
+// every request, so removing them ends it — capped by `access`. Only the
+// SHA-256 of the secret is stored: the secret is 32 random bytes, shown once.
+// A global table, like Session: it is looked up before any workspace is known.
+// lib/apiTokens.ts; see docs/mcp.md.
+//
+// An app that connected by OAuth (lib/oauth.ts) gets a row too: one per
+// connection, made when the person clicks Allow. Its tokenHash is the current
+// access token's, which lives an hour (expiresAt); the refresh token swaps both
+// for new ones, and the connection lapses if it goes unrefreshed until
+// refreshExpiresAt. Revoking it on the MCP page disconnects the app.
+model ApiToken {
+  id          String    @id @default(cuid())
+  userId      String
+  workspaceId String
+  // What the person called it ("Claude Code on my laptop").
+  name        String
+  tokenHash   String    @unique
+  // The secret's last four characters, to tell tokens apart in the list.
+  lastFour    String
+  // ApiTokenAccess: READ | WRITE. READ sees the books; WRITE also changes them.
+  access      String    @default("READ")
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+  // Null: valid until revoked (revoking deletes the row).
+  expiresAt   DateTime?
+  // OAuth only — null for a token made on the MCP page. The app that connected,
+  // the SHA-256 of its current refresh token, and when that stops working.
+  clientId         String?
+  refreshTokenHash String?   @unique
+  refreshExpiresAt DateTime?
+  // The refresh token this one replaced, when, and the pair that replaced it
+  // (encrypted and bound to this row, lib/crypto.ts; cleared once the grace
+  // window has passed — R-M7): a repeat of the old one within the window
+  // gets that same pair; after it, the connection is revoked (S23).
+  prevRefreshTokenHash String?   @unique
+  rotatedAt            DateTime?
+  lastRefresh          String?
+  // SHA-256 of the secret every refresh token of this connection carries, so
+  // one rotated away any number of times ago still finds it to revoke (R-M6).
+  // Null for a connection not refreshed since families began.
+  refreshFamilyHash    String?   @unique
+
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client    OAuthClient? @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([clientId])
+}
+
+// An app that registered itself to connect to the MCP endpoint by OAuth —
+// Claude, ChatGPT, Cursor — through Dynamic Client Registration (RFC 7591),
+// which is open to anyone, as MCP clients expect. Registering grants nothing:
+// what an app can reach is decided by a person on the consent page. Its name
+// is the app's own claim, shown as such there. lib/oauth.ts.
+model OAuthClient {
+  // The client_id: random, handed back by registration.
+  id           String   @id
+  name         String
+  // Where the consent page may send the person back to, exactly as registered.
+  redirectUris String[]
+  // SHA-256 of the client secret, for an app that asked for one. Null: a
+  // public client, which PKCE alone protects.
+  secretHash   String?
+  createdAt    DateTime  @default(now())
+  // The first time someone allowed it. A registration that never got this far
+  // is dropped after 90 days, or sooner once 20,000 newer ones are waiting;
+  // one that did is kept, so the app can come back with its client_id after
+  // being disconnected.
+  connectedAt  DateTime?
+
+  tokens ApiToken[]
+  codes  OAuthCode[]
+
+  // Every registration counts recent ones and clears lapsed ones (R-M8).
+  @@index([createdAt])
+  @@index([connectedAt, createdAt])
+}
+
+// The one-time code the consent page hands an app, to swap for tokens within
+// ten minutes. Only its SHA-256 is stored. Kept after use (usedAt) so a code
+// presented twice can revoke what it was swapped for (RFC 6749 §4.1.2).
+model OAuthCode {
+  codeHash      String    @id
+  clientId      String
+  userId        String
+  workspaceId   String
+  // READ | WRITE, as the person chose on the consent page.
+  access        String
+  redirectUri   String
+  // PKCE: base64url(SHA-256(verifier)); only S256 is accepted.
+  codeChallenge String
+  expiresAt     DateTime
+  usedAt        DateTime?
+  // The connection the code was swapped for, to revoke if it is replayed.
+  tokenId       String?
+  createdAt     DateTime  @default(now())
+
+  client    OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
+  @@index([expiresAt])
+  // Deleting a user or a company cascades here (A1-27).
+  @@index([userId])
+  @@index([workspaceId])
+}
+
+// A signed-in browser. The cookie holds `token`; signing out deletes the row.
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// A sign-in method attached to a user: one row per provider identity. Better
+// Auth calls this model `account`; it is renamed because Account is the ledger.
+// Provider tokens are encrypted (encryptOAuthTokens) — nothing uses them.
+model AuthAccount {
+  id                    String    @id @default(cuid())
+  userId                String
+  // Provider's own user id, and the provider ("google", "github", or
+  // "credential" for a password, which is in `password`; accountId is then
+  // the user's id).
+  accountId             String
+  providerId            String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+}
+
+// Short-lived values Better Auth checks back against: OAuth state, and the
+// create-account and set-password links, those by a hash of their token.
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+// An upload link (lib/uploadLinks.ts) that has attached its file: a link
+// attaches one, and is spent by it (R-L15). The link itself is signed, not
+// stored; this is only the fact that it was used, kept until it would have
+// lapsed anyway. Global: no workspaceId, nothing of the books.
+model UploadLinkUse {
+  // SHA-256 of the link's signature.
+  id        String   @id
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+// One row per workspace: bank connections and their sync timestamps. The
+// feeds' secrets (lib/settings.ts SECRET_FIELDS) are encrypted at rest by lib/settings.ts (AES-256-GCM under
+// BOOKS_DATA_KEY, "enc:"-prefixed; a row written before the key existed is
+// plaintext and still readable) — they can move money, and they ride the
+// nightly dump to S3 (H13).
+model WorkspaceSettings {
+  // Which DEFAULT_ACCOUNTS this company has been offered (lib/workspaces.ts
+  // CHART_VERSION). The seed adds only defaults newer than this, plus the
+  // reserved codes, so an account a founder deleted or re-coded stays gone (S60).
+  chartVersion Int @default(0)
+  // The company's zone (IANA): the day a bank's timestamp is booked on, and
+  // where "today" is on the Overview (lib/period.ts → bankDay, S36).
+  timeZone String @default("America/New_York")
+  workspaceId        String    @id @default(dbgenerated("current_workspace_id()"))
+  brexUserToken      String?
+  brexLastSyncAt     DateTime?
+  meowApiKey         String?
+  meowEntityId       String?
+  meowLastSyncAt     DateTime?
+  wiseApiToken       String?
+  wiseProfileId      String?
+  wiseLastSyncAt     DateTime?
+  // Each bank's last sync attempt and, when it went wrong, what went wrong —
+  // a sentence for the Integrations row and the Overview (lib/syncWorkspace.ts).
+  brexLastAttemptAt  DateTime?
+  brexLastError      String?
+  meowLastAttemptAt  DateTime?
+  meowLastError      String?
+  wiseLastAttemptAt  DateTime?
+  wiseLastError      String?
+  // A Ramp developer app's client-credentials pair. The ID is an identifier
+  // and stays readable; the secret is encrypted like the tokens above. Each
+  // sync mints its own access token from the pair (they live 10 days and
+  // can't be refreshed), so no token is stored. The entity is set only when
+  // the Ramp business has more than one.
+  rampClientId       String?
+  rampClientSecret   String?
+  rampEntityId       String?
+  rampLastSyncAt     DateTime?
+  rampLastAttemptAt  DateTime?
+  rampLastError      String?
+  // A Mercury API token (Read Only), encrypted like the tokens above. Each
+  // token belongs to one Mercury organization.
+  mercuryApiToken      String?
+  mercuryLastSyncAt    DateTime?
+  mercuryLastAttemptAt DateTime?
+  mercuryLastError     String?
+  // When the IO card's whole history was first booked onto 2020 (lib/syncMercury.ts).
+  mercuryCardSince     DateTime?
+  // A sync of this workspace is running, since then: the lease that keeps
+  // two from overlapping across tasks and scripts; stale after 15 minutes.
+  syncingSince       DateTime?
+  // What each bank last reported as its balance, by ledger account id:
+  // { cents, currency, asOf }. lib/reconcile.ts compares the books with it.
+  reportedBalances   Json?
+  // The books are closed through this date (end of day): nothing dated on or
+  // before it can be re-categorised, split, paired, reversed into, added or
+  // deleted. Set after the year's return is filed. Syncs still import older
+  // transactions the bank posts late — the lock is on edits, not on facts.
+  booksLockedThrough DateTime?
+  // When the lock above was last set, so the Year-end page can count what a
+  // late-posting bank has since landed in the closed period.
+  booksLockedAt      DateTime?
+  // What had landed before the close was last extended: the count starts
+  // again at booksLockedAt, and this carries the old one (lib/lock.ts).
+  booksLandedCarried Int       @default(0)
+  updatedAt          DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+// Who changed the books, and how: a person in the app or an assistant over
+// MCP (sweep S87). One row per change that moves money between accounts or
+// changes what the company's books say — not every read. Under row-level
+// security like every ledger table. Kept, not edited; a company's rows go
+// with it.
+model ActivityEvent {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  at          DateTime @default(now())
+  // The person, or the person whose token the assistant used. Not a foreign
+  // key, and never nulled — the log is append-only (R-M11) — so once that
+  // user is deleted it points at nobody; `who` keeps the name (R-L98).
+  userId      String?
+  who         String
+  // "web" or "assistant".
+  via         String
+  // The assistant's name (the token's or the OAuth app's), when via assistant.
+  client      String?
+  // What was done, as a short verb phrase ("Categorised", "Closed the books").
+  action      String
+  // What it was done to, in words.
+  detail      String
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, at])
+}

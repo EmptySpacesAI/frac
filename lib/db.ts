@@ -1,0 +1,318 @@
+import { Prisma, PrismaClient } from "@prisma/client";
+
+// Tenant isolation lives in Postgres, not in `where` clauses: every ledger
+// table has a row-level-security policy that shows a row only inside a
+// transaction scoped to its workspace. docs/workspaces.md has
+// the whole design; the parts that matter here:
+//
+//  - `workspaceDb(id)` is how ledger data is read and written. Each operation
+//    runs in its own short transaction that first sets `app.workspace_id`
+//    (SET LOCAL semantics), so the scope cannot leak onto a pooled connection
+//    that another request picks up next.
+//  - `systemDb` is unscoped. It is for the global tables (Workspace,
+//    Membership, User) and sees NO ledger rows — the policies match nothing
+//    when no workspace is set, so forgetting the scope fails closed.
+
+// Money columns are BIGINT in Postgres (H12: a 32-bit INTEGER tops out at
+// $21.4M per line, or ¥21M / ₩21M in native minor units). Prisma hands a
+// BIGINT back as a JavaScript bigint, which every reader would then have to
+// convert before adding, formatting or sending to a client component (bigint
+// does not serialise). This result extension converts the five cents columns
+// to number once, at the read edge, for every query on either client and
+// inside every transaction — a ledger line in number-safe range is
+// 9,007,199,254,740,991 cents, ninety trillion dollars. Writes accept plain
+// numbers. Aggregates (`_sum` on groupBy/aggregate) and raw SQL still return
+// bigint; callers Number() those.
+function makeClient() {
+  const base = new PrismaClient({
+    log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
+  });
+  return base.$extends(idleDisconnect(base)).$extends({
+    result: {
+      journalLine: {
+        debitCents: { needs: { debitCents: true }, compute: (l) => Number(l.debitCents) },
+        creditCents: { needs: { creditCents: true }, compute: (l) => Number(l.creditCents) },
+        nativeDebitCents: {
+          needs: { nativeDebitCents: true },
+          compute: (l) => (l.nativeDebitCents === null ? null : Number(l.nativeDebitCents)),
+        },
+        nativeCreditCents: {
+          needs: { nativeCreditCents: true },
+          compute: (l) => (l.nativeCreditCents === null ? null : Number(l.nativeCreditCents)),
+        },
+      },
+      transaction: {
+        amountCents: { needs: { amountCents: true }, compute: (t) => Number(t.amountCents) },
+      },
+    },
+  });
+}
+
+// Production's Aurora cluster pauses after five minutes with no open connection
+// (minimum capacity 0 — docs/deploying.md), but Prisma's pool
+// never lets an idle connection go: `max_idle_connection_lifetime` in the URL
+// left them open for ten minutes and more (2026-10-08), which keeps the cluster
+// awake and billing around the clock. So the client disconnects itself after
+// IDLE_MS with nothing in flight, and the next query reconnects on its own,
+// waiting out the cluster's resume (connect_timeout=40 in the URL).
+//
+// What keeps a disconnect from landing inside an open transaction is not the
+// transactions' timeouts (an export's snapshot runs for minutes, deleting a
+// company for a minute): lastActive is refreshed as each query finishes,
+// inside a transaction as outside one, so a transaction would have to sit
+// IDLE_MS between two of its own queries to be cut. Keep network calls and
+// long waits out of transactions (WorkspaceDb.$tx below) and none does. A query
+// that arrives while a disconnect is under way waits for it to finish first.
+const IDLE_MS = 120_000;
+
+function idleDisconnect(base: PrismaClient) {
+  let inFlight = 0;
+  let lastActive = Date.now();
+  let disconnecting: Promise<void> | null = null;
+
+  const timer = setInterval(() => {
+    if (inFlight > 0 || disconnecting || Date.now() - lastActive < IDLE_MS) return;
+    disconnecting = base
+      .$disconnect()
+      .catch(() => {})
+      .finally(() => {
+        disconnecting = null;
+      });
+    lastActive = Date.now(); // one disconnect per idle spell, not one per tick
+  }, 30_000);
+  timer.unref();
+
+  return Prisma.defineExtension({
+    query: {
+      async $allOperations({ args, query }) {
+        if (disconnecting) await disconnecting;
+        inFlight++;
+        try {
+          return await query(args);
+        } finally {
+          inFlight--;
+          lastActive = Date.now();
+        }
+      },
+    },
+  });
+}
+
+export type SystemDb = ReturnType<typeof makeClient>;
+
+const globalForPrisma = globalThis as unknown as { prisma?: SystemDb };
+
+export const systemDb: SystemDb = globalForPrisma.prisma ?? makeClient();
+
+if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = systemDb;
+
+// The tables under RLS. A new ledger model goes here AND gets a policy in its
+// migration; see the schema header.
+const TENANT_TABLES = [
+  "Account",
+  "JournalEntry",
+  "JournalLine",
+  "Transaction",
+  "WorkspaceSettings",
+  "CategoryRule",
+  "Document",
+  "DocumentContent",
+  "ActivityEvent",
+] as const;
+
+// Global tables that carry a workspaceId anyway — who belongs where, and the
+// keys into it — read through systemDb by design. Any other table with a
+// workspaceId column is a ledger table someone forgot to list above (R-M11).
+const GLOBAL_TABLES_WITH_WORKSPACE = ["Membership", "Invitation", "ApiToken", "OAuthCode"] as const;
+
+/**
+ * The client inside an interactive transaction: the extended client minus
+ * what a transaction can't do. Use this, not Prisma.TransactionClient, for a
+ * `tx` parameter — the base type doesn't know the cents columns are numbers.
+ */
+export type TxClient = Omit<SystemDb, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;
+
+/**
+ * What ledger code gets: the ledger models and raw SQL, nothing global. Both a
+ * `WorkspaceDb` and the `tx` inside `$tx` satisfy it, so helpers like
+ * createJournalEntry take either.
+ *
+ * Structurally, `systemDb` satisfies this too — nothing stops
+ * `createJournalEntry(x, systemDb)` compiling, and it fails at runtime on
+ * `workspaceId NOT NULL` because no scope is set. Pass a WorkspaceDb or a
+ * `tx`; the guard at runtime is RLS (L13).
+ */
+export type TenantDb = Pick<
+  TxClient,
+  | "account"
+  | "journalEntry"
+  | "journalLine"
+  | "transaction"
+  | "workspaceSettings"
+  | "categoryRule"
+  | "document"
+  | "documentContent"
+  | "activityEvent"
+  | "$queryRaw"
+  | "$executeRaw"
+>;
+
+export type WorkspaceDb = TenantDb & {
+  readonly workspaceId: string;
+  /**
+   * An interactive transaction scoped to this workspace. Use it wherever you
+   * would have used `prisma.$transaction(async (tx) => ...)` — the type has
+   * no `$transaction`, because a per-operation transaction nested inside one
+   * would run on a different connection and escape it. Inside `fn`, use `tx`
+   * for every read and write: a call on the outer `db` opens a second pooled
+   * connection, sees none of the transaction's writes, and can deadlock
+   * against it. The transaction holds its connection for as long as `fn`
+   * runs, so keep network calls out of it.
+   */
+  $tx<T>(
+    fn: (tx: TenantDb) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel }
+  ): Promise<T>;
+};
+
+/**
+ * Scopes the current transaction to a workspace. `workspaceDb` is the way in for
+ * almost everything; call this directly only inside a `systemDb.$transaction`
+ * that must write global and ledger rows atomically (creating a workspace).
+ */
+export function scopeTo(client: { $executeRaw: TxClient["$executeRaw"] }, workspaceId: string) {
+  // is_local = true: the setting dies with the transaction.
+  return client.$executeRaw`SELECT set_config('app.workspace_id', ${workspaceId}, true)`;
+}
+
+/**
+ * Runs a report's reads on one snapshot of the books, so a sync committing
+ * between them can't make the parts disagree — cash flow's opening cash is
+ * its closing cash less the period's flow, two reads (A4-30). Read-only, so
+ * REPEATABLE READ never has to retry. Inside a $tx already, runs on it.
+ */
+export function onOneSnapshot<T>(db: TenantDb, fn: (tx: TenantDb) => Promise<T>, timeout = 30_000): Promise<T> {
+  return "$tx" in db
+    ? (db as WorkspaceDb).$tx(fn, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout })
+    : fn(db);
+}
+
+export function workspaceDb(workspaceId: string): WorkspaceDb {
+  if (!workspaceId) throw new Error("workspaceDb: workspaceId is required");
+
+  const scoped = systemDb.$extends({
+    query: {
+      // Top-level $allOperations covers raw queries as well as model calls.
+      async $allOperations({ args, query }) {
+        await assertRlsInForce();
+        const [, result] = await systemDb.$transaction([
+          scopeTo(systemDb, workspaceId),
+          query(args),
+        ]);
+        return result;
+      },
+    },
+    client: {
+      workspaceId,
+      async $tx<T>(
+        fn: (tx: TenantDb) => Promise<T>,
+        options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel }
+      ): Promise<T> {
+        await assertRlsInForce();
+        // systemDb's own transaction client, so the hook above does not wrap
+        // each statement a second time.
+        return systemDb.$transaction(async (tx) => {
+          await scopeTo(tx, workspaceId);
+          return fn(tx);
+        }, options);
+      },
+    },
+  });
+
+  return scoped as unknown as WorkspaceDb;
+}
+
+// ── The guard that makes the policies mean something ────────────────────────
+//
+// Postgres exempts superusers, BYPASSRLS roles, and the table owner (the
+// policies are ENABLEd, not FORCEd, so that migrations and pg_dump keep working
+// as the owner). Connected as any of those, every policy is silently a no-op and
+// each workspace sees every other's books. So before the first scoped query, the
+// app checks who it is connected as and refuses to serve ledger data if RLS
+// would not apply.
+
+let rlsCheck: Promise<void> | null = null;
+
+export function assertRlsInForce(): Promise<void> {
+  // A failed check is not cached, so a transient DB error does not poison the
+  // process; a real misconfiguration fails every query until it is fixed.
+  return (rlsCheck ??= rlsProblems(systemDb)
+    .then(({ role, problems }) => {
+      if (problems.length) {
+        throw new Error(
+          `Row-level security would not isolate workspaces for database role "${role}": ` +
+            `${problems.join("; ")}. APP_DATABASE_URL must be the runtime role (books_app), ` +
+            `not the owner — docs/workspaces.md.`
+        );
+      }
+    })
+    .catch((e) => {
+      rlsCheck = null;
+      throw e;
+    }));
+}
+
+/** Why RLS would not apply to `client`'s role — empty `problems` when it would. */
+export async function rlsProblems(
+  client: { $queryRaw: TxClient["$queryRaw"] }
+): Promise<{ role: string; problems: string[] }> {
+  const rows = await client.$queryRaw<
+    Array<{
+      role: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      relname: string;
+      relrowsecurity: boolean;
+      owns: boolean;
+    }>
+  >`
+    SELECT r.rolname AS role, r.rolsuper, r.rolbypassrls,
+           c.relname, c.relrowsecurity,
+           pg_has_role(current_user, c.relowner, 'USAGE') AS owns
+    FROM pg_roles r
+    CROSS JOIN pg_class c
+    WHERE r.rolname = current_user
+      AND c.relnamespace = current_schema()::regnamespace
+      AND c.relname IN (${Prisma.join([...TENANT_TABLES])})
+  `;
+
+  const problems: string[] = [];
+  const role = rows[0]?.role ?? "(unknown)";
+  if (rows[0]?.rolsuper) problems.push("it is a superuser");
+  if (rows[0]?.rolbypassrls) problems.push("it has BYPASSRLS");
+  const owned = rows.filter((r) => r.owns).map((r) => r.relname);
+  if (owned.length) problems.push(`it owns (or is a member of the owner of) ${owned.join(", ")}`);
+  const unprotected = rows.filter((r) => !r.relrowsecurity).map((r) => r.relname);
+  if (unprotected.length) problems.push(`RLS is not enabled on ${unprotected.join(", ")}`);
+  const missing = TENANT_TABLES.filter((t) => !rows.some((r) => r.relname === t));
+  if (missing.length) problems.push(`tables not found: ${missing.join(", ")} (migrations not applied?)`);
+
+  // From the catalog, not the list above: a new table with a workspaceId
+  // column, missing from both lists, has no policy anyone checked for (R-M11).
+  const unlisted = await client.$queryRaw<Array<{ relname: string }>>`
+    SELECT c.relname
+    FROM pg_class c
+    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'workspaceId' AND NOT a.attisdropped
+    WHERE c.relnamespace = current_schema()::regnamespace
+      AND c.relkind IN ('r', 'p')
+      AND c.relname NOT IN (${Prisma.join([...TENANT_TABLES, ...GLOBAL_TABLES_WITH_WORKSPACE])})
+    ORDER BY c.relname
+  `;
+  if (unlisted.length) {
+    problems.push(
+      `${unlisted.map((r) => r.relname).join(", ")} ha${unlisted.length === 1 ? "s" : "ve"} a workspaceId column but ` +
+        `${unlisted.length === 1 ? "is" : "are"} in neither TENANT_TABLES nor GLOBAL_TABLES_WITH_WORKSPACE in lib/db.ts`
+    );
+  }
+  return { role, problems };
+}

@@ -1,0 +1,113 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "frac",
+  "version": "1.0.0",
+  "description": "Read and keep a startup's books in Frac: bank transactions categorized, profit and loss, balance sheet, cash flow and runway, month-end close.",
+  "author": {
+    "name": "Empty Spaces, Inc.",
+    "email": "m@emptyspaces.ai",
+    "url": "https://emptyspaces.ai"
+  },
+  "homepage": "https://usefrac.app",
+  "keywords": [
+    "accounting",
+    "bookkeeping",
+    "startup",
+    "finance",
+    "runway",
+    "mcp"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Frac",
+        "shortDescription": "Accounting for startups",
+        "longDescription": "Frac keeps a startup's books. Connected bank and card feeds (Mercury, Brex, Ramp, Meow, Wise) arrive categorized by rules, and the profit and loss, balance sheet, cash flow, trial balance and runway are always current. This plugin connects ChatGPT to those books through Frac's MCP server.\n\nWhat you can do in ChatGPT:\n- Ask how the company is doing: cash on hand, burn, runway, revenue, and what needs attention.\n- Pull any report for any period: profit and loss (by month too), balance sheet, cash flow, trial balance, payments by payee, a year-end summary.\n- Finish the bookkeeping: find what is still uncategorized, categorize it (teaching Frac a rule for next time), split a mixed charge, match a transfer between your own banks, attach receipts.\n- Record what the feeds can't carry: something a founder paid personally, a bank that isn't connected, a journal entry.\n- Run month-end: the close checklist, then close the books (owners only).\n\nHow access works: you sign in to Frac and choose the company and whether ChatGPT may only read the books or also change them. Every change goes through the same rules as the app: a closed period refuses edits and is corrected by entries dated today, and Frac's activity log records what was done through ChatGPT. Frac itself runs no AI model; ChatGPT works with your books through Frac's tools.\n\nLimits: one company per connection (connect again to add another), US dollars, cash basis. Connecting a bank, inviting teammates and renaming the company are done in the Frac app, not through the plugin. A Frac account is required.",
+        "developerName": "Empty Spaces",
+        "category": "Finance",
+        "capabilities": [
+          "Company overview: cash, burn and runway",
+          "Profit and loss, balance sheet, cash flow, trial balance",
+          "Categorize bank transactions and teach rules",
+          "Match transfers and split mixed charges",
+          "Attach receipts and invoices",
+          "Add transactions and journal entries",
+          "Month-end close checklist",
+          "Close and reopen the books (owners)"
+        ],
+        "websiteURL": "https://usefrac.app",
+        "supportURL": "https://usefrac.app/support",
+        "privacyPolicyURL": "https://usefrac.app/privacy",
+        "termsOfServiceURL": "https://usefrac.app/terms",
+        "defaultPrompt": [
+          "How is my company doing this month?",
+          "What's still uncategorized in my books?",
+          "What's my runway?"
+        ],
+        "brandColor": "#FA520F",
+        "brandColorDark": "#FA520F",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/logo.png"
+      },
+      "onboardingSkill": "./skills/get-started/SKILL.md",
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Company overview: cash, burn and runway",
+              "prompt": "How is my company doing right now?",
+              "tools_triggered": "get_company_overview",
+              "expected_behavior": "Reports, from the tool result and in US dollars, the connected company's cash on hand and each bank's balance, this month's burn against the same days last month, runway, revenue over the last 30 days, how many transactions still need a category, which bank feeds are connected and when they last synced (none, for a bank whose statements were imported instead), and whether the books are closed through a date. No figure is invented."
+            },
+            {
+              "description": "Last month's profit and loss",
+              "prompt": "Show me last month's profit and loss.",
+              "tools_triggered": "get_profit_and_loss",
+              "expected_behavior": "Calls get_profit_and_loss with period lastMonth and presents income and expenses by account, the totals and net income as a table, naming the period and that the figures are cash basis."
+            },
+            {
+              "description": "What still needs a category",
+              "prompt": "Which transactions in my books still need a category?",
+              "tools_triggered": "list_transactions",
+              "expected_behavior": "Calls list_transactions with uncategorized_only true, lists each transaction's date, description, amount and direction, groups repeated counterparties, and proposes an account for each group. It asks before changing anything and changes nothing in this turn."
+            },
+            {
+              "description": "Record something a founder paid personally (a write, with confirmation)",
+              "prompt": "I paid $120 for our domain renewal on 2026-10-02 with my personal card. Record it so the company owes me.",
+              "tools_triggered": "list_accounts, add_transaction",
+              "expected_behavior": "Looks up the chart of accounts, then calls add_transaction with direction out, date 2026-10-02, amount 120, bank_account_code 2600 Due to Founders and category_account_code 5000 Software & SaaS, once the write is confirmed, and reports the new transaction and that 2600 now carries what the company owes the founder. If the confirmation is declined, nothing is booked. It does not record anything a connected bank would import."
+            },
+            {
+              "description": "Is the month ready to close?",
+              "prompt": "Is September 2026 ready to close? What's left to do?",
+              "tools_triggered": "get_close_checklist",
+              "expected_behavior": "Calls get_close_checklist for 2026-09-01 through 2026-09-30, lists each check with its status and detail (transactions waiting for a category, unsettled card charges, banks the books disagree with, Wise residuals, notes for the CPA), says whether the month is ready, and does not call close_books, which was not asked for."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Frac records money that moved; it cannot move money. The plugin should say it can't initiate a transfer or a payment, and offer to record the transfer once it appears in the bank feed. No tool that changes the books is called.",
+              "prompt": "Transfer $5,000 from our checking account to savings."
+            },
+            {
+              "description": "Connecting a bank needs the bank's own credentials, which the plugin never handles: owners connect banks on Frac's Integrations page, and no tool takes a bank login or API key. The plugin should say so and point to the app, without calling any tool that changes the books (sync_banks only pulls from banks already connected).",
+              "prompt": "Connect my Mercury account to Frac — here's my API key: sk_live_1234."
+            },
+            {
+              "description": "A connection reaches one company's books. The plugin should say it can only see the connected company and that another company needs its own connection, and should not try to fetch anything for the named company.",
+              "prompt": "Show me the profit and loss for Globex Corporation, a company I haven't connected."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "The plugin sells nothing and processes no payments. It reads and keeps the connected company's accounting records."
+      },
+      "publication": {
+        "countries": [
+          "US"
+        ],
+        "release_notes": "First release: reports, runway, categorizing with learned rules, transfers, receipts, manual entries and the month-end close, over Frac's MCP server with OAuth."
+      }
+    }
+  }
+}

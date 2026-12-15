@@ -1,0 +1,140 @@
+import PageHeader from "@/components/PageHeader";
+import Money from "@/components/Money";
+import { requireWorkspace } from "@/lib/auth/workspace";
+import ReportIntro from "@/components/ReportIntro";
+import AsOfPicker from "@/components/AsOfPicker";
+import ExportButton from "@/components/ExportButton";
+import Link from "next/link";
+import { formatUSD } from "@/lib/money";
+import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
+import { fiscalYearStart, trialBalance, type TrialBalanceRow } from "@/lib/reports";
+import { resolveAsOf, toInputDate } from "@/lib/period";
+import { companyNow } from "@/lib/companyClock";
+import { CircleCheck, TriangleAlert } from "lucide-react";
+import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Card } from "@/components/ui/card";
+import { single } from "@/lib/searchParams";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableFooter,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+
+export const dynamic = "force-dynamic";
+
+export const metadata = { title: "Trial balance" };
+
+type SP = Promise<{ asOf?: string }>;
+
+const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+
+export default async function TrialBalancePage({ searchParams }: { searchParams: SP }) {
+  const { db, workspace } = await requireWorkspace();
+  const { asOf } = single(await searchParams);
+  const now = await companyNow(db);
+  const period = resolveAsOf(asOf, now);
+  // Each row opens its account's ledger for this fiscal year through the same
+  // day, so the ledger closes on the row's balance (R-H8).
+  const ledger = `from=${toInputDate(fiscalYearStart(period.date))}&to=${toInputDate(period.date)}`;
+  const { sections, totalDebit, totalCredit, balanced } = await trialBalance(db, period.date);
+  const drift = totalDebit - totalCredit;
+
+  return (
+    <div>
+      <PageHeader
+        title="Trial balance"
+        subtitle={period.label}
+        actions={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} />
+            <ExportButton report="trial-balance" workspaceId={workspace.id} asOf={period.date} />
+          </div>
+        }
+      />
+
+      <ReportIntro>
+        Every account&rsquo;s balance on one page, debits against credits. The
+        two totals always match when the books are sound; click an account for
+        its ledger.
+      </ReportIntro>
+
+      <Card className="gap-0 overflow-hidden py-0">
+        <Table aria-label="Trial balance">
+          <TableHeader className="bg-muted/50">
+            <TableRow className="hover:bg-transparent">
+              <TableHead className={`${HEAD} w-20 pl-4`}>Code</TableHead>
+              <TableHead className={HEAD}>Account</TableHead>
+              <TableHead className={`${HEAD} w-36 text-right`}>Debit</TableHead>
+              <TableHead className={`${HEAD} w-36 pr-4 text-right`}>Credit</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {sections.map((s) => (
+              <Section key={s.type} label={ACCOUNT_TYPE_LABEL[s.type]} rows={s.rows} ledger={ledger} />
+            ))}
+          </TableBody>
+          <TableFooter>
+            <TableRow className="hover:bg-transparent">
+              <TableCell className="pl-4" />
+              <TableCell>Totals</TableCell>
+              <TableCell className="text-right font-mono"><Money cents={totalDebit} /></TableCell>
+              <TableCell className="pr-4 text-right font-mono"><Money cents={totalCredit} /></TableCell>
+            </TableRow>
+          </TableFooter>
+        </Table>
+      </Card>
+
+      {balanced ? (
+        <Alert variant="positive" role="status" className="mt-3 w-fit">
+          <CircleCheck />
+          <AlertTitle>
+            Trial balance proves out — total debits <Money cents={totalDebit} /> = total credits{" "}
+            <Money cents={totalCredit} />
+          </AlertTitle>
+        </Alert>
+      ) : (
+        <Alert variant="destructive" className="mt-3 w-fit">
+          <TriangleAlert />
+          <AlertTitle>
+            Off by <Money cents={drift} /> — at least one journal entry is unbalanced.
+          </AlertTitle>
+        </Alert>
+      )}
+    </div>
+  );
+}
+
+function Section({ label, rows, ledger }: { label: string; rows: TrialBalanceRow[]; ledger: string }) {
+  return (
+    <>
+      <TableRow className="bg-muted/50 hover:bg-muted/50">
+        <TableCell
+          colSpan={4}
+          className="py-1.5 pl-4 text-xs font-medium tracking-wide text-muted-foreground uppercase"
+        >
+          {label}
+        </TableCell>
+      </TableRow>
+      {rows.map((r) => (
+        <TableRow key={r.id}>
+          <TableCell className="pl-4 text-muted-foreground">{r.code}</TableCell>
+          <TableCell>
+            <Link href={`/accounts/${r.id}?${ledger}`} className="hover:underline">
+              {r.name}
+            </Link>
+          </TableCell>
+          <TableCell className="text-right font-mono">
+            {r.debitBal > 0 ? formatUSD(r.debitBal) : ""}
+          </TableCell>
+          <TableCell className="pr-4 text-right font-mono">
+            {r.creditBal > 0 ? formatUSD(r.creditBal) : ""}
+          </TableCell>
+        </TableRow>
+      ))}
+    </>
+  );
+}

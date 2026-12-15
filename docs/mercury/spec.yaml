@@ -1,0 +1,404 @@
+# =============================================================================
+# Mercury bank feed: the build contract
+# =============================================================================
+#
+# What Frac pulls from ONE Mercury organization and how each row is booked:
+# the deposit accounts (checking, savings) and their posted transactions, into
+# 1070 Mercury Checking, and the IO card's own account into 2020 Mercury IO
+# Card — read-only, twice a day and on demand.
+#
+# This file is the contract only. Why each choice was made and what is still
+# unmeasured live in DECISIONS.md beside it. `scripts/verifyMercury.ts`
+# (`pnpm run verify:mercury`) holds the code to this file.
+#
+# Every claim carries `verified`: live | docs | live+docs | no. Grounded in
+# Mercury's own documentation (the OpenAPI definitions embedded in
+# docs.mercury.com/reference/*.md, fetched 2026-10-18), then measured against
+# the sandbox the same day (live_probe, answered; DECISIONS.md → "What the
+# sandbox said"): 9 deposit accounts and an IO card, 148 transactions, every
+# deposit account's sent rows = its currentBalance to the cent.
+# =============================================================================
+
+source: mercury
+spec_version: 1
+api_version: v1
+api_base: "https://api.mercury.com/api/v1"
+sandbox_base: "https://api-sandbox.mercury.com/api/v1"
+verified: live+docs
+
+# =============================================================================
+# Auth contract
+# =============================================================================
+
+auth_contract:
+  credential: "One API token, created by a Mercury admin at Settings → Tokens (https://app.mercury.com/settings/tokens). Shown once."
+  verified: docs
+  tier: "Read Only. It can fetch every resource the feed reads and needs no IP whitelist. A Read and Write token (or a Custom one with a write scope) needs a whitelisted IP, and Frac's tasks have no fixed address, so such a token cannot work from Frac anyway."
+  tier_verified: docs
+  guarantee: "Frac only ever sends GET requests with it. Frac cannot tell a read-only token from a read-write one (no endpoint reports a token's tier), so the copy says 'Frac only reads with it', never 'the connection is read-only'."
+  header: "Authorization: Bearer <token>"
+  header_verified: docs
+  prefix: "The token is sent with its 'secret-token:' prefix. A pasted token without it gets it prepended (normalizeMercuryToken); one with it is left alone. Stored normalized. Without the prefix Mercury answers 401 noTokenInDBButMaybeMalformed; Basic (token as username) works too."
+  prefix_verified: live
+  expiry: "Mercury deletes a token unused for any 45 days (7 days' email warning to admins). Any call resets the clock, so the twice-daily sync keeps it alive; a workspace the cron skips (90 days idle) loses it, and its next sync reads as refused credentials."
+  expiry_verified: docs
+  storage: "WorkspaceSettings.mercuryApiToken, encrypted at the lib/settings.ts boundary (SECRET_FIELDS). Never logged, never echoed back (Integrations shows it masked)."
+  base_override: "MERCURY_API_BASE points a dev server at the sandbox. Production never sets it; a sandbox token does not work against production."
+  base_override_verified: docs
+
+# =============================================================================
+# Endpoints the feed calls (GET only)
+# =============================================================================
+
+endpoints:
+
+  list_accounts:
+    request: "GET /accounts?limit=1000[&start_after=<page.nextPage>]"
+    response: "{ accounts: Account[], page: { nextPage?, previousPage? } }"
+    pagination: "Cursor. Walk while page.nextPage is a non-empty string, passing it as start_after. Stop with an error if a cursor repeats or after 20 pages (a runaway guard, as Meow's)."
+    verified: docs
+    account_fields_used:
+      - { name: id,               type: uuid,   note: "Transaction.accountId points here; stored as Transaction.providerAccountId." }
+      - { name: name,             type: string, note: "'Mercury Checking ••1234'. For messages only." }
+      - { name: kind,             type: string, note: "No enum in the spec; 'checking' is the only documented value. Booked: checking, savings. Any other kind is skipped and said in the sync result (it may be a credit or treasury account)." }
+      - { name: type,             type: "enum mercury|external|recipient", note: "Only 'mercury' is booked." }
+      - { name: status,           type: "enum active|deleted|pending|archived", note: "All statuses are booked: an archived or deleted account's past transactions still moved money." }
+      - { name: currentBalance,   type: "number, dollars, 2dp", note: "Settled transactions only. Summed across booked accounts as the reported balance of 1070." }
+      - { name: legalBusinessName, type: string, note: "Named in the connect message and the activity log." }
+    no_currency_field: "Account has no currency; Mercury deposit accounts are booked as USD."
+    no_currency_field_verified: docs
+
+  list_transactions:
+    request: "GET /transactions?limit=1000&start=<YYYY-MM-DD>[&end=<YYYY-MM-DD>][&postedStart=<YYYY-MM-DD>]&accountId=<id>…&status=pending&status=sent&status=cancelled&status=failed&status=reversed&status=blocked[&start_after=<page.nextPage>]"
+    response: "{ transactions: Transaction[], page: { nextPage?, previousPage? } }"
+    why_not_per_account: "GET /account/{id}/transactions defaults `start` to 30 days ago and pages by offset. A first sync that forgot `start` there would quietly get one month. The org-wide list filters on createdAt, defaults to the first transaction, and pages by cursor."
+    verified: docs
+    params:
+      - { name: start,       note: "createdAt on or after. Always sent, never left to the default. See sync.walks for its values." }
+      - { name: end,         note: "createdAt up to; a full pull's yearly windows. Not sent on the last window or an incremental pull." }
+      - { name: postedStart, note: "postedAt on or after; the incremental pull's second walk only." }
+      - { name: accountId,   note: "Repeated key, one per booked account. Rows are filtered again on our side by Transaction.accountId: a filter the API ignored must not let another account's rows into 1070." }
+      - { name: status,      note: "All six values, sent explicitly as a repeated key: the docs give the filter no default, and a booked row later reversed must come back to be seen." }
+      - { name: limit,       note: "1000, the documented maximum." }
+      - { name: start_after, note: "page.nextPage of the previous page. Same repeat-cursor guard as list_accounts; a walk over 50,000 rows stops, says so, and holds the cursor." }
+    transaction_fields_used:
+      - { name: id,                 note: "externalId mercury_<id>." }
+      - { name: accountId,          note: "Must be a booked account; otherwise the row is dropped and counted. IO card charges carry the credit account's id (live), so they never reach 1070." }
+      - { name: cardId,             note: "Set on card payments and refunds whatever the kind (live: the sandbox's card refunds are kind 'other' with a cardId). A row with one is a card row (booking.by_kind.debitCardTransaction)." }
+      - { name: amount,             note: "Signed dollars: positive money in, negative money out (stated on the Events page only). toCents, half away from zero." }
+      - { name: status,             note: "pending|sent|cancelled|failed|reversed|blocked. Only 'sent' is booked." }
+      - { name: kind,               note: "23-value enum; see booking.by_kind. An unknown value is booked by the categoriser like 'other'." }
+      - { name: postedAt,           note: "The ledger date, as the company's calendar day (bankDay). createdAt when postedAt is null." }
+      - { name: createdAt,          note: "Fallback date." }
+      - { name: counterpartyName,   note: "First part of the description." }
+      - { name: bankDescription,    note: "Second part, unless it repeats the counterparty name." }
+      - { name: mercuryCategory,    note: "Merchant type; hint below the vendor table (MERCURY_CATEGORY_CODE). merchant.category when the top-level one is null." }
+      - { name: counterpartyId,     note: "Read only to pair a Mercury internal transfer's halves (each names the other's account) — a tie-break, not a requirement, until measured." }
+      - { name: relatedTransactions, note: "{ id, accountId, relationKind, amount }[] (required in the docs; a missing or malformed one reads as []). Its relationKind from this row's end says whether the row undoes another (booking.undoes_another) or is undone by a row of its own (sync.changed_after_booking)." }
+    timestamps: "UTCTime is documented as yyyy-mm-ddThh:MM:ssZ, but examples carry microseconds and the Events form a +00:00 offset. All three parse."
+    timestamps_verified: docs
+    boundary: "Each row is checked with zod (passthrough). A row missing id, accountId, amount, status, kind or createdAt is rejected and named in the sync result; an unknown kind or status string passes the boundary."
+
+  connect_check:
+    request: "GET /accounts (all pages), then GET /transactions?limit=1"
+    rule: "Every endpoint the sync reads is called once before the token is saved. A token that sees no booked (checking/savings) account is refused with a sentence."
+    verified: docs
+
+# =============================================================================
+# Ledger
+# =============================================================================
+
+ledger:
+  account: { code: "1070", name: "Mercury Checking", type: ASSET, is_cash: true, currency: USD }
+  seeded: "Into every company as a default with since: 3 (CHART_VERSION 3), and ensured at sync time (ensureDefaultAccountCodes), as Ramp's are."
+  reserved: false
+  why_not_reserved: "A company may already hold its own account at 1070, and one not on Mercury may delete the seeded one. Reserving it would freeze a company's own 1070 in place."
+  is_cash_by: "The seeded row's isCash flag (defaultAccountRows), not its code: a company may hold its own account at 1070, and a code-only test turned it into cash and dropped its rules. The guards that keep a feed row's other side off its own bank (rules learn/teach and the rule filter, re-categorise, undo, reclassify, the bank flag) ask isFeedBank(account): the feeds' codes, and 1070 when its name says Mercury."
+  io_card:
+    account: { code: "2020", name: "Mercury IO Card", type: LIABILITY }
+    seeded: "since: 4 (CHART_VERSION 4), and ensured at sync time once the organization has an IO card (GET /credit)."
+    source: "MERCURY_CARD (label 'Mercury IO card'): the IO credit account's rows. A card-charge source — never a transfer half — signed like Ramp's: a charge negative."
+    payments: "Booked once, from checking: a deposit row whose counterpartyId is the IO credit account (fracIoPayment) is DR 2020 / CR 1070 (or the reverse for money back), while the card's own rows book. The card's mirror of it — a credit-account row whose counterpartyId is a booked deposit account — is skipped, as Brex's card feed leaves its paydowns to the bank."
+    goes_live: "The card is live from WorkspaceSettings.mercuryCardSince: stamped by lib/syncWorkspace.ts when a sync pulled the card's WHOLE history completely (the first sync that sees an IO card pulls everything, a year at a time, even on a company already syncing). Card rows book only then. A sync and a rebuild both read the stamp (mercuryCtxFrom cardBooked), so they book an autopay alike."
+    before_the_card_books: "With no IO card, 2020 refused, or the card's first full pull incomplete, an autopay is the spend, on the purchase side. At the moment the card goes live, rebookMercuryIoPayments moves those payments onto 2020, so the spend isn't counted twice; one that is matched, reversed or in the closed period can't move, and is said (its spend counts twice until a person settles it)."
+    payment_from_elsewhere: "A positive 'other' row on the card with no cardId, from an account Frac doesn't book, would read as a refund of spend: held and said, not booked."
+    dates: "A card row is dated when it was made (createdAt), as Brex's card charges are (S29); a checking row when it posted."
+    guard: "mercuryCardProblem: before MERCURY_CARD rows exist, a 2020 that is archived, not a liability, a bank, or not named Mercury stops the card only — checking syncs on — with a sentence. Once rows exist, 2020 keeps its code and 'Mercury' in its name (feedHolds)."
+    runway: "2020 is a 2000s-range liability, so runway counts what is owed on it, as for every card."
+    verified: live
+  source: MERCURY_CHECKING
+  source_label: "Mercury"
+  bank_code_by_source: { MERCURY_CHECKING: "1070" }
+  sign_convention: "Like a bank: money out negative, money in positive. Not a POSITIVE_IS_OUT source."
+  not_a_card_charge_source: true
+  held_once_booked: "Once a MERCURY_CHECKING row exists, lib/accountEdits.ts refuses re-coding, archiving or retyping 1070, as for Ramp's two (feedHolds), and a name without 'Mercury' (bankOfAccount reads the name). Un-marking it as a bank is refused (isFeedBank), and the Accounts page hides the toggle."
+  verified: no
+
+guards:
+  mercury_accounts_problem:
+    when: "Before any MERCURY_CHECKING row exists (after that, null). Called by the connect action and at the start of every sync."
+    refuse_if:
+      - "1070 exists and is archived: 'restore it, then connect' (the seed's createMany skips an archived row, so the feed would book into a hidden account)."
+      - "1070 exists and is not marked as a bank (isCash): 'isn't marked as a bank account — mark it, then connect'."
+      - "1070 exists and is not an ASSET, or its name lacks 'Mercury': 'Mercury books to 1070, but 1070 is “<name>”, an account of your own. Give it another code on the Chart of accounts, then connect Mercury.'"
+      - "1070 itself holds lines from an entry with no transaction (an opening balance, a journal entry): the first sync pulls the whole history and would book it again. Not refused: hand-added transactions (lib/duplicates.ts offers each one's merge with its feed twin), another feed's row categorised onto 1070 (it pairs with Mercury's own half, bankToBankFits), and statements imported onto 1070 (sync.statements_cutover)."
+      - "Another bank account (ASSET, isCash, code ≠ 1070) whose name contains 'Mercury' has journal lines (a statement imported, or rows added by hand): connecting would book that history a second time. The sentence names the account and says so."
+    verified: no
+  same_organization:
+    rule: "When MERCURY_CHECKING rows (not tombstoned) exist, the token must see at least one account id those rows came from (Transaction.providerAccountId) — checked when it is pasted AND at the start of every sync, before anything is reported or booked. Otherwise refused with a sentence. Just before booking, the sync re-reads the saved token; if it changed while the sync ran, nothing is booked."
+    cursor_on_first_token: "A token saved while no live (not tombstoned) MERCURY_CHECKING row exists clears mercuryLastSyncAt, so its first sync is a full pull — the same predicate as the organization check."
+    verified: no
+  mercury_live:
+    rule: "Until Mercury feeds 1070 — connected, or its rows booked (lib/settings.ts → mercuryIsLive) — the seeded 1070 is a bank like any other: statements import onto it, rules may point at it, its bank flag can be cleared. isFeedBank(account, mercuryLive) and bankOfAccount(code, { …, mercuryLive }) say so wherever a guard can ask: the rule learner and teachRule, loadKnowledge's rule filter, undo, the bank flag, the statement import and the account page's Import button. (A company that followed the README and made its own '1070 Mercury' for statements keeps importing; the feed starts after them.)"
+    verified: no
+  bank_of_account:
+    rule: "bankOfAccount('1070', shape) is 'mercury' only when the shape, if given, is an ASSET bank account whose name contains 'Mercury'; a company's own 1070 is its own (a statement import onto it is not refused as 'has a bank feed')."
+    verified: no
+
+# =============================================================================
+# Booking
+# =============================================================================
+
+booking:
+  only_status_sent: "A row books when it moved money (movedMoney): status sent — or failed or reversed with its undoing in a row of its own (relatedTransactions carries OriginalTransactionToReturn, FailedPaymentToPaymentRefund, OriginalChargeToMerchantRefund, FraudulentChargeToMerchantRefund, OriginalChargeToProvisionalCredit, ProvisionalCreditToReversal, FeePaymentToFeeReversal or FeeRebateToFeeRebateReversal), so the original and its undoing book and net whichever state the first pull finds the original in (an ACH return shows on the payment as failed). Pending, cancelled, blocked, and failed/reversed without such a link, book nothing; pending ones book once they turn sent (same id)."
+  only_status_sent_verified: "docs for the status and relation enums; no for which row carries which relationKind (relation_direction_guard)"
+  same_id_on_posting_verified: docs
+  money_in:  "DR 1070 / CR categoriser.inflow(description, fallback, cents)"
+  money_out: "DR categoriser.outflow(description, fallback, cents, hint) / CR 1070"
+  zero_amount: "Not booked."
+  currency: "USD; currencyExchangeInfo and merchant.amount/currency stay in rawPayload."
+  stored_payload: "The row as Mercury gave it, less attachments' url (signed S3 links carrying temporary AWS credentials, dead in 12 hours), plus fracUndoneCode and fracIoPayment."
+  description: "counterpartyName, then ' — ' + bankDescription when it isn't the same text; 'Mercury' when both are empty. No words are added: a synthetic 'Transfer' let the word-matcher pair a sweep or an internal transfer with another bank's row."
+  provider_account_id: "Transaction.accountId: two Mercury accounts book to one ledger account, and a move between them pairs by it (differentBankAccounts)."
+  internal_transfers: "Paired by lib/transfers.ts → pairMercuryInternalTransfers, run by finishSync before autoMatchTransfers: unpaired, unreversed MERCURY_CHECKING rows of kind internalTransfer (from the stored payload), the same amount the other way, on two different Mercury accounts, within 7 days (two partner banks take 1–3 business days); when each names the other's account as counterparty that wins a tie, then the strictly nearest in time (a weekly move of the same amount), otherwise the pair must be unique both ways. Every unpaired one is considered, so a rebuild's reset pairings come back. Match transfer offers ±7 days between two Mercury rows. autoMatchTransfers never sees an internalTransfer half (its other half is a Mercury account, not another bank's row), and an entry already bank-to-bank — a sweep to 1200, a row filed onto a bank before that bank's own rows came — pairs only with that other bank's own row, which collapses the same money counted twice into one (bankToBankFits, in the auto-matcher, Match transfer's candidates and pairTransfer)."
+  post_sync_direction: "recategorizeUncategorized reads a line's direction from its bucket — 6900 out, 4990 in — not the row's sign: a card refund or an undoing booked as a purchase undone stays an OUT relationship, not revenue. (Wise card refunds had the same flaw.)"
+  undoes_another: "A row whose relatedTransactions carries ReturnToOriginalTransaction, PaymentRefundToFailedPayment, MerchantRefundToOriginalCharge, MerchantRefundToFraudulentCharge, ProvisionalCreditToOriginalCharge, FeeReversalToFeePayment, FeeRebateReversalToFeeRebate or ReversalToProvisionalCredit, or of kind currencyCloudReturn, is the original undone — before the card rule, so a linked card refund goes where its charge went. Against the account the original was booked opposite 1070 (originalsOf: this pull's earlier bookings, oldest first, then the books, through the transfer entry when the original is a match's entry-less half; not when that side is a bank), whose CODE is stored on the row (MercuryPayload.fracUndoneCode) so a rebuild or an unmatch books it there again. Not found: money in credits categoriser.outflow(description, fee, —, hint), money out debits categoriser.inflow(description, fee) — fee is 5900 for the fee kinds, so a fee reversal is the fee undone. Never a new receipt. A person deleted or reversed the original: the undoing isn't booked, and is said."
+  relation_direction_guard: "Which row carries which relationKind is read from the names (named from this row's end); the docs don't say. An undoing created before what it undoes, or an original after its own undoing (misreadLinks, against this pull and the books), means the reading is backwards: neither row books and each is said on every sync that sees it. The cursor isn't held: the reading is wrong for good, and holding it would re-pull the whole history every sync."
+  ramp_payment_returned: "A Ramp card payment from Mercury that Mercury returns in a row of its own is settled for Ramp's sync (removeFailedPayments asks mercuryReturnBooked): the return books the payment undone onto 2010, and reversing the transfer as well would undo it twice."
+  by_kind:
+    debitCardTransaction:          { book: "1070 by the sign; the other side categoriser.outflow(description, —, —, hint) whatever the sign — for every row with a cardId, and every payment to or from the IO card's account (MercuryPayload.fracIoPayment: counterpartyId is a GET /credit id, best effort)", hint: mercury_category }
+    debitCardCredit:               { book: "the same: a refund credits the purchase's category, never income", hint: mercury_category }
+    creditCardTransaction:         { book: "on the card's own account: 2020 by the sign, the other side categoriser.outflow(…) (ledger.io_card); never on a deposit account" }
+    creditCardCredit:              { book: "the same: a refund credits the purchase's category" }
+    wireFee:                       { book: by_sign, fallback: "5900" }
+    cardInternationalTransactionFee: { book: by_sign, fallback: "5900" }
+    cardInternationalTransactionFeeRebate: { book: by_sign, fallback: "5900" }
+    cardInternationalTransactionFeeReversal: { book: by_sign, fallback: "5900" }
+    cardInternationalTransactionFeeRebateReversal: { book: by_sign, fallback: "5900" }
+    billingEngineSubscriptionFee:  { book: by_sign, fallback: "5900" }
+    personalBankingSubscriptionFee: { book: by_sign, fallback: "5900" }
+    interestPayment:               { book: by_sign, fallback: "4900 when money in" }
+    treasuryTransfer:              { book: "1070 by the sign, the other side ctx.treasury (1200) directly — not through the categoriser, whose map holds only categories and reserved codes — while 1200 is still an asset marked as a bank. The categoriser, no fallback, if the company deleted or re-used 1200.", why: "Treasury & Money Market, a cash equivalent: a sweep is neither burn nor income." }
+    internalTransfer:              { book: by_sign, fallback: null, why: "Categoriser until booking.internal_transfers pairs the two halves." }
+    externalTransfer:              { book: by_sign, note: "An outflow whose words name the Brex card is DR 2000 / CR 1070 (paysBrexCard), as Meow's." }
+    outgoingPayment:               { book: by_sign, note: "Same Brex-card rule." }
+    currencyCloudReturn:           { book: undoes_another }
+    "incomingDomesticWire, incomingInternationalWire, checkDeposit, expenseReimbursement, exogenousWireDrawdown, other, <unknown>": { book: by_sign }
+  by_kind_verified: "docs for the enum; no for what each kind means (undocumented per value)"
+  mercury_category_hint: "Outflows, card rows and money-back undoings only, below the vendor table (makeCategorizer hintCode). Unmapped categories leave the row to the categoriser."
+  explain: "A 1200 line on a Mercury row reads 'Marked by the bank' (lib/categorize/why.ts), as 5900/4900 do for every feed. Mercury's merchant category is not named: the row's payload isn't at hand there, and unlike Ramp's, most Mercury rows aren't card charges, so a person's pick would read as the bank's."
+  verified: no
+
+mercury_category_code:
+  Advertising: "5700"
+  Conferences: "5700"
+  Airlines: "5500"
+  CarRental: "5500"
+  FuelAndGas: "5500"
+  GroundTransportation: "5500"
+  Lodging: "5500"
+  OtherTravel: "5500"
+  Parking: "5500"
+  RideshareAndTaxis: "5500"
+  AlcoholAndBars: "5600"
+  Entertainment: "5600"
+  FoodDelivery: "5600"
+  Restaurants: "5600"
+  BooksAndNewspaper: "5400"
+  OfficeSupplies: "5400"
+  Shipping: "5400"
+  Software: "5000"
+  Insurance: "5250"
+  Legal: "5800"
+  ProfessionalServices: "5800"
+  Fees: "5900"
+  GovernmentServices: "5850"
+  Taxes: "5850"
+  unmapped: "Other, Charity, Clothing, Education, Electronics, FacilitiesExpenses, Gambling, Grocery, InternetAndTelephone, Medical, Memberships, Political, Retail, Utilities, VehicleExpenses — left for the categoriser and a person, as Ramp's unmapped ones."
+  verified: "docs for the enum values; the mapping is ours"
+
+# =============================================================================
+# Sync
+# =============================================================================
+
+sync:
+  overlap_days: 60
+  why_overlap: "createdAt is the filter, and a row is booked only once it posts: a card hold can stay pending up to 30 business days — 47 calendar days across the year-end holidays — and a reversal is only noticed while the row is still in the pull."
+  walks:
+    full: "A first sync, or one whose last clean pull is over 90 days old: createdAt windows of a year, from 2017-01-01 (before any Mercury account; the docs' default is the first transaction, so earlier is harmless and nothing rests on the time zone of a date-only start), the last window open-ended. The row cap bounds a year, not the history: an ascending walk capped once would re-read the same oldest rows forever."
+    incremental: "Two walks, unioned by id: createdAt from pullSince(lastSyncAt, now, 60 days); and postedAt from that same day (postedStart), with start a year before it in case postedStart is ignored — a check cashed months after it was written posts long after it was created."
+  full_pull_after_days: 90
+  cursor_rule: "mercuryLastSyncAt moves to the pull's start only when every walk succeeded, none was truncated and no row failed for a reason that may pass (fetchedThrough), and only if the saved token is still the one used (sameCredential)."
+  unknown_status: "A row not yet booked whose status is none of the six is said ('Mercury says <status>, which Frac doesn't know — not booked'), never skipped quietly."
+  changed_after_booking: "A row already booked that now reads not 'sent', or with a different amount, is NOT changed. It is said in the sync result until it is settled — deleted, its entry reversed, or (a matched transfer's entry-less half) the transfer's entry reversed — or leaves the pull's window. Nothing is said when its relatedTransactions carries OriginalTransactionToReturn or FailedPaymentToPaymentRefund: Mercury's own row books the undoing."
+  changed_after_booking_verified: no
+  statements_cutover: "Statements imported onto 1070 before Mercury was connected: rows dated on or before the last statement row's day are not booked (skipped), so those days aren't booked twice; the first sync says from which day the feed books. A row Mercury posted on that last day after the statement was exported shows as a gap in Books against the bank."
+  vanished: "After a complete pull (no walk failed, was truncated or rejected a row), a booked row in a booked account, created from the day after the createdAt walk's start day (Mercury documents no zone for a date-only start), that the pull didn't return — and not settled — is said: Mercury's change log documents deletes."
+  skipped_other_accounts: "Rows whose accountId is not a booked account (IO credit, treasury, an unknown kind) are dropped; a Mercury account of another kind is named in the result."
+  reported_balance: "Σ currentBalance of the booked accounts → reportedBalances[1070] (Books against the bank), when every booked account reported a number."
+  reported_balance_verified: docs
+  refusal_text: "syncProblem reads a refusal only as an HTTP status on a request path ('401 Unauthorized on /…', '(401 on /accounts)'), never a 401 or 'forbidden' in a row's words — Mercury's notes carry descriptions and amounts ('$401.00', a 401(k))."
+  lock_and_cron: "The workspace sync lease, the cron's 'any bank connected' test, Sync all, the Overview and the MCP sync tool all include Mercury."
+
+# =============================================================================
+# Excluded from phase 1
+# =============================================================================
+
+excluded:
+  - { what: "Mercury Treasury activity (dividends, fees, trades)", why: "Its own endpoint and schema (TreasuryTxn, an integer cursor, no sign convention documented). Sweeps to it book to 1200 from the checking side; its returns don't yet." }
+  - { what: "Pending transactions", why: "Booked when they post, like Meow's. A provisional pending row needs its own prune logic (Brex has it) and the sandbox's pending shapes first." }
+  - { what: "Statements (GET /account/{id}/statements)", why: "The reported balance already ties the books to the bank; statements add no amounts per row." }
+  - { what: "Webhooks and the Events API", why: "Polling twice a day is the product's model; webhooks don't exist in the sandbox." }
+  - { what: "OAuth (partner) connection", why: "Needs Mercury's approval as a partner. A pasted Read Only token is what every other Frac feed does." }
+  - { what: "Any write: PATCH /transaction (notes, categories), sending money", why: "Frac never writes to a bank." }
+
+# =============================================================================
+# Cross-cutting rules
+# =============================================================================
+
+rules:
+  - "GET only. The client exposes no method that sends anything else."
+  - "The token never appears in a log line, an error, or a response; HttpError carries the path and body, never headers."
+  - "Every list walk has a repeat-cursor guard and a cap; a truncated pull holds the cursor and says so."
+  - "A filter the API might ignore (accountId) is re-applied on our side."
+  - "Dates are the company's calendar day of postedAt (bankDay), like every feed's."
+  - "A row that cannot be booked is named in the sync result, never dropped silently."
+  - "Owner-only connect and disconnect; every member can sync."
+
+# =============================================================================
+# Wiring (registration checklist)
+# =============================================================================
+
+wiring:
+  - "prisma: migration — WorkspaceSettings.mercuryApiToken / mercuryLastSyncAt / mercuryLastAttemptAt / mercuryLastError; Transaction_source_check gains MERCURY_CHECKING (NOT VALID). schema.prisma comments."
+  - "lib/mercury.ts — client (listAccounts, listTransactions, check), normalizeMercuryToken, zod boundary."
+  - "lib/syncMercury.ts — mercuryCtxFrom, mercuryLinesFor, mercuryDateOf, descriptionOf, mercuryAmountCents, mercuryAccountsProblem, syncMercury."
+  - "lib/categorize/mercuryCategories.ts — MERCURY_CATEGORY_CODE. lib/categorize/why.ts reads a Mercury row on 1200 as marked by the bank."
+  - "lib/types.ts TXN_SOURCES + SOURCE_LABEL; lib/feedSigns.ts FeedSource."
+  - "lib/accounts.ts — MERCURY_CHECKING_CODE, isFeedBank (1070 NOT in FEED_CASH_CODES), BANK_CODE_BY_SOURCE, BANK_BY_SOURCE, bankOfAccount shape check (name, mercuryLive); RESERVED_CODES untouched. The guards in rules.ts, categorize/index.ts, journalEdits.ts, accountEdits.ts and EditAccountButton ask isFeedBank with the name, and — where they can ask the database — with mercuryIsLive (lib/settings.ts); csvImport and the account page ask bankOfAccount the same way."
+  - "lib/workspaces.ts — DEFAULT_ACCOUNTS 1070 since 3, CHART_VERSION 3, seeded isCash for 1070."
+  - "IO card: migration 20261018150000_mercury_io (MERCURY_CARD in the source check); lib/types.ts, lib/feedSigns.ts (FeedSource, CARD_CHARGE_SOURCES), lib/accounts.ts (MERCURY_CARD_CODE, BANK_CODE_BY_SOURCE, BANK_BY_SOURCE, bankOfAccount's 2020 shape check), lib/workspaces.ts (2020 since 4, CHART_VERSION 4), lib/accountEdits.ts (feedHolds and the name hold for 2020), lib/categorize/decide.ts (2020 a card-payment code), lib/rebuild.ts (MERCURY_CARD dispatch, rebookFeedRows, rebookMercuryIoPayments), lib/syncWorkspace.ts (re-book after each Mercury sync), lib/transfers.ts (an IO payment never reaches the word matcher), Integrations (blurb, card count, summary), SetupView, the MCP sync output (io_card_transactions)."
+  - "lib/sync.ts AccountRow carries type and isCash (the 1200 check); lib/categorize/recategorize.ts reads direction from the bucket; lib/syncRamp.ts removeFailedPayments asks mercuryReturnBooked."
+  - "lib/setup.ts — idleFeedAccountIds selects the name, so a company's own 1070 isn't hidden as Mercury's."
+  - "Copy that named Mercury as the bank with no feed (statement import, the bank flag, reconcile, the MCP tool descriptions, README) names SVB/Chase instead."
+  - "lib/accountEdits.ts — hold 1070 once Mercury rows exist."
+  - "lib/settings.ts SECRET_FIELDS; scripts/encryptSecrets.ts."
+  - "lib/syncWorkspace.ts — SyncTarget 'mercury', ALL_TARGETS (banks after cards), MERCURY_OVERLAP_DAYS, syncProvider branch, NOT_CONNECTED, SyncSummary.mercury."
+  - "lib/rebuild.ts — FeedCtx.mercury, feedLinesFor MERCURY_CHECKING."
+  - "lib/transfers.ts — pairMercuryInternalTransfers; transferCandidatesFor ±7 days between two Mercury rows. lib/syncWorkspace.ts finishSync runs it before autoMatchTransfers; syncProblem's refusal test is an HTTP status on a path."
+  - "lib/setup.ts — bankSyncState."
+  - "lib/journalEdits.ts — a bank with a feed connected: mercury."
+  - "lib/mcp/readTools.ts, lib/mcp/writeTools.ts — the bank list and the sync tool's enum."
+  - "app/(app)/integrations — actions (saveMercuryToken, disconnectMercury), page props, Connections (row, FIELDS hint, summary text, stats)."
+  - "app/api/cron/sync/route.ts — the connected test and the error count."
+  - "components — BankLogo (label + public/logos/mercury.svg), nav keywords, SetupView tile, SyncNow error count."
+  - "lib/categorize/normalize.ts — 'mercury' as boilerplate in merchant keys."
+  - "README — Connected banks table and a 'Mercury' section; Scheduled sync list."
+  - "package.json verify:mercury; .github/workflows/deploy.yml runs it in `check` (offline half); scripts/ciDbCheck.sh runs it in `db-check` (database half)."
+
+# =============================================================================
+# Compliance test: scripts/verifyMercury.ts
+# =============================================================================
+
+compliance_test:
+  offline_ci:
+    - "a negative amount is DR category / CR 1070 and stores negative; a positive one DR 1070 / CR category and stores positive"
+    - "dollars → cents without float drift (19.99 → 1999, -0.07 → -7); Mercury amounts are multipleOf 0.01"
+    - "every status but 'sent' books nothing"
+    - "creditCardTransaction and creditCardCredit book nothing"
+    - "each fee kind files to 5900 over the vendor table, but not over a taught rule; a rebate (positive) credits 5900"
+    - "interestPayment in → 4900"
+    - "treasuryTransfer out → DR 1200, in → CR 1200, with a categoriser built as buildCategorizer builds it (no 1200 in its map); with no 1200 in the chart, the categoriser"
+    - "a sweep's description says nothing it didn't"
+    - "card rows credit/debit the purchase's category whatever their sign, never income"
+    - "a row that undoes another (each relation kind, and currencyCloudReturn) is the original undone, either way round; a link that isn't an undoing changes nothing; with the original's account given, it goes there"
+    - "a failed or reversed row linked to its own undoing books; a cancelled one doesn't"
+    - "IO card: a charge DR category / CR 2020, dated when made; a refund and any other card-account row on the purchase side; its FX fee and rebate on 5900; the autopay DR 2020 / CR 1070 once the card books, the spend before; an IO charge never books on checking; ctx.ioCard only once the card books and only a liability; a company's own 2020 isn't Mercury's"
+    - "a stored fracUndoneCode books the undoing there (a rebuild too), a linked card refund included; a fee reversal is the fee undone"
+    - "a sweep never books onto a 1200 that isn't a bank"
+    - "misreadLinks: an original before its refund is fine; an undoing older than what it undoes holds both, against the pull or the books"
+    - "the merchant-category hint fills only what the vendor table doesn't know"
+    - "an outflow naming the Brex card → DR 2000 / CR 1070; 'Brex' alone is not"
+    - "postedAt → the company's day (NY); createdAt when postedAt is null; microseconds and +00:00 parse; an unreadable date throws"
+    - "descriptionOf drops a bankDescription that repeats the counterparty"
+    - "mercuryWalks: a full pull is yearly windows from 2017, the last open; an incremental pull is the createdAt walk plus the postedStart walk"
+    - "changedSinceBooked: said for a new status or amount, not once settled, not when Mercury links a return row"
+    - "syncProblem: '$401.00' in a note is not a refusal; '(401 on /accounts)' is"
+    - "normalizeMercuryToken prepends 'secret-token:' once and drops a pasted 'Bearer '"
+    - "the page walker follows nextPage, names a row it couldn't read, and stops on a repeated cursor"
+    - "pickBankLine('MERCURY_CHECKING') is 1070; bankOfSource is mercury; a non-Mercury 1070 is not mercury's"
+  database_ci:
+    needs: "a local database (CI's db-check, scripts/ciDbCheck.sh)"
+    checks:
+      - "a new company's 1070 is Mercury Checking, a bank, and nothing stops Mercury"
+      - "a company's own 1070, an opening balance on 1070, and Mercury history on another bank account each stop it, with a sentence"
+      - "checking → savings six days apart pairs without the word transfer; a customer's same-amount wire is left alone; 1070 nets to the wire"
+      - "sameMercuryOrganization: the booked accounts' organization yes, another no"
+      - "once Mercury has booked, 1070 keeps 'Mercury' in its name and its code"
+      - "a 1070 not marked as a bank stops the connect; a company's own non-Mercury 1070 can take a rule"
+      - "a sweep to Treasury is never paired with another bank's same-amount deposit"
+      - "a reversed internal-transfer half doesn't block its retry from pairing"
+      - "originalsOf: a returned Brex card paydown resolves to 2000, and reads the original's createdAt; once a person reversed the paydown, SETTLED"
+      - "a new company has 2020 Mercury IO Card; a company's own card at 2020 stops the IO card only"
+      - "rebookMercuryIoPayments moves an autopay booked as spend onto 2020 once the card has booked, then has nothing left to move; 2020 keeps 'Mercury' in its name"
+      - "weekly same-amount checking → savings moves each pair with their own week's half"
+      - "a Brex row filed onto 1070 pairs with Mercury's own half of it, so 1070 counts it once"
+  live_sandbox:
+    needs: "MERCURY_SANDBOX (or ~/.mercury-sandbox) = a sandbox token, and a local database"
+    checks:
+      - "the connect check passes; a wrong token is refused with what to do"
+      - "a first sync books with no errors and advances the cursor"
+      - "Σ booked cents per Mercury account = that account's currentBalance, to the cent (the tie-out)"
+      - "the reported balance is stored for 1070"
+      - "a second (incremental) sync books nothing new, with no errors"
+      - "a rebuild re-books every row to the same 1070 and 2020 balances"
+      - "the IO card's charges book onto 2020, and 2020 owes Mercury's credit-account balance to the cent"
+      - "every autopay from checking pays the card; none is booked as spend"
+
+# =============================================================================
+# Live probe (with the sandbox token) — each answer may change a rule above
+# =============================================================================
+
+live_probe:
+  answered_2026_10_18:
+    - "Auth: Bearer with the secret-token: prefix 200; without it 401 noTokenInDBButMaybeMalformed; Basic token: 200; garbage 401 {errors:{errorCode,message}}. No rate-limit headers; every response carries x-mercury-request-id."
+    - "/accounts lists checking and savings only (kind 'checking'/'savings', type 'mercury'); IO is GET /credit, Treasury GET /treasury (empty in the sandbox). page is {} on the last page."
+    - "/transactions: accountId[] filters; start filters on createdAt; postedStart on postedAt; start+end bound createdAt; status omitted returns every status, and the six named return the same; page.nextPage is the start_after value and absent at the end."
+    - "amount: signed dollars, positive in. Transactions predate their accounts' createdAt (rows from 2026-09-16 on accounts created 2026-10-16): the fixed 2017 floor, not the opening day, is right."
+    - "Tie-out: every deposit account's sent rows = currentBalance to the cent; pending and failed rows are out of it (availableBalance = current − pending). The IO credit account ties out too (−$1,881.00)."
+    - "relationKind is named from the carrying row's end: a fee row holds FeePaymentToFeeReversal → its reversal, which holds FeeReversalToFeePayment → the fee. Linked rows can share one createdAt (the sort puts an undoing after its original)."
+    - "Internal transfer: two internalTransfer rows, each counterpartyId the other account. IO autopay: kind 'other' on checking, counterparty 'Mercury Credit' (the credit account's id), mirrored on the credit account. Card refunds: kind 'other' with a cardId."
+  still_open:
+    - "Statuses reversed and blocked, and a return/refund linked to a failed original: the sandbox has none."
+    - "Treasury: the sandbox has no Treasury account."
+    - "Production behaviour the sandbox can't show: 45-day token expiry, IP whitelist refusal for a read-write token, a 429."
+
+# =============================================================================
+# Open decisions
+# =============================================================================
+
+open_decisions:
+  - id: prior_history
+    question: "A company that imported Mercury statements onto its own bank account before connecting: refuse (phase 1), or adopt that history with a cutover date?"
+    blocking: false
+    phase_1: "Refuse with a sentence (guards.mercury_accounts_problem)."
+  - id: changed_after_booking
+    question: "When a booked row later reads reversed/failed or changes amount: report (phase 1) or reverse it automatically, as Ramp does for a failed payment?"
+    blocking: false
+    needs: live_probe
+  - id: treasury_returns
+    question: "Sync Treasury's own ledger (dividends → 4900, fees → 5900) onto 1200?"
+    blocking: false
+  - id: marketing_site
+    question: "List Mercury on usefrac.app (home, privacy, terms) — the frac-website repo."
+    blocking: false

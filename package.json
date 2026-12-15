@@ -1,0 +1,70 @@
+{
+  "name": "frac",
+  "license": "AGPL-3.0-only",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -H localhost -p 4500",
+    "build": "next build",
+    "start": "next start",
+    "db:migrate": "prisma migrate dev",
+    "db:seed": "TZ=UTC tsx prisma/seed.ts",
+    "db:studio": "node --env-file-if-exists=.env -e \"const u=process.env.DATABASE_URL;if(!u){console.error('DATABASE_URL is not set, in the shell or .env (docs/development.md: Local dev)');process.exit(1)}process.exit(require('child_process').spawnSync('prisma',['studio',...process.argv.slice(1)],{stdio:'inherit',env:{...process.env,APP_DATABASE_URL:u}}).status??1)\" --",
+    "verify:wise": "TZ=UTC tsx scripts/verifyWise.ts",
+    "verify:ramp": "TZ=UTC tsx scripts/verifyRamp.ts",
+    "verify:mercury": "TZ=UTC tsx scripts/verifyMercury.ts",
+    "verify:categorize": "TZ=UTC tsx scripts/verifyCategorize.ts",
+    "verify:sync": "TZ=UTC tsx scripts/verifySync.ts",
+    "verify:rls": "TZ=UTC tsx scripts/verifyRls.ts",
+    "verify:ledger": "TZ=UTC tsx scripts/verifyLedger.ts",
+    "verify:auth": "bash scripts/verifyAuth.sh",
+    "verify:mcp": "TZ=UTC tsx scripts/verifyMcp.ts",
+    "verify:oauth": "TZ=UTC tsx scripts/verifyOAuth.ts",
+    "render:og": "tsx scripts/renderOg.tsx",
+    "workspace": "TZ=UTC tsx scripts/workspace.ts",
+    "plugin:package": "tsx scripts/packagePlugin.ts",
+    "postinstall": "prisma generate"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "esbuild",
+      "prisma",
+      "sharp"
+    ]
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.31.0",
+    "@prisma/client": "^5.22.0",
+    "better-auth": "^1.7.6",
+    "class-variance-authority": "^0.7.1",
+    "cmdk": "^1.1.1",
+    "cn": "^0.4.0",
+    "lucide-react": "^1.48.0",
+    "next": "15.5.26",
+    "next-themes": "^0.4.6",
+    "radix-ui": "^1.6.7",
+    "react": "19.2.8",
+    "react-day-picker": "^10.0.1",
+    "react-dom": "19.2.8",
+    "recharts": "3.8.0",
+    "sonner": "^2.0.8",
+    "tw-animate-css": "^1.4.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/node": "^22.9.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "prisma": "^5.22.0",
+    "shadcn": "^4.21.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  }
+}

@@ -1,0 +1,544 @@
+import { onOneSnapshot, type TenantDb } from "@/lib/db";
+import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
+import { ACCOUNT_TYPES } from "@/lib/types";
+import { FAR_PAST, toInputDate } from "@/lib/period";
+import { sourceLabel } from "@/lib/types";
+import { plainMoney } from "@/lib/currency";
+import { closingEntryIds, statementEntries } from "@/lib/balances";
+import {
+  balanceSheet,
+  cashFlow,
+  generalLedger,
+  ledgerTotals,
+  profitAndLoss,
+  profitAndLossByMonth,
+  paymentsByPayee,
+  FORM_1099_THRESHOLD_CENTS,
+  trialBalance,
+  RETAINED_EARNINGS_CODE,
+  type CashFlowSection,
+} from "@/lib/reports";
+
+// The books, as CSV. This is how they leave the building: to the CPA filing
+// the 1120, to a spreadsheet, to whoever asks. Every statement page has the
+// button; the Year-end page bundles a fiscal year's worth. The figures come
+// from lib/reports.ts — the same functions the pages render — so a CSV can
+// never say something different from the screen. Amounts are USD dollars
+// with two decimals and no symbol, so a spreadsheet reads them as numbers;
+// negative is a leading minus.
+
+export type ExportReport =
+  | "pnl"
+  | "pnl-by-month"
+  | "balance-sheet"
+  | "trial-balance"
+  | "general-ledger"
+  | "cash-flow"
+  | "journal"
+  | "payees";
+
+const EXPORT_REPORTS: ExportReport[] = [
+  "pnl",
+  "pnl-by-month",
+  "balance-sheet",
+  "trial-balance",
+  "general-ledger",
+  "cash-flow",
+  "journal",
+  "payees",
+];
+
+export const EXPORT_LABEL: Record<ExportReport, string> = {
+  pnl: "Profit & loss",
+  "pnl-by-month": "Profit & loss by month",
+  "balance-sheet": "Balance sheet",
+  "trial-balance": "Trial balance",
+  "general-ledger": "General ledger",
+  "cash-flow": "Cash flow",
+  journal: "Journal",
+  payees: "Payments by payee",
+};
+
+/** Balance-sheet reports take one date; the rest take a range. */
+export function isAsOfReport(report: ExportReport): boolean {
+  return report === "balance-sheet" || report === "trial-balance";
+}
+
+export function isExportReport(s: string): s is ExportReport {
+  return (EXPORT_REPORTS as string[]).includes(s);
+}
+
+// An export holds a pooled connection in one long transaction
+// (EXPORT_SNAPSHOT_MS) and its CSV text in memory, and anyone who can see the
+// books can start one, a viewer too: ten at once of a long ledger took every
+// connection in the pool, from every company. The app is one process, so a
+// count here is enough: one export per company at a time, EXPORTS_AT_ONCE in
+// all. A slot nobody gave back within EXPORT_SLOT_MAX_MS belongs to a
+// download that never finished, and is let go rather than held forever.
+const EXPORTS_AT_ONCE = 3;
+const EXPORT_SLOT_MAX_MS = 15 * 60_000;
+const exporting = new Map<string, { since: number }>();
+
+/**
+ * A slot for one export of this company's books — give it back with
+ * `release` once the download has finished or failed — or the sentence to
+ * answer with (a 429) when there's none.
+ */
+export function claimExport(
+  workspaceId: string,
+  now = Date.now()
+): { ok: true; release: () => void } | { ok: false; error: string } {
+  for (const [id, slot] of exporting) if (now - slot.since > EXPORT_SLOT_MAX_MS) exporting.delete(id);
+  if (exporting.has(workspaceId)) {
+    return { ok: false, error: "An export of these books is already running. Try again once it has downloaded." };
+  }
+  if (exporting.size >= EXPORTS_AT_ONCE) return { ok: false, error: "Too many exports are running right now. Try again in a minute." };
+  const slot = { since: now };
+  exporting.set(workspaceId, slot);
+  return {
+    ok: true,
+    // Only its own: a slot let go as stale may be another export's by now.
+    release: () => {
+      if (exporting.get(workspaceId) === slot) exporting.delete(workspaceId);
+    },
+  };
+}
+
+type Cell = string | number | null | undefined;
+
+function dollars(cents: number): string {
+  return (cents / 100).toFixed(2);
+}
+
+// A text cell a spreadsheet could read as a formula gets a leading apostrophe
+// — a bank description is untrusted input to whatever opens the file. A plain
+// number (an amount, negative or not) is left alone.
+function cell(v: Cell): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "number") return String(v);
+  const guarded = /^[=+\-@\t\r]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v) ? `'${v}` : v;
+  return /[",\n\r]/.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded;
+}
+
+// A UTF-8 byte-order mark, so Excel on Windows reads "€" as "€" (L17).
+export const BOM = "﻿";
+
+export function toCsv(rows: Cell[][]): string {
+  return rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
+}
+
+export type ExportFile = { filename: string; csv: string };
+
+function name(slug: string, report: string, suffix: string): string {
+  return `${slug}-${report}-${suffix}.csv`;
+}
+
+async function exportProfitAndLoss(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  const r = await profitAndLoss(db, from, to);
+  const rows: Cell[][] = [["Section", "Code", "Account", "Amount"]];
+  for (const b of r.income) rows.push(["Income", b.code, b.name, dollars(b.amountCents)]);
+  rows.push(["Income", "", "Total income", dollars(r.totalIncome)]);
+  for (const b of r.expense) rows.push(["Expense", b.code, b.name, dollars(b.amountCents)]);
+  rows.push(["Expense", "", "Total expense", dollars(r.totalExpense)]);
+  rows.push(["", "", "Net income", dollars(r.netIncome)]);
+  return {
+    filename: name(slug, "profit-and-loss", `${toInputDate(from)}-to-${toInputDate(to)}`),
+    csv: toCsv(rows),
+  };
+}
+
+/** An export that can't be made as asked, and the sentence that says why. */
+export class ExportRefused extends Error {}
+
+// Two columns a month in one query, and Postgres takes 1,664 at most: past
+// about 830 months a custom period failed with a 500. Fifty years of columns
+// is more than any spreadsheet wants anyway.
+const MAX_CSV_MONTHS = 600;
+
+async function exportProfitAndLossByMonth(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  // Every month in the period, not the page's last 24 (L65). All time starts
+  // at the books' first month rather than two decades of empty columns from
+  // FAR_PAST; a period someone picked keeps every month of it.
+  let start = from;
+  if (from.getTime() <= FAR_PAST.getTime()) {
+    const first = await db.journalEntry.findFirst({ where: { date: { gte: from, lte: to } }, orderBy: { date: "asc" }, select: { date: true } });
+    if (first) start = first.date;
+  }
+  const months = (to.getFullYear() - start.getFullYear()) * 12 + to.getMonth() - start.getMonth() + 1;
+  if (months > MAX_CSV_MONTHS) {
+    throw new ExportRefused(
+      `That period is ${months.toLocaleString("en-US")} months, and the P&L by month takes ${MAX_CSV_MONTHS} at most — a column each. Pick a shorter period.`
+    );
+  }
+  const r = await profitAndLossByMonth(db, start, to, Infinity);
+  const head = r.months.map((m) => toInputDate(m).slice(0, 7));
+  const rows: Cell[][] = [["Section", "Code", "Account", ...head, "Total"]];
+  const total = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
+  for (const b of r.income) rows.push(["Income", b.code, b.name, ...b.byMonth.map(dollars), dollars(b.total)]);
+  rows.push(["Income", "", "Total income", ...r.totals.income.map(dollars), dollars(total(r.totals.income))]);
+  for (const b of r.expense) rows.push(["Expense", b.code, b.name, ...b.byMonth.map(dollars), dollars(b.total)]);
+  rows.push(["Expense", "", "Total expense", ...r.totals.expense.map(dollars), dollars(total(r.totals.expense))]);
+  rows.push(["", "", "Net income", ...r.totals.net.map(dollars), dollars(total(r.totals.net))]);
+  return {
+    filename: name(slug, "profit-and-loss-by-month", `${toInputDate(r.months[0] ?? from)}-to-${toInputDate(to)}`),
+    csv: toCsv(rows),
+  };
+}
+
+async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  const r = await paymentsByPayee(db, from, to);
+  const rows: Cell[][] = [["Payee", "Example description", "Accounts", "Payments", "Total", "Over $600"]];
+  for (const p of r) {
+    rows.push([p.payee, p.example, p.codes.join(" "), p.payments, dollars(p.totalCents), p.totalCents >= FORM_1099_THRESHOLD_CENTS ? "yes" : ""]);
+  }
+  return { filename: name(slug, "payments-by-payee", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
+}
+
+async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
+  const r = await balanceSheet(db, asOf);
+  const rows: Cell[][] = [["Section", "Code", "Account", "Amount"]];
+  for (const b of r.assets) rows.push(["Assets", b.code, b.name, dollars(b.amountCents)]);
+  rows.push(["Assets", "", "Total assets", dollars(r.totalAssets)]);
+  for (const b of r.currentLiabilities) rows.push(["Current liabilities", b.code, b.name, dollars(b.amountCents)]);
+  for (const b of r.longTermLiabilities) rows.push(["Long-term liabilities", b.code, b.name, dollars(b.amountCents)]);
+  rows.push(["Liabilities", "", "Total liabilities", dollars(r.totalLiabilities)]);
+  for (const b of r.equity) rows.push(["Equity", b.code, b.name, dollars(b.amountCents)]);
+  if (r.retainedEarningsCents !== 0) {
+    rows.push(["Equity", RETAINED_EARNINGS_CODE, `Retained Earnings (through ${asOf.getFullYear() - 1})`, dollars(r.retainedEarningsCents)]);
+  }
+  rows.push(["Equity", "", `Current year earnings (${asOf.getFullYear()})`, dollars(r.currentYearEarningsCents)]);
+  rows.push(["Equity", "", "Total equity", dollars(r.totalEquity)]);
+  rows.push(["", "", "Total liabilities and equity", dollars(r.totalLiabilitiesAndEquity)]);
+  if (r.fxNote) rows.push(["Note", "", r.fxNote, ""]);
+  return { filename: name(slug, "balance-sheet", `as-of-${toInputDate(asOf)}`), csv: toCsv(rows) };
+}
+
+async function exportTrialBalance(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
+  const r = await trialBalance(db, asOf);
+  const rows: Cell[][] = [["Code", "Account", "Type", "Debit", "Credit"]];
+  for (const s of r.sections) {
+    for (const b of s.rows) {
+      rows.push([
+        b.code,
+        b.name,
+        ACCOUNT_TYPE_LABEL[b.type],
+        b.debitBal ? dollars(b.debitBal) : "",
+        b.creditBal ? dollars(b.creditBal) : "",
+      ]);
+    }
+  }
+  rows.push(["", "Totals", "", dollars(r.totalDebit), dollars(r.totalCredit)]);
+  return { filename: name(slug, "trial-balance", `as-of-${toInputDate(asOf)}`), csv: toCsv(rows) };
+}
+
+/**
+ * Every line in the period, account by account, with the balance carried in
+ * from before the period and running through it — the report a CPA means by
+ * "send me the GL". "Balance" is on the account's normal side: a debit-normal
+ * account (assets, expenses) grows with debits, a credit-normal one
+ * (liabilities, equity, income) with credits.
+ */
+// Lines per generalLedger call when the CSV walks the ledger: a few thousand
+// rows of objects at a time, not a whole ledger's (S91, D3-4). A chunk is
+// whole accounts — an account's running balance and year-end rows are worked
+// out in one call — so one account past this many lines (the main bank, over
+// years) is read as one batch of its own: the bound is the largest account,
+// not this number (L57).
+const LEDGER_CHUNK_LINES = 5_000;
+// The long exports read in several queries, all on one snapshot: walked a page
+// at a time, a sync committing between two pages shifted the journal's offsets
+// (an entry twice, or not at all) and left the ledger's accounts disagreeing
+// (R-M28). What is held until the reader takes it is the CSV text, not the rows.
+const EXPORT_SNAPSHOT_MS = 120_000;
+
+/**
+ * `produce`'s parts, read on one snapshot, each handed on as soon as it is
+ * made rather than when the snapshot ends: an all-time ledger took a minute or
+ * more to read and the download sent nothing meanwhile, and the load balancer
+ * drops a request idle for 60 s. A reader that stops early still waits here
+ * for the snapshot to end, so an export isn't counted done (claimExport) while
+ * its transaction still holds a connection.
+ */
+export async function* snapshotParts<T>(
+  db: TenantDb,
+  produce: (tx: TenantDb, emit: (part: T) => void) => Promise<void>,
+  timeout = EXPORT_SNAPSHOT_MS
+): AsyncGenerator<T> {
+  const ready: T[] = [];
+  const state: { done: boolean; failure: { error: unknown } | null; wake: (() => void) | null } = { done: false, failure: null, wake: null };
+  const run = onOneSnapshot(
+    db,
+    (tx) =>
+      produce(tx, (part) => {
+        ready.push(part);
+        state.wake?.();
+      }),
+    timeout
+  )
+    .then(
+      () => {
+        state.done = true;
+      },
+      (error: unknown) => {
+        state.failure = { error };
+      }
+    )
+    .finally(() => state.wake?.());
+  try {
+    for (;;) {
+      if (ready.length > 0) yield ready.shift()!;
+      else if (state.failure) throw state.failure.error;
+      else if (state.done) return;
+      else await new Promise<void>((resolve) => (state.wake = resolve));
+    }
+  } finally {
+    await run;
+  }
+}
+
+/**
+ * The general ledger as CSV text, a few accounts at a time, in the order the
+ * page shows them — the same generalLedger, so the two can't disagree, but
+ * never the whole ledger's rows as objects at once: an all-time export on the
+ * one small task used to be enough to exhaust its heap (S91). Every chunk is
+ * read on one snapshot (R-M28).
+ */
+export async function* generalLedgerCsv(
+  db: TenantDb,
+  from: Date,
+  to: Date,
+  chunkLines = LEDGER_CHUNK_LINES
+): AsyncGenerator<string> {
+  yield toCsv([["Code", "Account", "Date", "Description", "Memo", "Source", "Debit", "Credit", "Balance (normal side)"]]);
+  yield* snapshotParts<string>(db, (tx, emit) => generalLedgerParts(tx, from, to, chunkLines, emit));
+}
+
+async function generalLedgerParts(db: TenantDb, from: Date, to: Date, chunkLines: number, emit: (part: string) => void): Promise<void> {
+  // The whole ledger's sums once, for every chunk: each chunk read them again,
+  // over every account whichever it showed.
+  const notClosing = await statementEntries(db);
+  const totals = await ledgerTotals(db, from, to, notClosing);
+  const countOf = new Map(totals.inPeriod.map((c) => [c.accountId, c._count._all]));
+  const ordered = ACCOUNT_TYPES.flatMap((t) => totals.accounts.filter((a) => a.type === t));
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let size = 0;
+  for (const a of ordered) {
+    const n = countOf.get(a.id) ?? 0;
+    if (current.length > 0 && size + n > chunkLines) {
+      chunks.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(a.id);
+    size += n;
+  }
+  if (current.length > 0) chunks.push(current);
+  for (const accountIds of chunks) {
+    const r = await generalLedger(db, from, to, { accountIds, notClosing, totals });
+    const rows: Cell[][] = [];
+    for (const s of r.sections) {
+      for (const a of s.accounts) {
+        rows.push([a.account.code, a.account.name, toInputDate(from), "Opening balance", "", "", "", "", dollars(a.openingCents)]);
+        for (const l of a.lines) {
+          rows.push([
+            a.account.code,
+            a.account.name,
+            toInputDate(l.date),
+            l.description,
+            l.memo,
+            l.yearEnd ? "Year end" : sourceLabel(l.source),
+            l.debitCents ? dollars(l.debitCents) : "",
+            l.creditCents ? dollars(l.creditCents) : "",
+            dollars(l.running),
+          ]);
+        }
+        rows.push([a.account.code, a.account.name, toInputDate(to), "Closing balance", "", "", "", "", dollars(a.closingCents)]);
+      }
+    }
+    if (rows.length) emit(toCsv(rows));
+  }
+}
+
+async function collect(chunks: AsyncGenerator<string>): Promise<string> {
+  let out = "";
+  for await (const c of chunks) out += c;
+  return out;
+}
+
+async function exportGeneralLedger(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  return {
+    filename: name(slug, "general-ledger", `${toInputDate(from)}-to-${toInputDate(to)}`),
+    csv: await collect(generalLedgerCsv(db, from, to)),
+  };
+}
+
+/** A report that can be long, as chunks of CSV text for a streamed download; null for the short ones. */
+export function streamedReport(
+  db: TenantDb,
+  slug: string,
+  report: ExportReport,
+  range: { from: Date; to: Date }
+): { filename: string; chunks: AsyncGenerator<string> } | null {
+  if (report === "general-ledger") {
+    return {
+      filename: name(slug, "general-ledger", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`),
+      chunks: generalLedgerCsv(db, range.from, range.to),
+    };
+  }
+  if (report === "journal") {
+    return { filename: name(slug, "journal", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), chunks: journalCsv(db, range.from, range.to) };
+  }
+  return null;
+}
+
+const SECTION_LABEL: Record<CashFlowSection, string> = {
+  operating: "Operating activities",
+  investing: "Investing activities",
+  financing: "Financing activities",
+};
+
+async function exportCashFlow(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  const r = await cashFlow(db, from, to);
+  const rows: Cell[][] = [["Section", "Code", "Account", "Amount"]];
+  rows.push(["", "", "Opening cash", dollars(r.openingCash)]);
+  for (const s of ["operating", "investing", "financing"] as CashFlowSection[]) {
+    for (const b of r.rows[s]) rows.push([SECTION_LABEL[s], b.code, b.name, dollars(b.amountCents)]);
+    rows.push([SECTION_LABEL[s], "", `Net ${s}`, dollars(r.totals[s])]);
+  }
+  rows.push(["", "", "Net change in cash", dollars(r.netChange)]);
+  rows.push(["", "", "Closing cash", dollars(r.closingCash)]);
+  return { filename: name(slug, "cash-flow", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
+}
+
+/** Every entry in the period as its lines, in date order — the journal itself. */
+const JOURNAL_HEADER: Cell[] = [
+  "Date",
+  "Entry",
+  "Description",
+  "Entry memo",
+  "Source",
+  "Code",
+  "Account",
+  "Debit",
+  "Credit",
+  "Line memo",
+  "Native currency",
+  "Native debit",
+  "Native credit",
+  "FX rate to USD",
+];
+const JOURNAL_PAGE = 2_000;
+
+/** The journal as CSV text, two thousand entries at a time, oldest first (S91), on one snapshot (R-M28). */
+export async function* journalCsv(db: TenantDb, from: Date, to: Date, page = JOURNAL_PAGE): AsyncGenerator<string> {
+  yield toCsv([JOURNAL_HEADER]);
+  yield* snapshotParts<string>(db, (tx, emit) => journalParts(tx, from, to, page, emit));
+}
+
+async function journalParts(db: TenantDb, from: Date, to: Date, page: number, emit: (part: string) => void): Promise<void> {
+  // Marked as the Journal page marks them: in the file, but the statements
+  // and the ledger leave them out (L65).
+  const closing = await closingEntryIds(db);
+  // Each page starts after the last entry of the one before, in the order
+  // they're read: an offset made Postgres walk every earlier page again, so
+  // the last page of a long journal cost as much as the whole of it.
+  type Cursor = { date: Date; createdAt: Date; id: string };
+  let after: Cursor | null = null;
+  for (;;) {
+    const entries = await db.journalEntry.findMany({
+      where: {
+        date: { gte: from, lte: to },
+        ...(after
+          ? {
+              OR: [
+                { date: { gt: after.date } },
+                { date: after.date, createdAt: { gt: after.createdAt } },
+                { date: after.date, createdAt: after.createdAt, id: { gt: after.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ date: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      take: page,
+      select: {
+        id: true,
+        date: true,
+        createdAt: true,
+        memo: true,
+        reversesId: true,
+        transaction: { select: { description: true, source: true } },
+        lines: {
+          select: {
+            debitCents: true,
+            creditCents: true,
+            memo: true,
+            nativeCurrency: true,
+            nativeDebitCents: true,
+            nativeCreditCents: true,
+            fxRateToUsd: true,
+            account: { select: { code: true, name: true } },
+          },
+          orderBy: [{ debitCents: "desc" }, { creditCents: "asc" }],
+        },
+      },
+    });
+    const rows: Cell[][] = [];
+    for (const e of entries) {
+      for (const l of e.lines) {
+        rows.push([
+          toInputDate(e.date),
+          e.id,
+          e.transaction?.description ?? e.memo ?? "",
+          // A feed entry's memo starts as the bank's words; once someone
+          // edits it, it's the note they wrote for the preparer (A5-26).
+          e.transaction && e.memo && e.memo !== e.transaction.description ? e.memo : "",
+          closing.has(e.id) ? "Closing entry · not in the statements" : e.reversesId ? "Reversal" : sourceLabel(e.transaction?.source),
+          l.account.code,
+          l.account.name,
+          l.debitCents ? dollars(l.debitCents) : "",
+          l.creditCents ? dollars(l.creditCents) : "",
+          l.memo ?? "",
+          l.nativeCurrency ?? "",
+          l.nativeCurrency && l.nativeDebitCents ? plainMoney(l.nativeDebitCents, l.nativeCurrency) : "",
+          l.nativeCurrency && l.nativeCreditCents ? plainMoney(l.nativeCreditCents, l.nativeCurrency) : "",
+          l.fxRateToUsd ?? "",
+        ]);
+      }
+    }
+    if (rows.length) emit(toCsv(rows));
+    if (entries.length < page) return;
+    const last: Cursor = entries[entries.length - 1];
+    after = { date: last.date, createdAt: last.createdAt, id: last.id };
+  }
+}
+
+async function exportJournal(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  return { filename: name(slug, "journal", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: await collect(journalCsv(db, from, to)) };
+}
+
+export async function exportReport(
+  db: TenantDb,
+  slug: string,
+  report: ExportReport,
+  range: { from: Date; to: Date }
+): Promise<ExportFile> {
+  switch (report) {
+    case "pnl":
+      return exportProfitAndLoss(db, slug, range.from, range.to);
+    case "pnl-by-month":
+      return exportProfitAndLossByMonth(db, slug, range.from, range.to);
+    case "balance-sheet":
+      return exportBalanceSheet(db, slug, range.to);
+    case "trial-balance":
+      return exportTrialBalance(db, slug, range.to);
+    case "general-ledger":
+      return exportGeneralLedger(db, slug, range.from, range.to);
+    case "cash-flow":
+      return exportCashFlow(db, slug, range.from, range.to);
+    case "journal":
+      return exportJournal(db, slug, range.from, range.to);
+    case "payees":
+      return exportPayees(db, slug, range.from, range.to);
+  }
+}

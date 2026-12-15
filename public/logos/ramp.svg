@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="Ramp">
+<rect width="240" height="240" rx="48" fill="#E4F222"/>
+<path d="M150 41L173 64C175 108 128 169 60 177L37 154C96 147 148 104 150 41Z" fill="#292825"/>
+<path d="M138 153.6H180L192 177.6H109.2Z" fill="#292825"/>
+</svg>
