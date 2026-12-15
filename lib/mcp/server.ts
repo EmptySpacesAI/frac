@@ -49,7 +49,13 @@ function instructions(ctx: McpContext): string {
 export function buildMcpServer(ctx: McpContext): McpServer {
   const server = new McpServer(
     { name: "frac", title: BRAND.name, version: "1.0.0" },
-    { instructions: instructions(ctx) }
+    {
+      instructions: instructions(ctx),
+      // Counted before zod sees them: it checks every element of an array before
+      // saying the array is too long, so one request could use up the memory.
+      // A journal entry is the longest real call: this is about 2,500 lines of it.
+      maxToolInputElements: 10_000,
+    }
   );
   const tool = registrar(server, ctx);
   registerReadTools(tool, ctx);
