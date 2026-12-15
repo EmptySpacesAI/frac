@@ -4,8 +4,10 @@ name: Check and deploy
 # main of the Empty Spaces organisation's own repository deploys (to
 # my.usefrac.app): a fork, whose owner is someone else, runs the checks and
 # never reaches the deploy job, whose AWS identifiers are repository
-# variables. The owner's ID, not its name or the repository's ID, so a renamed
-# organisation or a recreated repository deploys without an edit here.
+# secrets, not variables: anyone can read a public repository's logs, and only
+# a secret is masked there. The owner's ID, not its name or the repository's
+# ID, so a renamed organisation or a recreated repository deploys without an
+# edit here.
 on:
   push:
     branches: [main]
@@ -13,8 +15,9 @@ on:
     # roll — but the plugin's skills are checked (pnpm plugin:package), so
     # they count. Later patterns win.
     paths: ["**", "!**/*.md", "!docs/**", "plugin/**"]
+  # No path filter: main requires `check` and `db-check`, and a required check
+  # that a filter skipped never reports, so the pull request could never merge.
   pull_request:
-    paths: ["**", "!**/*.md", "!docs/**", "plugin/**"]
   workflow_dispatch:
 
 # A newer push to a pull request supersedes its running checks; runs on main
@@ -114,24 +117,28 @@ jobs:
       # the current revision, swaps the image, and registers it. Change env,
       # secrets or size there, not here.
       AWS_REGION: us-east-1
-      DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE }}
-      REPO: ${{ vars.ECR_REPO }}
+      DEPLOY_ROLE: ${{ secrets.AWS_DEPLOY_ROLE }}
+      REPO: ${{ secrets.ECR_REPO }}
       CLUSTER: factor
       SERVICE: factor-web
       # The tasks' public subnets (no NAT: tasks reach the banks, Google and
       # ECR through their own public IP) and their security group.
-      SUBNETS: ${{ vars.SUBNETS }}
-      TASK_SG: ${{ vars.TASK_SG }}
+      SUBNETS: ${{ secrets.SUBNETS }}
+      TASK_SG: ${{ secrets.TASK_SG }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
 
-      - name: Check the deploy variables
+      # GitHub masks a secret only where its whole value appears, so the parts
+      # that show up alone are masked here: the account ID (in every ARN the
+      # later steps print) and each subnet.
+      - name: Check the deploy secrets and mask their parts
         run: |
           for v in DEPLOY_ROLE REPO SUBNETS TASK_SG; do
-            [[ -n "${!v}" ]] || { echo "repository variable for $v is not set"; exit 1; }
+            [[ -n "${!v}" ]] || { echo "repository secret for $v is not set"; exit 1; }
           done
+          for part in "${REPO%%.*}" ${SUBNETS//,/ }; do echo "::add-mask::$part"; done
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -197,11 +204,15 @@ jobs:
             --query 'tasks[0].taskArn' --output text)
           echo "migrate task $TASK"
           aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$TASK"
+          # Anyone can read this output, and a Postgres error can quote the row it
+          # failed on. So only the lines known to carry no data are printed; the
+          # whole log, with the error itself, is in CloudWatch.
           aws logs get-log-events --log-group-name /ecs/factor --log-stream-name "migrate/migrate/${TASK##*/}" \
-            --query 'events[].message' --output text | tr '\t' '\n' | tail -40 || true
+            --query 'events[].message' --output text | tr '\t' '\n' \
+            | grep -E '^([0-9]+ migrations? found|Applying migration|No pending|All migrations|Error: P[0-9]+$|Migration name:|Database error code:)' || true
           read -r CODE REASON < <(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" \
             --query 'tasks[0].[containers[0].exitCode, stoppedReason]' --output text)
-          [[ "$CODE" == "0" ]] || { echo "migrate failed: exit $CODE — $REASON"; exit 1; }
+          [[ "$CODE" == "0" ]] || { echo "migrate failed: exit $CODE — $REASON. The error is in CloudWatch: /ecs/factor, stream migrate/migrate/${TASK##*/}"; exit 1; }
 
       # factor-ops runs scripts against the schema, so it moves to this
       # commit's image only once this commit's migrations are in: registered

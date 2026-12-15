@@ -131,6 +131,9 @@ The **`deploy`** job runs only on a push to `main` of the Empty Spaces organisat
 own repository (its owner's ID is in the job's `if`, so a rename changes nothing), once
 both pass: it builds the two images, runs `migrate`, rolls the app and smoke-tests the
 live site. It assumes an AWS role over GitHub OIDC and takes its AWS identifiers from
-repository variables, so a fork runs the checks and never deploys. A push that changes
-only `*.md` or `docs/` skips the workflow, unless it touches `plugin/` (the skills are
-checked).
+repository secrets, so a fork runs the checks and never deploys, and the public logs mask
+them. A push to `main` that changes only `*.md` or `docs/` skips the workflow, unless it
+touches `plugin/` (the skills are checked).
+
+`main` takes changes only through a pull request with `check` and `db-check` green, so
+every pull request runs them, one that only touches docs included.
