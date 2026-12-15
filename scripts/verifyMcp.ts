@@ -386,6 +386,11 @@ async function main() {
   check("…into Due to Founders", founders.ok && founders.data.closing_balance === 125.5 && founders.data.lines[0].other_side === "5850 Taxes & Government Fees", founders);
   const unbalanced = await ow.call("create_journal_entry", { date: "2025-01-15", memo: "SAFE", lines: [{ account_code: "1010", debit: 50000 }, { account_code: "3200", credit: 49000 }] });
   check("an unbalanced entry is refused", !unbalanced.ok && /not balanced/.test(unbalanced.error), unbalanced);
+  const longEntry = (n: number) => ow.call("create_journal_entry", { date: "2025-01-15", memo: "Long", lines: Array.from({ length: n }, () => ({ account_code: "1010", debit: 1, memo: "x" })) });
+  const long = await longEntry(1_000);
+  check("a 1,000-line entry is read in full (and refused for not balancing)", !long.ok && /not balanced/.test(long.error), long);
+  const tooLong = await longEntry(5_000);
+  check("a call with more elements than any real one is refused unread", !tooLong.ok && /more than the maximum of 10000 elements/.test(tooLong.error), tooLong);
   const bothSides = await ow.call("create_journal_entry", { date: "2025-01-15", memo: "SAFE", lines: [{ account_code: "1010", debit: 5, credit: 5 }, { account_code: "3200", credit: 5 }] });
   check("a line with both a debit and a credit is refused", !bothSides.ok, bothSides);
   const safe = await ow.call("create_journal_entry", { date: "2025-01-15", memo: "SAFE from Acme Ventures", lines: [{ account_code: "1010", debit: 50000 }, { account_code: "3200", credit: 50000 }] });
