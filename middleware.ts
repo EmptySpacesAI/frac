@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE_NAMES, appOrigin, devAuthBypassEnabled } from "@/lib/auth/constants";
+import { REFERRAL_COOKIE, referralPage } from "@/lib/auth/referral";
 
 // /api/auth/* is Better Auth's (sign-in, OAuth callbacks) plus our logout.
 // /api/cron/* has its own bearer-token auth (CRON_SECRET) and must be reachable
@@ -41,6 +42,17 @@ function isPublic(pathname: string): boolean {
 // further than the first of those.
 export async function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
+
+  if (pathname === "/login" && req.method === "GET" && appOrigin(req.url) === "https://my.usefrac.app") {
+    const response = NextResponse.next();
+    const page = referralPage(req.nextUrl.searchParams, req.headers.get("referer"));
+    if (page || (req.nextUrl.searchParams.has("utm_source") && req.cookies.has(REFERRAL_COOKIE))) {
+      response.cookies.set(REFERRAL_COOKIE, page ?? "", {
+        path: "/", secure: true, httpOnly: true, sameSite: "lax", maxAge: page ? 3600 : 0,
+      });
+    }
+    return response;
+  }
 
   if (isPublic(pathname)) return NextResponse.next();
 

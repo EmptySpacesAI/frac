@@ -12,6 +12,7 @@ import {
   SESSION_COOKIE_PREFIX,
 } from "./constants";
 import { askerOf, sendSetPasswordEmail } from "./email";
+import { recordSignup } from "./referral";
 import { cleanPersonName, emailFirstSignUp, HASHED_LINK, hashedLinkIdentifier, SIGN_UP_PREFIX } from "./signUp";
 
 // Sign-in. Better Auth runs inside the app and keeps its users, sessions and
@@ -233,6 +234,7 @@ export const auth = betterAuth({
           // to make it read as something else (R-L8).
           return { data: { ...user, name: cleanPersonName(user.name ?? "").slice(0, 80) } };
         },
+        after: async (_user, ctx) => recordSignup(ctx),
       },
     },
     account: {

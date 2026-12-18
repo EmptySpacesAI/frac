@@ -96,6 +96,18 @@ export default function AppSidebar({
         </nav>
       </SidebarContent>
       <SidebarFooter>
+        <div className="space-y-2 px-1 text-xs group-data-[collapsible=icon]:hidden">
+          <a className="block rounded-md border p-2 hover:bg-sidebar-accent"
+            href="https://emptyspaces.ai/product/invoice-verification?utm_source=frac&utm_medium=app&utm_campaign=bill_checks"
+            target="_blank" rel="noopener noreferrer">
+            Empty Spaces checks every bill ↗
+          </a>
+          <a className="block px-1 text-muted-foreground hover:underline"
+            href="https://emptyspaces.ai/?utm_source=frac&utm_medium=app&utm_campaign=footer"
+            target="_blank" rel="noopener noreferrer">
+            Made by Empty Spaces
+          </a>
+        </div>
         <NavUser user={user} workspaceName={workspace.name} />
       </SidebarFooter>
       <SidebarRail />

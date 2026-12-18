@@ -8,13 +8,13 @@
 <h1 align="center">Your books. On autopilot.</h1>
 
 <p align="center">
-  Free accounting software, built for startups and their AI agents.<br>
-  Connect your bank, and always know your cash, your burn and your runway.
+  Free, open-source bookkeeping for small businesses.<br>
+  Import transactions, categorize expenses and prepare financial reports.
 </p>
 
 <p align="center">
-  <a href="https://my.usefrac.app"><b>Start free →</b></a>
-  &nbsp;·&nbsp; <a href="https://usefrac.app">Website</a>
+  <a href="https://my.usefrac.app/login?mode=sign-up"><b>Start free →</b></a>
+  &nbsp;·&nbsp; <a href="https://emptyspaces.ai/frac">Website</a>
   &nbsp;·&nbsp; <a href="docs/quickstart.md">Run it yourself</a>
   &nbsp;·&nbsp; <a href="docs/README.md">Docs</a>
 </p>
@@ -108,7 +108,7 @@ Frac reads your bank and never moves money. Bank credentials are encrypted befor
 stored, each company's books are walled off by the database itself, and every change is
 logged, whether you made it or your assistant did.
 
-**[Start free →](https://my.usefrac.app)** &nbsp; Sign in with Google, GitHub or your email.
+**[Start free →](https://my.usefrac.app/login?mode=sign-up)** &nbsp; Sign in with Google, GitHub or your email.
 
 ---
 
