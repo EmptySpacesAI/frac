@@ -9,17 +9,15 @@ export const BRAND = {
   shortName: "Frac",
   /** The company that makes it, credited under the sign-in card and on the social card. */
   maker: { name: "Empty Spaces", url: "https://emptyspaces.ai" },
-  /** The marketing site (the frac-website repo), with the privacy policy and
-   *  terms /login links to. */
-  site: { url: "https://usefrac.app", privacy: "https://usefrac.app/privacy", terms: "https://usefrac.app/terms" },
+  site: { url: "https://emptyspaces.ai/frac", privacy: "https://emptyspaces.ai/frac/privacy", terms: "https://emptyspaces.ai/frac/terms" },
   /** Where "Help & feedback" and the error pages send someone (S89). */
   support: "m@emptyspaces.ai",
-  tagline: "AI-ready accounting, free for startups",
+  tagline: "Free, open-source bookkeeping for small businesses",
   /** The search-result snippet and og:description: under 160 characters. */
   description:
-    "Free, AI-ready accounting for startups. Bank feeds categorized automatically, P&L, balance sheet and runway — and books your AI assistant can keep.",
+    "Free, open-source bookkeeping. Categorize bank transactions, attach receipts and prepare financial reports.",
   /** The social card's three lines (scripts/renderOg.tsx): above, the headline, below. */
-  cardEyebrow: "Free for startups",
+  cardEyebrow: "Free for small businesses",
   cardHeadline: "AI-ready accounting.",
   cardBody: "Bank feeds categorized automatically. P&L, balance sheet and runway. Books your own AI assistant can keep, over MCP.",
   /** Search keywords: the positioning above, and every bank Frac has a feed for (R-L86). */
@@ -37,10 +35,7 @@ export const BRAND = {
     "Meow",
     "Wise",
   ],
-  // The production origin, for absolute URLs in metadata (og:image, robots.txt,
-  // the sitemap). APP_BASE_URL is that origin at runtime, but robots.txt and the
-  // sitemap are prerendered at build time, where it is unset: they say this
-  // fallback in production. Change it together with production's APP_BASE_URL.
+  // Absolute metadata URLs need a fallback when APP_BASE_URL is unset at build time.
   url: (process.env.APP_BASE_URL || "https://my.usefrac.app").replace(/\/+$/, ""),
   // The Empty Spaces website's tokens: the icon tile is Empty Spaces' own
   // (its public/brand/icon.svg), dark is its dark theme's background, flame the

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { systemDb } from "@/lib/db";
 import { CREATE_PAGE, EMAIL_MAX_LENGTH, LINK_MINUTES, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, safeNextPath, withNext } from "./constants";
 import { askerOf, mayEmail, sendAlreadyHaveAccountEmail, sendCreateAccountEmail } from "./email";
+import { recordSignup } from "./referral";
 
 // Creating an account with an email and a password, email first. Better Auth's
 // own sign-up (switched off in lib/auth/server.ts) makes the user at once,
@@ -160,6 +161,8 @@ const finish = createAuthEndpoint(
       }
       throw e;
     }
+    // Email signup creates the user directly and skips the adapter's user hook.
+    recordSignup(ctx);
     // Through Better Auth's adapter, so the session hooks in lib/auth/server.ts
     // run as for any sign-in.
     const session = await ctx.context.internalAdapter.createSession(user.id);

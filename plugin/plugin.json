@@ -8,7 +8,7 @@
     "email": "m@emptyspaces.ai",
     "url": "https://emptyspaces.ai"
   },
-  "homepage": "https://usefrac.app",
+  "homepage": "https://emptyspaces.ai/frac",
   "keywords": [
     "accounting",
     "bookkeeping",
@@ -35,10 +35,10 @@
           "Month-end close checklist",
           "Close and reopen the books (owners)"
         ],
-        "websiteURL": "https://usefrac.app",
-        "supportURL": "https://usefrac.app/support",
-        "privacyPolicyURL": "https://usefrac.app/privacy",
-        "termsOfServiceURL": "https://usefrac.app/terms",
+        "websiteURL": "https://emptyspaces.ai/frac",
+        "supportURL": "https://emptyspaces.ai/frac/support",
+        "privacyPolicyURL": "https://emptyspaces.ai/frac/privacy",
+        "termsOfServiceURL": "https://emptyspaces.ai/frac/terms",
         "defaultPrompt": [
           "How is my company doing this month?",
           "What's still uncategorized in my books?",
