@@ -59,6 +59,7 @@ jobs:
       - run: pnpm run verify:sync
       - run: pnpm run verify:ramp
       - run: pnpm run verify:mercury
+      - run: pnpm run verify:simplefin
       # The ChatGPT plugin's skills and test prompts name the server's tools:
       # one renamed or removed here must not leave them pointing at nothing
       # (R-L107). The packager checks that before it zips; the zip is left in

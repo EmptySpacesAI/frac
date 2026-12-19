@@ -1,6 +1,6 @@
 # Connected banks
 
-Five providers, each connected per workspace from **Integrations** by an owner, with
+Six providers, each connected per workspace from **Integrations** by an owner, with
 credentials stored encrypted in that workspace's `WorkspaceSettings` row (not in
 `.env`; [Secrets at rest](database.md#secrets-at-rest)). Every member can press Sync; the
 12-hourly cron does it anyway. A sync pulls from the last successful one less an
@@ -27,6 +27,7 @@ moves no cursor and writes back no reported balance.
 | Mercury | `lib/mercury.ts` | `lib/syncMercury.ts` | `1070` Mercury Checking, `2020` Mercury IO Card |
 | Meow | `lib/meow.ts` | `lib/syncMeow.ts` | `1020` Meow Checking |
 | Wise | `lib/wise.ts` | `lib/syncWise.ts` | `1030`–`1069`, one per currency |
+| SimpleFIN | `lib/simplefin.ts` | `lib/syncSimplefin.ts` | Whichever bank accounts the company links |
 
 ## Wise is the multi-currency one
 
@@ -213,6 +214,40 @@ new, and a rebuild changed nothing. `MERCURY_API_BASE=https://api-sandbox.mercur
 points a local server at the sandbox; `pnpm run verify:mercury` repeats the whole thing when
 `MERCURY_SANDBOX` (or `~/.mercury-sandbox`) holds a sandbox token and the database is local
 (CI runs its offline and database halves).
+
+## SimpleFIN is every other bank
+
+[SimpleFIN Bridge](https://bridge.simplefin.org) reads a person's banks for them: they
+sign up there (about $15 a year, paid to SimpleFIN; nothing to us and no developer
+account of ours), link their banks, and make a **setup token**. Pasted into
+Integrations, it is claimed once for an access URL, which is the whole credential and is
+stored encrypted. The contract is [`simplefin/spec.yaml`](simplefin/spec.yaml), measured
+against the live bridge; [`simplefin/DECISIONS.md`](simplefin/DECISIONS.md) says why.
+
+- **Someone chooses where each account books.** One connection lists every account the
+  person linked, and the protocol doesn't say which is a checking account and which a
+  card. So nothing imports until an owner picks, for each one, a bank account of the
+  company's (or "A new bank account", or "Don't import") under **SimpleFIN accounts** on
+  Integrations. Bank accounts only for now, in US dollars. An account with rows in the
+  books can't be pointed at a different ledger account.
+- **Rows book like statement rows** (`source: "SIMPLEFIN"`): onto the linked account,
+  categorised by the rules and the vendor table, paired with transfers, replayed by a
+  rebuild. Pending rows are never asked for.
+- **History.** A bank gives the bridge about 90 days. The first pull walks back in
+  44-day windows until two in a row are empty (twelve at most); later syncs are one
+  request reaching ten days behind the last. The bridge allows about 24 requests a day
+  and disables a connection that goes well past it, so a sync within an hour of the last
+  clean one asks it nothing and says so.
+- **Older years come from statement files** imported onto the same account. The feed
+  skips rows dated on or before the last statement row, and an import leaves out rows
+  dated from the feed's first booked day on (only through its last once the feed is
+  stopped), so no day is booked twice.
+- **Errors.** A bank that needs signing in again at the bridge says so on the
+  connection's row, and holds the cursor when one of its accounts imports; a revoked
+  connection reads as refused credentials; an unpaid SimpleFIN subscription says so.
+- **Verify** with `pnpm run verify:simplefin`: the client with fetch stubbed, linking and
+  syncing on a local database, and, with `SIMPLEFIN_SETUP_TOKEN` set to the demo token
+  from the bridge's developer page, a whole connect and sync against the bridge.
 
 ## Transfers between two of our own banks
 

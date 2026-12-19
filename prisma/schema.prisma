@@ -148,7 +148,7 @@ model Transaction {
   externalId  String?
   // TxnSource (lib/types.ts TXN_SOURCES): MANUAL | BREX_CARD | BREX_CASH |
   // MEOW_CHECKING | WISE_BALANCE | CSV | RAMP_CARD | RAMP_PAYMENT |
-  // MERCURY_CHECKING | MERCURY_CARD
+  // MERCURY_CHECKING | MERCURY_CARD | SIMPLEFIN
   source      String
   date        DateTime
   description String
@@ -606,6 +606,16 @@ model WorkspaceSettings {
   mercuryLastError     String?
   // When the IO card's whole history was first booked onto 2020 (lib/syncMercury.ts).
   mercuryCardSince     DateTime?
+  // SimpleFIN Bridge's access URL: a URL with Basic auth credentials in it,
+  // which is the whole credential, encrypted like the tokens above.
+  simplefinAccessUrl     String?
+  simplefinLastSyncAt    DateTime?
+  simplefinLastAttemptAt DateTime?
+  simplefinLastError     String?
+  // Which ledger account each SimpleFIN account feeds, by the account's
+  // connection and id: { name, bank, currency, accountId, decided }
+  // (lib/syncSimplefin.ts → SimplefinLinks).
+  simplefinAccounts      Json?
   // A sync of this workspace is running, since then: the lease that keeps
   // two from overlapping across tasks and scripts; stale after 15 minutes.
   syncingSince       DateTime?

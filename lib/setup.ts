@@ -76,6 +76,10 @@ export async function bankSyncState(db: TenantDb): Promise<{ banks: BankConnecti
       mercuryLastSyncAt: true,
       mercuryLastAttemptAt: true,
       mercuryLastError: true,
+      simplefinAccessUrl: true,
+      simplefinLastSyncAt: true,
+      simplefinLastAttemptAt: true,
+      simplefinLastError: true,
       syncingSince: true,
     },
   });
@@ -95,6 +99,9 @@ export async function bankSyncState(db: TenantDb): Promise<{ banks: BankConnecti
       : null,
     wise: s.wiseApiToken
       ? { target: "wise", lastSyncAt: s.wiseLastSyncAt, lastAttemptAt: s.wiseLastAttemptAt, lastError: s.wiseLastError }
+      : null,
+    simplefin: s.simplefinAccessUrl
+      ? { target: "simplefin", lastSyncAt: s.simplefinLastSyncAt, lastAttemptAt: s.simplefinLastAttemptAt, lastError: s.simplefinLastError }
       : null,
   };
   return { banks: ALL_TARGETS.flatMap((t) => row[t] ?? []), syncing: syncingSince(s) !== null };

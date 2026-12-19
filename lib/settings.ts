@@ -18,7 +18,7 @@ import { BRAND } from "@/lib/brand";
 
 export type WorkspaceSettingsRow = Prisma.WorkspaceSettingsGetPayload<Record<string, never>>;
 
-const SECRET_FIELDS = ["brexUserToken", "meowApiKey", "wiseApiToken", "rampClientSecret", "mercuryApiToken"] as const;
+const SECRET_FIELDS = ["brexUserToken", "meowApiKey", "wiseApiToken", "rampClientSecret", "mercuryApiToken", "simplefinAccessUrl"] as const;
 export type SecretField = (typeof SECRET_FIELDS)[number];
 
 /** What a token's ciphertext is bound to: its company and its field (lib/crypto.ts). */

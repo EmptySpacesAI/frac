@@ -1,6 +1,7 @@
 import { requireWorkspace } from "@/lib/auth/workspace";
-import { workspaceSettingsForDisplay } from "@/lib/settings";
-import { isWiseAccountCode } from "@/lib/accounts";
+import { mercuryIsLive, workspaceSettingsForDisplay } from "@/lib/settings";
+import { bankOfAccount, isCashAccount, isWiseAccountCode } from "@/lib/accounts";
+import { readLinks } from "@/lib/syncSimplefin";
 import { ALL_TARGETS, syncingSince } from "@/lib/syncWorkspace";
 import { VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import Connections from "./Connections";
@@ -26,17 +27,18 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
   const { db, workspace, role } = await requireWorkspace();
   const { connect } = single(await searchParams);
   const isOwner = role === "OWNER";
-  const [{ row: settings, unreadable }, bySource, wiseAccounts, recon] = await Promise.all([
+  const [{ row: settings, unreadable }, bySource, wiseAccounts, recon, mercuryLive] = await Promise.all([
     workspaceSettingsForDisplay(db),
     // What the Transactions list shows: not deleted rows or hidden transfer
     // halves (A3-26) — per source in one grouped count (D3-13).
     db.transaction.groupBy({ by: ["source"], where: VISIBLE_TRANSACTIONS, _count: { _all: true } }),
     db.account.findMany({
       where: { isArchived: false },
-      select: { code: true, name: true },
+      select: { id: true, code: true, name: true, type: true, isCash: true, currency: true },
       orderBy: { code: "asc" },
     }),
     reconciliation(db),
+    mercuryIsLive(db),
   ]);
   const countOf = (source: string) => bySource.find((g) => g.source === source)?._count._all ?? 0;
 
@@ -95,6 +97,27 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
         lastAttemptAt: settings.mercuryLastAttemptAt,
         lastError: settings.mercuryLastError,
       }}
+      simplefin={{
+        connected: !!settings.simplefinAccessUrl,
+        // The credential is a whole URL; its last characters say nothing.
+        masked: unreadable.includes("simplefinAccessUrl") ? "saved connection can't be read — connect again" : "SimpleFIN Bridge",
+        lastSyncAt: settings.simplefinLastSyncAt,
+        lastAttemptAt: settings.simplefinLastAttemptAt,
+        lastError: settings.simplefinLastError,
+        accounts: Object.entries(readLinks(settings.simplefinAccounts)).map(([key, l]) => ({ key, ...l })),
+        bankAccounts: wiseAccounts
+          // As saveSimplefinLinks refuses them: another feed's account (Mercury's
+          // 1070 connected or not), and a Mercury-named one while Mercury's own feed runs.
+          .filter(
+            (a) =>
+              a.type === "ASSET" &&
+              isCashAccount(a) &&
+              (a.currency || "USD").toUpperCase() === "USD" &&
+              bankOfAccount(a.code, a) === null &&
+              !(mercuryLive && /\bmercury\b/i.test(a.name))
+          )
+          .map((a) => ({ id: a.id, code: a.code, name: a.name })),
+      }}
       stats={{
         brexCard: countOf("BREX_CARD"),
         brexCash: countOf("BREX_CASH"),
@@ -102,6 +125,7 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
         mercury: countOf("MERCURY_CHECKING"),
         mercuryCard: countOf("MERCURY_CARD"),
         wise: countOf("WISE_BALANCE"),
+        simplefin: countOf("SIMPLEFIN"),
         rampCard: countOf("RAMP_CARD"),
         rampPayments: countOf("RAMP_PAYMENT"),
       }}

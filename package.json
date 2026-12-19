@@ -13,6 +13,7 @@
     "verify:wise": "TZ=UTC tsx scripts/verifyWise.ts",
     "verify:ramp": "TZ=UTC tsx scripts/verifyRamp.ts",
     "verify:mercury": "TZ=UTC tsx scripts/verifyMercury.ts",
+    "verify:simplefin": "TZ=UTC tsx scripts/verifySimplefin.ts",
     "verify:categorize": "TZ=UTC tsx scripts/verifyCategorize.ts",
     "verify:sync": "TZ=UTC tsx scripts/verifySync.ts",
     "verify:rls": "TZ=UTC tsx scripts/verifyRls.ts",

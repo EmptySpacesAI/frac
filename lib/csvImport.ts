@@ -11,6 +11,7 @@ import { autoMatchTransfers } from "@/lib/transfers";
 import { FAR_PAST } from "@/lib/period";
 import { statementLines } from "@/lib/statementLines";
 import { looksLikeOfx, readOfx } from "@/lib/ofx";
+import { simplefinFeedSpan } from "@/lib/syncSimplefin";
 import { withSyncLock } from "@/lib/syncWorkspace";
 
 // A bank Frac has no feed for — SVB, Chase, a second Brex entity —
@@ -393,8 +394,10 @@ async function alreadyThereFromOtherFormat(db: WorkspaceDb, accountId: string, r
 export type ImportResult = {
   ok: true;
   created: number;
-  /** Already imported — from an earlier, overlapping statement, of either kind of file. */
+  /** Already there — from an earlier, overlapping statement of either kind of file. */
   alreadyThere: number;
+  /** Dated where the SimpleFIN feed has the account's rows, or will: left to it (lib/syncSimplefin.ts → simplefinFeedSpan). */
+  leftToFeed: number;
   /** Dated in the closed period: left out. */
   closed: number;
   /** Failed, cancelled or pending at the bank. */
@@ -453,13 +456,18 @@ async function importStatementNow(
   if (!read.ok) return read;
   const ids = statementIds(account.id, read.rows);
   const idsBefore = statementIdsAsReadBefore(account.id, read.rows);
+  // An account SimpleFIN feeds takes a statement for the days before the
+  // feed's first: from then on the feed has the rows, through its last booked
+  // day once it is stopped (lib/syncSimplefin.ts → simplefinFeedSpan).
+  const fed = await simplefinFeedSpan(db, account.id);
   const [stored, lockedThrough, categorizer] = await Promise.all([
     existingExternalIds(db, [...ids, ...idsBefore.filter((id, i) => id !== ids[i])]),
     booksLockedThrough(db),
     buildCategorizer(db),
   ]);
   const byId = new Set(ids.filter((id, i) => stored.has(id) || stored.has(idsBefore[i])));
-  const known = new Set([...byId, ...(await alreadyThereFromOtherFormat(db, account.id, read.rows, ids, byId))]);
+  const feeds = new Set(fed ? ids.filter((id, i) => !byId.has(id) && read.rows[i].date >= fed.from && (fed.live || read.rows[i].date <= fed.to)) : []);
+  const known = new Set([...byId, ...feeds, ...(await alreadyThereFromOtherFormat(db, account.id, read.rows, ids, byId))]);
   let closed = 0;
   const bookings: FeedBooking[] = [];
   read.rows.forEach((r, i) => {
@@ -491,7 +499,8 @@ async function importStatementNow(
   return {
     ok: true,
     created: wrote.created,
-    alreadyThere: read.rows.filter((_, i) => known.has(ids[i])).length,
+    alreadyThere: read.rows.filter((_, i) => known.has(ids[i]) && !feeds.has(ids[i])).length,
+    leftToFeed: read.rows.filter((_, i) => feeds.has(ids[i])).length,
     closed: closed + wrote.closed,
     skipped: read.skipped,
     unreadable: read.unreadable,

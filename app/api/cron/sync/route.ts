@@ -88,6 +88,7 @@ export async function POST(req: Request) {
                 { wiseApiToken: { not: null } },
                 { rampClientSecret: { not: null } },
                 { mercuryApiToken: { not: null } },
+                { simplefinAccessUrl: { not: null } },
               ],
             },
           });
@@ -110,7 +111,8 @@ export async function POST(req: Request) {
                 (x.result.ramp?.errors.length ?? 0) +
                 (x.result.mercury?.errors.length ?? 0) +
                 (x.result.meow?.errors.length ?? 0) +
-                (x.result.wise?.errors.length ?? 0),
+                (x.result.wise?.errors.length ?? 0) +
+                (x.result.simplefin?.errors.length ?? 0),
               0
             );
           if (problems) failed++;

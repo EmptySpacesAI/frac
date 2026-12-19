@@ -5,6 +5,7 @@ import { syncMeow, type MeowSyncResult } from "@/lib/syncMeow";
 import { syncWise, type WiseSyncResult } from "@/lib/syncWise";
 import { syncRamp, type RampSyncResult } from "@/lib/syncRamp";
 import { syncMercury, type MercurySyncResult } from "@/lib/syncMercury";
+import { readLinks, syncSimplefin, type SimplefinSyncResult } from "@/lib/syncSimplefin";
 import {
   ensureWorkspaceSettings,
   updateWorkspaceSettings,
@@ -23,12 +24,12 @@ import { rebookMercuryIoPayments } from "@/lib/rebuild";
 // re-categorise pass — is decided in one place.
 
 // Also the order Integrations and the Overview list them in: the cards, then the banks.
-export type SyncTarget = "brex" | "ramp" | "mercury" | "meow" | "wise";
-export const ALL_TARGETS: SyncTarget[] = ["brex", "ramp", "mercury", "meow", "wise"];
+export type SyncTarget = "brex" | "ramp" | "mercury" | "meow" | "wise" | "simplefin";
+export const ALL_TARGETS: SyncTarget[] = ["brex", "ramp", "mercury", "meow", "wise", "simplefin"];
 // The order a full sync pulls them in: Mercury before Ramp, so a failed Ramp
 // payment whose money Mercury booked back in this same sync is seen as
 // settled, not reported as needing a reversal until the next one.
-const SYNC_ORDER: SyncTarget[] = ["brex", "mercury", "ramp", "meow", "wise"];
+const SYNC_ORDER: SyncTarget[] = ["brex", "mercury", "ramp", "meow", "wise", "simplefin"];
 
 // An incremental pull reaches back this far behind lastSyncAt: a bank can
 // post a row days after its date, and the externalId dedupe makes the overlap
@@ -52,7 +53,16 @@ const RAMP_OVERLAP_DAYS = 45;
 // later still, a check cashed months on, comes in by its posted date:
 // lib/syncMercury.ts → mercuryWalks.)
 const MERCURY_OVERLAP_DAYS = 60;
+// SimpleFIN asks for an overlap of about five days; a row a bank posts late
+// is found by a wider one, and each sync is one request either way.
+const SIMPLEFIN_OVERLAP_DAYS = 10;
 const FULL_PULL_AFTER_DAYS = 90;
+// The bridge refreshes a bank about once a day, allows about 24 requests a
+// day, and disables a connection that goes well past that. Sync is every
+// member's button and an assistant's tool, so a sync within this long of the
+// last clean one asks the bridge nothing. An object, so verify:simplefin can
+// set it to zero.
+export const simplefinRest = { ms: 60 * 60_000 };
 
 /**
  * Where a Wise pull starts from: the cursor, but no later than the last time
@@ -92,6 +102,7 @@ export type SyncSummary = {
   wise?: WiseSyncResult;
   ramp?: RampSyncResult;
   mercury?: MercurySyncResult;
+  simplefin?: SimplefinSyncResult;
   /** Still-uncategorised lines given another go with what the workspace knows now. */
   recategorized?: number;
   /** Transfers between the company's own banks paired up. */
@@ -197,6 +208,44 @@ export async function syncProvider(
       });
       return { mercury };
     }
+    if (target === "simplefin") {
+      if (!s.simplefinAccessUrl) return null;
+      if (s.simplefinLastSyncAt && attemptedAt.getTime() - s.simplefinLastSyncAt.getTime() < simplefinRest.ms) {
+        return { simplefin: { created: 0, skipped: 0, errors: [], fetchedThrough: null, rested: true } };
+      }
+      const simplefin = await syncSimplefin(db, s.simplefinAccessUrl, readLinks(s.simplefinAccounts), {
+        since: pullSince(s.simplefinLastSyncAt, new Date(), SIMPLEFIN_OVERLAP_DAYS),
+      });
+      const same = await sameCredential(db, "simplefinAccessUrl", s.simplefinAccessUrl);
+      // An account linked while this ran has history this pull didn't ask
+      // for (saveSimplefinLinks reset the cursor for it): the cursor stays.
+      const now = await db.workspaceSettings.findFirst({ select: { simplefinAccounts: true } });
+      const linksNow = readLinks(now?.simplefinAccounts);
+      const linked = (links: ReturnType<typeof readLinks>) =>
+        JSON.stringify(Object.entries(links).flatMap(([k, l]) => (l.accountId ? [[k, l.accountId]] : [])).sort());
+      const keep = !!simplefin.fetchedThrough && same && linked(linksNow) === linked(readLinks(s.simplefinAccounts));
+      // Nor does an account set not to import while this ran get its balance
+      // put back: saveSimplefinLinks took it out, and no later sync would.
+      const fedNow = new Set(Object.values(linksNow).map((l) => l.accountId));
+      const reported = (simplefin.reported ?? []).filter((r) => fedNow.has(r.accountId));
+      await updateWorkspaceSettings(db, {
+        ...(keep ? { simplefinLastSyncAt: simplefin.fetchedThrough } : {}),
+        simplefinLastAttemptAt: attemptedAt,
+        simplefinLastError: syncProblem(simplefin.errors),
+        // The bridge's list of accounts, with the choices as they are now: one
+        // made while this ran is kept, not overwritten with what it read.
+        ...(simplefin.links && same
+          ? {
+              simplefinAccounts: Object.fromEntries(
+                Object.entries(simplefin.links).map(([k, l]) => [k, linksNow[k] ? { ...l, accountId: linksNow[k].accountId, decided: linksNow[k].decided } : l])
+              ) as Prisma.InputJsonValue,
+            }
+          : {}),
+        ...(reported.length && same ? { reportedBalances: await withReported(db, reported) } : {}),
+      });
+      delete simplefin.links;
+      return { simplefin };
+    }
     if (target === "wise") {
       if (!s.wiseApiToken) return null;
       const cursor = wiseCursor(s.wiseLastSyncAt, await wiseSeenAt(db, s.reportedBalances));
@@ -285,7 +334,12 @@ export async function reportedWithout(db: WorkspaceDb, target: SyncTarget): Prom
     where: { id: { in: Object.keys(current) } },
     select: { id: true, code: true, name: true, type: true, isCash: true },
   });
-  const gone = new Set(accounts.filter((a) => bankOfAccount(a.code, a) === target).map((a) => a.id));
+  // SimpleFIN's accounts are the ones its links name, whatever their codes.
+  const linked =
+    target === "simplefin"
+      ? new Set(Object.values(readLinks((await db.workspaceSettings.findFirst({ select: { simplefinAccounts: true } }))?.simplefinAccounts)).map((l) => l.accountId))
+      : null;
+  const gone = new Set(accounts.filter((a) => (linked ? linked.has(a.id) : bankOfAccount(a.code, a) === target)).map((a) => a.id));
   if (gone.size === 0) return {};
   return { reportedBalances: Object.fromEntries(Object.entries(current).filter(([id]) => !gone.has(id))) as Prisma.InputJsonValue };
 }
@@ -434,6 +488,7 @@ const NOT_CONNECTED: Record<SyncTarget, string> = {
   wise: "Connect Wise first.",
   ramp: "Connect Ramp first.",
   mercury: "Connect Mercury first.",
+  simplefin: "Connect SimpleFIN first.",
 };
 
 /** One bank, then the post-sync pass — the Sync button on its card, and the MCP tool. */

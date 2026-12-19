@@ -185,7 +185,7 @@ const BANK_CODE_BY_SOURCE: Record<string, string | undefined> = {
   RAMP_PAYMENT: RAMP_CARD_CODE,
 };
 
-/** The bank a feed's rows come from; null for a transaction typed in by hand or imported from a statement. */
+/** The connection a feed's rows come from; null for a transaction typed in by hand or imported from a statement. */
 const BANK_BY_SOURCE: Record<TxnSource, SyncTarget | null> = {
   MANUAL: null,
   CSV: null,
@@ -197,6 +197,7 @@ const BANK_BY_SOURCE: Record<TxnSource, SyncTarget | null> = {
   RAMP_PAYMENT: "ramp",
   MERCURY_CHECKING: "mercury",
   MERCURY_CARD: "mercury",
+  SIMPLEFIN: "simplefin",
 };
 
 export function bankOfSource(source: string): SyncTarget | null {

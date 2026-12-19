@@ -22,6 +22,7 @@ import { useFocusReturn } from "@/hooks/use-focus-return";
 import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import PageHeader from "@/components/PageHeader";
 import BankLogo, { BANK_LABEL } from "@/components/BankLogo";
+import SimplefinAccounts, { type SimplefinAccountRow } from "./SimplefinAccounts";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -65,6 +66,8 @@ import {
   disconnectRamp,
   saveMercuryToken,
   disconnectMercury,
+  saveSimplefinToken,
+  disconnectSimplefin,
   runSync,
   syncAll,
   type SyncTarget,
@@ -92,6 +95,7 @@ type Props = {
   wise: Connection & { profileId: string | null; currencies: string[] };
   ramp: Connection & { entityId: string | null };
   mercury: Connection;
+  simplefin: Connection & { accounts: SimplefinAccountRow[]; bankAccounts: Array<{ id: string; code: string; name: string }> };
   // Imported-transaction counts, shown on each provider's row.
   stats: {
     brexCard: number;
@@ -100,6 +104,7 @@ type Props = {
     mercury: number;
     mercuryCard: number;
     wise: number;
+    simplefin: number;
     rampCard: number;
     rampPayments: number;
   };
@@ -127,6 +132,7 @@ function summarize(r: {
   mercury?: { created: number; card: number; errors: string[] };
   wise?: { created: number; accountsCreated: string[]; errors: string[] };
   ramp?: { created: number; payments: number; paymentsRemoved: number; errors: string[] };
+  simplefin?: { created: number; errors: string[]; rested?: boolean };
 }): { text: string; errors: string[] } {
   if (r.brex) {
     const { cardCreated, cashCreated, pendingCreated, pendingUpdated, errors } = r.brex;
@@ -136,6 +142,11 @@ function summarize(r: {
     return { text, errors };
   }
   if (r.meow) return { text: `Meow: ${r.meow.created} new`, errors: r.meow.errors };
+  if (r.simplefin) {
+    // SimpleFIN allows a couple of dozen requests a day; a sync within the hour asks it nothing.
+    if (r.simplefin.rested) return { text: "SimpleFIN: synced within the last hour. Its banks update about once a day.", errors: [] };
+    return { text: `SimpleFIN: ${r.simplefin.created} new`, errors: r.simplefin.errors };
+  }
   if (r.mercury) {
     const { created, card, errors } = r.mercury;
     return { text: `Mercury: ${created} new${card ? ` · ${card} on the IO card` : ""}`, errors };
@@ -168,6 +179,7 @@ export default function Connections({
   wise,
   ramp,
   mercury,
+  simplefin,
   stats,
   connect,
   syncing,
@@ -183,7 +195,7 @@ export default function Connections({
   // this one (S21 re-sweep).
   const [watching, setWatching] = useState<{ since: number; target: PendingTarget } | null>(null);
   const watch = (target: PendingTarget) => setWatching({ since: Date.now() - 60_000, target });
-  const conns = { brex, ramp, mercury, meow, wise };
+  const conns = { brex, ramp, mercury, meow, wise, simplefin };
   const attemptOf = (c: Connection) => (c.lastAttemptAt ? new Date(c.lastAttemptAt).getTime() : 0);
   const watchedAttempt =
     watching === null
@@ -212,7 +224,7 @@ export default function Connections({
     open: boolean;
     key: number;
   } | null>(() =>
-    connect && isOwner && !{ brex, meow, wise, ramp, mercury }[connect].connected
+    connect && isOwner && !{ brex, meow, wise, ramp, mercury, simplefin }[connect].connected
       ? { target: connect, connected: false, open: true, key: 1 }
       : null
   );
@@ -252,7 +264,9 @@ export default function Connections({
                   ? disconnectMercury(workspaceId)
                   : target === "meow"
                     ? disconnectMeow(workspaceId)
-                    : disconnectWise(workspaceId),
+                    : target === "simplefin"
+                      ? disconnectSimplefin(workspaceId)
+                      : disconnectWise(workspaceId),
           { quiet: true }
         );
         if (!r.ok) return flash("err", r.error);
@@ -349,11 +363,11 @@ export default function Connections({
     // What the page said about an earlier action isn't about this one.
     setMsg(null);
     focus.remember(from);
-    const connected = { brex, meow, wise, ramp, mercury }[target].connected;
+    const connected = conns[target].connected;
     setCredential((c) => ({ target, connected, open: true, key: (c?.key ?? 0) + 1 }));
   }
 
-  const anyConnected = brex.connected || meow.connected || wise.connected || ramp.connected || mercury.connected;
+  const anyConnected = Object.values(conns).some((c) => c.connected);
   const syncingAll = pending && pendingTarget === "all";
 
   const rows: ProviderRow[] = [
@@ -402,6 +416,17 @@ export default function Connections({
       txns: stats.wise,
       txnDetail: null,
     },
+    {
+      target: "simplefin",
+      blurb: "Any other US bank, through SimpleFIN Bridge. You pay SimpleFIN $15 a year; nothing to us",
+      conn: simplefin,
+      credentialExtra: simplefin.accounts.length
+        ? `${simplefin.accounts.filter((a) => a.accountId).length} of ${simplefin.accounts.length} accounts importing`
+        : null,
+      tags: [],
+      txns: stats.simplefin,
+      txnDetail: null,
+    },
   ];
 
   return (
@@ -444,6 +469,16 @@ export default function Connections({
         ))}
       </Card>
 
+      {simplefin.connected && simplefin.accounts.length > 0 && (
+        <SimplefinAccounts
+          workspaceId={workspaceId}
+          isOwner={isOwner}
+          accounts={simplefin.accounts}
+          bankAccounts={simplefin.bankAccounts}
+          onLinked={() => watch("simplefin")}
+        />
+      )}
+
       <div className="mt-3 space-y-1.5 text-xs text-muted-foreground">
         <p className="flex items-center gap-1.5">
           <Lock className="size-3 shrink-0" aria-hidden />
@@ -466,6 +501,12 @@ export default function Connections({
             matched as a transfer. The IO card&rsquo;s charges book one by one onto 2020 Mercury IO
             Card, and its autopay from checking pays it down. Money swept to Mercury Treasury books
             to 1200 Treasury &amp; Money Market.
+          </p>
+        )}
+        {simplefin.connected && (
+          <p>
+            SimpleFIN: a bank gives it about 90 days of history. For the years before, import the
+            bank&rsquo;s statement files onto the same account; the two never book a day twice.
           </p>
         )}
         {wise.connected && (
@@ -831,6 +872,16 @@ const FIELDS: Record<SyncTarget, CredentialField[]> = {
       required: false,
     },
   ],
+  simplefin: [
+    {
+      key: "token",
+      label: "Setup token",
+      placeholder: "aHR0cHM6Ly9…",
+      hint: "At bridge.simplefin.org: sign up, link your banks, then Apps → New connection gives a setup token. It works once; to reconnect, make a new one.",
+      type: "password",
+      required: true,
+    },
+  ],
   wise: [
     {
       key: "token",
@@ -903,7 +954,9 @@ function CredentialDialog({
                 ? saveMercuryToken(workspaceId, { token: v("token") })
                 : target === "meow"
                   ? saveMeowKey(workspaceId, { apiKey: v("apiKey"), entityId: v("entityId") })
-                  : saveWiseToken(workspaceId, { token: v("token"), profileId: v("profileId") }),
+                  : target === "simplefin"
+                    ? saveSimplefinToken(workspaceId, { token: v("token") })
+                    : saveWiseToken(workspaceId, { token: v("token"), profileId: v("profileId") }),
         { quiet: true }
       );
       // Shown here, beside the token that was refused, rather than on the page

@@ -40,7 +40,8 @@ export default function SyncNow({ workspaceId }: { workspaceId: string }) {
             (x.ramp?.errors.length ?? 0) +
             (x.mercury?.errors.length ?? 0) +
             (x.meow?.errors.length ?? 0) +
-            (x.wise?.errors.length ?? 0),
+            (x.wise?.errors.length ?? 0) +
+            (x.simplefin?.errors.length ?? 0),
           0
         ) +
         (r.result.finishError ? 1 : 0);

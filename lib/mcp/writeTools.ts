@@ -64,6 +64,11 @@ function syncOut(r: SyncSummary) {
     };
   }
   if (r.meow) out.meow = { new_transactions: r.meow.created, errors: r.meow.errors };
+  if (r.simplefin) {
+    out.simplefin = r.simplefin.rested
+      ? { new_transactions: 0, errors: [], note: "Synced within the last hour, so SimpleFIN wasn't asked again: it allows about 24 requests a day and its banks update about once a day." }
+      : { new_transactions: r.simplefin.created, errors: r.simplefin.errors };
+  }
   if (r.ramp) {
     out.ramp = {
       new_transactions: r.ramp.created,
@@ -724,6 +729,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       const out = {
         imported: r.created,
         already_there: r.alreadyThere,
+        ...(r.leftToFeed ? { left_to_simplefin_feed: r.leftToFeed } : {}),
         transfers_paired: r.transfersPaired,
         ...(r.closed ? { left_out_closed_period: r.closed } : {}),
         ...(r.skipped ? { skipped_failed_or_pending: r.skipped } : {}),
@@ -915,13 +921,13 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       title: "Sync the bank feeds",
       status: ["Syncing the bank feeds…", "Bank feeds synced"],
       description:
-        "Pulls new transactions from the connected banks and cards (Brex, Ramp, Mercury, Meow, Wise), then pairs the obvious transfers " +
+        "Pulls new transactions from the connected banks and cards (Brex, Ramp, Mercury, Meow, Wise, and any bank linked through SimpleFIN), then pairs the obvious transfers " +
         "between them and re-runs the categoriser over anything still uncategorized. Read-only at the banks; safe " +
         "to repeat. It runs on its own every 12 hours — call it when the books need to be current right now. " +
         "A big pull returns still_syncing after ~40 s and carries on. Connecting a bank is done by an owner on " +
         `${BRAND.name}'s Integrations page, not here.`,
       input: {
-        bank: z.enum(["brex", "ramp", "mercury", "meow", "wise"]).optional().describe("One bank only. Omit to sync every connected one."),
+        bank: z.enum(["brex", "ramp", "mercury", "meow", "wise", "simplefin"]).optional().describe("One bank only. Omit to sync every connected one."),
       },
       kind: "write",
       logged: false,
