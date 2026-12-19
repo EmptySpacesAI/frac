@@ -91,7 +91,8 @@ function wiseLinesForStored(
   return built.lines;
 }
 
-// A statement row (lib/csvImport.ts) carries the bank account it was imported
+// A statement row (lib/csvImport.ts), and a SimpleFIN row (lib/syncSimplefin.ts),
+// carries the bank account it was booked
 // onto; the categoriser decides the other side, as on import.
 function csvLinesForStored(raw: { accountId?: unknown; description?: unknown; amountCents?: unknown }, ctx: FeedCtx): JournalLineInput[] {
   if (typeof raw.accountId !== "string" || typeof raw.description !== "string" || typeof raw.amountCents !== "number") {
@@ -121,7 +122,7 @@ export function feedLinesFor(t: StoredFeedTxn, ctx: FeedCtx): JournalLineInput[]
           ? meowLinesFor(raw as MeowDepositTxn, ctx.meow)
           : t.source === "WISE_BALANCE"
             ? wiseLinesForStored(raw as WiseStatementTxn, t, ctx.wise)
-            : t.source === "CSV"
+            : t.source === "CSV" || t.source === "SIMPLEFIN"
               ? csvLinesForStored(raw, ctx)
               : t.source === "RAMP_CARD" || t.source === "RAMP_PAYMENT"
                 ? rampLinesFor(raw as RampPayload, ctx.ramp)

@@ -15,6 +15,7 @@ export const TXN_SOURCES = [
   "RAMP_PAYMENT",
   "MERCURY_CHECKING",
   "MERCURY_CARD",
+  "SIMPLEFIN",
 ] as const;
 export type TxnSource = (typeof TXN_SOURCES)[number];
 
@@ -29,6 +30,7 @@ const SOURCE_LABEL: Record<TxnSource, string> = {
   RAMP_PAYMENT: "Ramp card payment",
   MERCURY_CHECKING: "Mercury",
   MERCURY_CARD: "Mercury IO card",
+  SIMPLEFIN: "SimpleFIN",
 };
 
 export function sourceLabel(s: string | null | undefined): string {

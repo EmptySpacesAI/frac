@@ -20,6 +20,7 @@ const BANKS: Array<{ target: SyncTarget; detail: string }> = [
   { target: "mercury", detail: "Checking, savings and IO card" },
   { target: "meow", detail: "Business checking" },
   { target: "wise", detail: "Every currency" },
+  { target: "simplefin", detail: "Any other US bank" },
 ];
 
 type Step = {

@@ -1,7 +1,7 @@
 import type { SyncTarget } from "@/lib/syncWorkspace";
 import { cn } from "@/lib/utils";
 
-export const BANK_LABEL: Record<SyncTarget, string> = { brex: "Brex", ramp: "Ramp", mercury: "Mercury", meow: "Meow", wise: "Wise" };
+export const BANK_LABEL: Record<SyncTarget, string> = { brex: "Brex", ramp: "Ramp", mercury: "Mercury", meow: "Meow", wise: "Wise", simplefin: "SimpleFIN" };
 
 // The vendors' own marks as app-icon tiles (public/logos/). Brex's is the one
 // the Empty Spaces website uses; Meow's cat and Wise's flag are from their own
@@ -13,6 +13,8 @@ const LOGO: Record<SyncTarget, string> = {
   mercury: "/logos/mercury.svg",
   meow: "/logos/meow.svg",
   wise: "/logos/wise.svg",
+  // Not SimpleFIN's mark: a plain bank, since it stands for whichever banks sit behind it.
+  simplefin: "/logos/simplefin.svg",
 };
 
 // The tiles' corners are drawn at 20%; the outline keeps Meow's white one

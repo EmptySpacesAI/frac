@@ -7,6 +7,8 @@ import { meow } from "@/lib/meow";
 import { wise } from "@/lib/wise";
 import { connectRamp } from "@/lib/syncRamp";
 import { connectMercury } from "@/lib/syncMercury";
+import { simplefin } from "@/lib/simplefin";
+import { saveSimplefinLinks, type SimplefinChoice } from "@/lib/syncSimplefin";
 import {
   ALL_TARGETS,
   ALREADY_SYNCING,
@@ -309,6 +311,94 @@ export async function disconnectWise(
   revalidateBooks();
   await noteWeb(ws.ctx, "Disconnected Wise", "its token was deleted; booked transactions stay");
   return { ok: true };
+}
+
+// ── SimpleFIN ───────────────────────────────────────────────────────────────
+
+const SimplefinTokenInput = z.object({
+  token: z.string().trim().min(20, "Setup token looks too short").max(2000, "That's too long to be a setup token"),
+});
+
+/**
+ * Claims a setup token and saves the access URL it returns. A token claims
+ * once, so there is no checking it first: the claim is the check. The links
+ * stay across a new token for the same bridge account, and the first sync
+ * lists the accounts for someone to choose from (lib/syncSimplefin.ts).
+ */
+export async function saveSimplefinToken(
+  workspaceId: string,
+  raw: unknown
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
+  if (!ws.ok) return ws;
+  const { db } = ws.ctx;
+  const parsed = SimplefinTokenInput.safeParse(raw);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the setup token." };
+  const claimed = await simplefin.claim(parsed.data.token);
+  if (!claimed.ok) return claimed;
+  try {
+    await updateWorkspaceSettings(db, { simplefinAccessUrl: claimed.accessUrl, simplefinLastSyncAt: null, simplefinLastError: null });
+  } catch (e) {
+    // The token is spent and the connection wasn't kept: say so, or the next
+    // try with the same token reads as "already used" with no reason given.
+    const r = fail(e);
+    return { ok: false, error: `${r.error} That setup token is used up now: make a new one at SimpleFIN before trying again.` };
+  }
+  importInBackground(db, "simplefin");
+  revalidateBooks();
+  await noteWeb(ws.ctx, "Connected SimpleFIN", "the setup token was claimed and the connection saved encrypted");
+  return { ok: true };
+}
+
+export async function disconnectSimplefin(
+  workspaceId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
+  if (!ws.ok) return ws;
+  const { db } = ws.ctx;
+  // The links stay: the days the feed booked are still its own when a
+  // statement is imported later, and a reconnect picks up where it was.
+  await updateWorkspaceSettings(db, { simplefinAccessUrl: null, simplefinLastSyncAt: null, ...(await reportedWithout(db, "simplefin")) });
+  revalidateBooks();
+  await noteWeb(ws.ctx, "Disconnected SimpleFIN", "its connection was deleted; booked transactions stay");
+  return { ok: true };
+}
+
+const SimplefinChoices = z
+  .array(
+    z.object({
+      key: z.string().min(1).max(600),
+      choice: z.union([
+        z.object({ kind: z.literal("account"), accountId: z.string().min(1).max(100) }),
+        z.object({ kind: z.literal("new") }),
+        z.object({ kind: z.literal("skip") }),
+      ]),
+    })
+  )
+  .min(1)
+  .max(200);
+
+/** Which bank account each SimpleFIN account feeds. An owner's call, like the connection. */
+export async function saveSimplefinAccounts(
+  workspaceId: string,
+  raw: unknown
+): Promise<{ ok: true; linked: number } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
+  if (!ws.ok) return ws;
+  const { db } = ws.ctx;
+  const parsed = SimplefinChoices.safeParse(raw);
+  if (!parsed.success) return { ok: false, error: "Choose where each account books." };
+  let r: Awaited<ReturnType<typeof saveSimplefinLinks>>;
+  try {
+    r = await saveSimplefinLinks(db, parsed.data as SimplefinChoice[]);
+  } catch (e) {
+    return fail(e);
+  }
+  if (!r.ok) return r;
+  if (r.linked > 0) importInBackground(db, "simplefin");
+  revalidateBooks();
+  await noteWeb(ws.ctx, "Chose SimpleFIN accounts", `${parsed.data.length} ${parsed.data.length === 1 ? "account" : "accounts"} set; ${r.linked} newly importing`);
+  return r;
 }
 
 // ── Sync ────────────────────────────────────────────────────────────────────

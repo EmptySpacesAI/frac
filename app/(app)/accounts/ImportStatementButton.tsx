@@ -24,6 +24,7 @@ type Imported = {
   ok: true;
   created: number;
   alreadyThere: number;
+  leftToFeed: number;
   closed: number;
   skipped: number;
   unreadable: number;
@@ -77,6 +78,7 @@ export default function ImportStatementButton({ accountId, accountName }: { acco
       const parts = [
         `${r.created} imported`,
         r.alreadyThere ? `${r.alreadyThere} already there` : "",
+        r.leftToFeed ? `${r.leftToFeed} left to the SimpleFIN feed` : "",
         r.transfersPaired ? `${r.transfersPaired} matched as transfers` : "",
         r.closed ? `${r.closed} in the closed period left out` : "",
         r.skipped ? `${r.skipped} failed or pending at the bank skipped` : "",

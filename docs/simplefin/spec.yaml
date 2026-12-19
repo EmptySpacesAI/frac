@@ -1,0 +1,118 @@
+# =============================================================================
+# SimpleFIN Bridge feed: the build contract
+# =============================================================================
+#
+# What Frac pulls through ONE SimpleFIN Bridge connection and how each row is
+# booked: the posted transactions of the bank accounts a person links, each
+# onto a bank account of the company's own choosing, read-only, twice a day and
+# on demand.
+#
+# This file is the contract only. Why each choice was made and what is still
+# unmeasured live in DECISIONS.md beside it. `scripts/verifySimplefin.ts`
+# (`pnpm run verify:simplefin`) holds the code to this file.
+#
+# Every claim carries `verified`: live | docs | live+docs | no. Grounded in the
+# protocol page (simplefin.org/protocol.html, "2.0.0-draft") and the bridge's
+# developer page (beta-bridge.simplefin.org/info/developers), fetched
+# 2026-12-19, then measured the same day against the bridge's demo account.
+# =============================================================================
+
+source: simplefin
+spec_version: 1
+protocol_version: "2 (2.0.0-draft)"
+hosts: ["bridge.simplefin.org", "beta-bridge.simplefin.org"]
+verified: live+docs
+
+auth_contract:
+  credential: "A setup token the person makes at the bridge and pastes into Integrations. It is base64 of a claim URL."
+  verified: live+docs
+  claim: "POST to the decoded URL with an empty body. 200 text/plain: the access URL, https://USER:PASS@host/simplefin. 403: the token doesn't exist or was already claimed."
+  claim_verified: live
+  claim_once: "A token claims once. The second claim of the demo token answered 403. So there is no 'check it first': the claim is the check, and a claim whose result we fail to save has spent the token (the action says so)."
+  claim_once_verified: live
+  ssrf_guard: "The claim URL and the access URL must be https on one of `hosts`, default port. Anything else is refused before any request: the server would otherwise POST wherever a pasted token says."
+  ssrf_guard_verified: no
+  requests: "HTTP Basic from the access URL's credentials, sent as an Authorization header. The credentials are never left in the request URL (fetch refuses such a URL) or in an error message."
+  requests_verified: live
+  guarantee: "The protocol has no write endpoint. Frac sends one POST (the claim) and GETs after."
+  storage: "WorkspaceSettings.simplefinAccessUrl, encrypted at the lib/settings.ts boundary (SECRET_FIELDS). Integrations shows 'SimpleFIN Bridge', never any of it."
+  revoked: "403 on /accounts: revoked at the bridge, or wrong. Reads as refused credentials on the connection's row (lib/syncWorkspace.ts → syncProblem)."
+  revoked_verified: live
+  unpaid: "402 on /accounts: the person's SimpleFIN subscription needs a payment. Said in those words."
+  unpaid_verified: docs
+
+surface:
+  accounts:
+    request: "GET {access}/accounts?version=2[&start-date=<epoch s>][&end-date=<epoch s>][&balances-only=1]"
+    version: "Always version=2. Without it the bridge answers in the version 1 shape: no `connections`, no `conn_id`, errors as bare strings. /info still lists only [\"1.0\"]."
+    version_verified: live
+    default_window: "With no start-date the bridge returns only the last few days (4 rows per demo account). A sync always sends start-date unless it wants balances only."
+    default_window_verified: live
+    range: "At most 45 days per request (SIMPLEFIN_MAX_RANGE_DAYS; the sync uses 44). Past 45 the bridge answers 200 with errlist gen.api 'exceeds recommended range of 45 days ... may be capped'; past 90 it answers 200 with the range already cut to the newest 90 days and gen.api '... was capped'. Neither is an HTTP error."
+    range_verified: live
+    end_date: "Exclusive. Windows are laid end to start, each window's end the next one's start."
+    end_date_verified: docs
+    pending: "Not asked for (no pending=1). A row sent with pending true or posted 0 is skipped anyway."
+    pending_verified: docs
+    quota: "About 24 requests a day per connection, 'a little leeway' during setup. An incremental sync is 1 request; a first pull is at most 12."
+    quota_verified: docs
+    rest: "A sync within an hour of the last clean one asks the bridge nothing and says so (lib/syncWorkspace.ts → simplefinRest). Sync is every member's button and an assistant's tool; the bridge disables a connection that goes well past its allowance."
+    bad_parameter: "A start-date that isn't an integer: 400 with errlist gen.api."
+    bad_parameter_verified: live
+  shapes:
+    account: "id (unique within its connection only), name, conn_id, currency, balance (decimal string), balance-date (epoch s), transactions[]. The protocol has no account type: nothing says checking, card or loan."
+    account_verified: live+docs
+    transaction: "id (unique within its account only: the demo reuses one id across accounts), posted (epoch s), amount (decimal string, positive is money into the account), description. The bridge also sends payee, memo, transacted_at, mcc, none in the protocol."
+    transaction_verified: live+docs
+    errors: "errlist[]: { code, msg, conn_id?, account_id? }. Prefixes gen. / con. / act."
+    errors_verified: live+docs
+
+linking:
+  rule: "Nothing books from a SimpleFIN account until an owner says which ledger account it feeds, or that it isn't imported. New accounts the bridge lists arrive undecided and wait on Integrations."
+  store: "WorkspaceSettings.simplefinAccounts: { [JSON [conn_id, id]]: { name, bank, currency, accountId, decided } }."
+  target: "An ASSET marked as a bank account, in US dollars, not archived, that no other connection books into (Mercury's 1070 whether or not Mercury is connected), and that no other SimpleFIN account feeds. 'A new bank account' makes one at the first free code from 1100 to 1199. While Mercury is connected, an account named Mercury is refused: Mercury's own feed has its rows."
+  not_cards: "Bank accounts only. A card or a loan isn't linked: it would need a liability on the other side, and the protocol doesn't say which accounts are cards."
+  moving: "An account whose rows are in the books can't be pointed at another ledger account. It can be stopped, and started again on the same one."
+  new_link: "Linking an account resets the cursor, so the next sync pulls its history; rows already booked are skipped by id."
+  disconnect: "Clears the access URL, the cursor and the linked accounts' reported balances. The links stay."
+  stopped: "An account set not to import loses its reported balance too."
+
+booking:
+  source: "SIMPLEFIN"
+  external_id: "sfin_<sha256(link key)[0:24]>_<sha256(transaction id)[0:24]>; the first part alone is Transaction.providerAccountId."
+  date: "The UTC day of `posted`."
+  date_verified: no
+  amount: "Decimal string to cents, half away from zero; positive is money in. Zero is skipped."
+  description: "description, else payee, else memo, else 'SimpleFIN'; whitespace collapsed, 300 characters."
+  lines: "As a statement row (lib/statementLines.ts): the linked bank account one side, the categoriser's pick the other. Replayed by a rebuild from rawPayload { accountId, description, amountCents }."
+  closed_period: "Booked anyway, like every feed: a late posting is a fact."
+  reported_balance: "Each linked account's `balance` at `balance-date`, kept for Books against the bank."
+  reported_balance_sign_verified: no
+
+sync:
+  no_links: "One balances-only request: the list of accounts, for someone to choose from. The cursor stays null."
+  incremental: "One request from the UTC day of (lastSyncAt - 10 days) when that is within the window."
+  full: "Windows of 44 days, newest first, until 2 in a row return no rows for a linked account, or 12 windows."
+  cursor: "lastSyncAt moves only when every request succeeded, no con./act. error came back about a bank with an account that imports, no row failed for a reason that may pass, and no account was linked while it ran."
+  errors:
+    gen_api: "Logged, not shown: it is the bridge's note to the developer."
+    con_act_gen: "Shown on the connection's row as '<bank>: <msg>', con.auth with 'Sign in to that bank again at bridge.simplefin.org'. Holds the cursor when it is about a bank with an account that imports (or names no bank); one about a bank whose accounts were all set not to import isn't shown."
+  statements: "A statement file may be imported onto a linked account. The feed skips rows dated on or before the last statement row; an import leaves out rows dated from the feed's first booked day on, and once the feed is stopped (disconnected, or the account set not to import) only through its last booked day. So while the feed runs, the statements never reach past its first day."
+  relinked: "A bank linked again at the bridge comes back under new ids. Pointed at the ledger account its old self fed, the feed skips rows dated on or before the last row the old one booked there."
+
+excluded:
+  - "Cards, loans and investment accounts (holdings are ignored)."
+  - "Non-USD accounts: listed, can't be linked."
+  - "Pending transactions."
+  - "Other SimpleFIN servers than the bridge."
+
+open_decisions:
+  - id: card_accounts
+    blocking: false
+    note: "Importing cards needs statement rows onto a liability; the same work unlocks card files (QBO/OFX)."
+  - id: posted_time_of_day
+    blocking: false
+    note: "Whether real banks' `posted` is a date at a fixed UTC hour or a true instant. Needs a real account."
+  - id: balance_sign_for_debt
+    blocking: false
+    note: "Sign of `balance` for cards and loans is not stated. Moot until cards import."

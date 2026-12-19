@@ -244,6 +244,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           mercury: bank("mercury"),
           meow: bank("meow"),
           wise: bank("wise"),
+          simplefin: bank("simplefin"),
           ...(settings.syncing ? { syncing_now: true } : {}),
         },
         // Each bank account's balance in the books beside the bank's own (lib/reconcile.ts).

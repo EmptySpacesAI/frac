@@ -33,7 +33,7 @@ import type { Direction } from "@/lib/categorize/decide";
 // Its payments are booked from checking only (DR 2020 / CR 1070), so the
 // card has no payment source of its own (lib/syncMercury.ts).
 
-/** CSV: a statement imported by hand for a bank without a feed (lib/csvImport.ts). Signed like a bank. */
+/** CSV: a statement imported by hand for a bank without a feed (lib/csvImport.ts). SIMPLEFIN: SimpleFIN Bridge's rows (lib/syncSimplefin.ts). Both signed like a bank. */
 export type FeedSource =
   | "BREX_CARD"
   | "BREX_CASH"
@@ -43,7 +43,8 @@ export type FeedSource =
   | "RAMP_CARD"
   | "RAMP_PAYMENT"
   | "MERCURY_CHECKING"
-  | "MERCURY_CARD";
+  | "MERCURY_CARD"
+  | "SIMPLEFIN";
 
 /** Card charges, refunds and credits: never one half of a transfer between the company's own banks. */
 export const CARD_CHARGE_SOURCES = ["BREX_CARD", "RAMP_CARD", "MERCURY_CARD"];

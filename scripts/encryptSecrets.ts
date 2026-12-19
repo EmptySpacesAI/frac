@@ -26,6 +26,7 @@ import { updateWorkspaceSettings, workspaceSettings } from "../lib/settings";
       ...(s.wiseApiToken ? { wiseApiToken: s.wiseApiToken } : {}),
       ...(s.rampClientSecret ? { rampClientSecret: s.rampClientSecret } : {}),
       ...(s.mercuryApiToken ? { mercuryApiToken: s.mercuryApiToken } : {}),
+      ...(s.simplefinAccessUrl ? { simplefinAccessUrl: s.simplefinAccessUrl } : {}),
     };
     if (Object.keys(patch).length === 0) continue;
     await updateWorkspaceSettings(db, patch);
