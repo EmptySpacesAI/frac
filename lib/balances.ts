@@ -34,8 +34,8 @@ export type AccountBalance = {
 // Only what is unmistakably a closing entry (re-sweep #4, #5, #6): typed by
 // hand (no transaction behind it, not a reclassification), nothing on it but
 // 3900 and income or expense, both present — lines with an amount; a 0/0 line
-// from older data doesn't count either way — and dated on the year's edge,
-// Dec 31 or Jan 1. Whole entries are left out, so one that also moves other
+// from older data doesn't count either way — and dated on the fiscal year's
+// edge, its last day or its first (Dec 31 or Jan 1 for a calendar year). Whole entries are left out, so one that also moves other
 // equity (the 3950 clean-up folded in) is NOT one: leaving it out would drop
 // that move too. It counts, closes the year twice, and the Journal says to
 // book the equity move as its own entry. A prior-period
@@ -49,8 +49,10 @@ const CLOSING_ENTRIES = Prisma.sql`
     WHERE ce."reversesId" IS NULL
       AND NOT EXISTS (SELECT 1 FROM "Transaction" ct WHERE ct."journalEntryId" = ce."id")
       AND (ce."clientReference" IS NULL OR ce."clientReference" NOT LIKE ${`${RECLASS_PREFIX}%`})
-      AND ((EXTRACT(MONTH FROM ce."date") = 12 AND EXTRACT(DAY FROM ce."date") = 31)
-        OR (EXTRACT(MONTH FROM ce."date") = 1 AND EXTRACT(DAY FROM ce."date") = 1))
+      AND EXISTS (SELECT 1 FROM (VALUES (ce."date"), (ce."date" + INTERVAL '1 day')) AS edge(d)
+                  WHERE EXTRACT(DAY FROM edge.d) = 1
+                    AND EXTRACT(MONTH FROM edge.d) = COALESCE(
+                      (SELECT ws."fiscalYearStartMonth" FROM "WorkspaceSettings" ws WHERE ws."workspaceId" = ce."workspaceId"), 1))
       AND EXISTS (SELECT 1 FROM "JournalLine" rl JOIN "Account" ra ON ra."id" = rl."accountId"
                   WHERE rl."journalEntryId" = ce."id" AND ra."code" = ${RETAINED_EARNINGS_CODE}
                     AND (rl."debitCents" > 0 OR rl."creditCents" > 0))

@@ -1,4 +1,5 @@
 import PageHeader from "@/components/PageHeader";
+import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import ReportIntro from "@/components/ReportIntro";
 import PeriodPicker from "@/components/PeriodPicker";
@@ -38,7 +39,7 @@ const SECTION_BLURB: Record<CashFlowSection, string> = {
 export default async function CashFlowPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
   const sp = single(await searchParams);
-  const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db));
+  const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db), await fiscalStartMonth(db));
   const { rows: sectionRows, totals: sectionTotals, openingCash, closingCash, netChange: totalDelta, cashCodes } =
     await cashFlow(db, period.from, period.to);
 

@@ -97,6 +97,7 @@ all here:
 - **Profit and loss, balance sheet, cash flow, trial balance and general ledger**, each one
   exportable to CSV.
 - **A year-end package** for your tax preparer, with the receipts, in one download.
+- **Any fiscal year.** Pick the month your year starts; reports, YTD and the year-end close follow it.
 - **Real double-entry books** underneath, so the numbers add up and stay that way once you
   close the year.
 - **Room for your team.** Bring in a partner or a bookkeeper, or give your accountant view-only access.

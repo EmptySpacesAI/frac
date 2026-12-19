@@ -77,8 +77,27 @@ learned is on Rules, where a wrong click can be forgotten
 
 ## The books, beyond the feeds
 
-Cash basis, calendar fiscal year, one reporting currency. What the bank feeds
-cannot carry is written by hand, and the year is closed once it is filed.
+Cash basis, one reporting currency, and a fiscal year that starts in the month the
+company chose. What the bank feeds cannot carry is written by hand, and the year is
+closed once it is filed.
+
+### The fiscal year
+
+The fiscal year starts on the first of a month: January unless an owner picks
+another in Settings (`WorkspaceSettings.fiscalYearStartMonth`, `lib/fiscalYear.ts`).
+A year is named for the calendar year it ends in, so July 2025 through June 2026 is
+FY 2026. Everything that speaks of a year follows it: YTD and QTD on every report
+and in the assistant's tools, "Year end" on the balance sheet, the day income and
+expense close into retained earnings, the ledgers' year-end lines, the Year-end
+page and its download, and runway's YTD burn. Changing the month changes no entry;
+the statements read the books from the new year ends on the next load. The change
+is refused while a closing entry booked by hand sits on the current year end, since
+on another year it would count and close that year twice: reverse it first
+(`lib/workspaces.ts → setFiscalYearStart`).
+
+One thing stays on the calendar: the 1099 list, since the forms go by calendar year
+whatever the fiscal year. The Year-end page, and the payees file in its download,
+show the calendar year that ends inside the fiscal year (`form1099Year`).
 
 ### What kind of business it is
 
@@ -237,7 +256,8 @@ chart from it; `pnpm run verify:company` holds all of it.
   used to posting one) would close the year a second time, so every statement and
   ledger leaves it out (`lib/balances.ts → statementEntries`, `STATEMENT_ENTRY_SQL`)
   and the Journal marks it "Closing entry". Only what is unmistakably one: typed by
-  hand, nothing on it but 3900 and income or expense, dated Dec 31 or Jan 1 — and its
+  hand, nothing on it but 3900 and income or expense, dated the fiscal year's last
+  day or its first (Dec 31 or Jan 1 on a calendar year) — and its
   reversal, whenever that's dated. A prior-period adjustment against 3900 booked
   mid-year, a reclassification, or anything with a bank line stays in the statements;
   so does a closing entry that also moves other equity (the 3950 clean-up), which the

@@ -19,7 +19,7 @@ import { BRAND } from "@/lib/brand";
 // as data.
 function instructions(ctx: McpContext): string {
   const about = [
-    "These are the books of the company named in get_company_overview: double-entry, cash basis, calendar fiscal year, reported in US dollars.",
+    "These are the books of the company named in get_company_overview: double-entry, cash basis, reported in US dollars. The fiscal year starts in the month get_company_overview names (January unless an owner chose another), and a fiscal year is named for the calendar year it ends in.",
     "Amounts are US dollars (1234.56), always positive — direction, debit or credit says which way. Dates are YYYY-MM-DD. Accounts are named by their four-digit code; list_accounts has the chart.",
     "Start with get_company_overview. Bank transactions arrive on their own from the connected banks and are categorised automatically by rules; what is left in 6900 Uncategorized Expense or 4990 Uncategorized Income is waiting for a decision — list_transactions with uncategorized_only finds it.",
     "Money moving between the company's own banks is not income or expense. Money an owner or an investor puts in is not revenue, and what an owner takes out as a draw or a distribution is not an expense: get_company_overview says what kind of business this is, and list_accounts has its owner accounts (equity in the 3000s, and 2600 for what the company owes an owner back).",

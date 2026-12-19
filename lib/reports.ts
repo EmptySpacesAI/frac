@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { fiscalYearDays, fiscalYearStart } from "@/lib/fiscalYear";
+import { fiscalStartMonth } from "@/lib/settings";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import { accountBalances, STATEMENT_ENTRY_SQL, statementEntries, windowedBalances, type AccountBalance } from "@/lib/balances";
 import { asDebitCredit, foreignCashNote, isCashAccount, isCurrentAsset, isLongTermLiability, RETAINED_EARNINGS_CODE, signedBalanceCents, UNCATEGORIZED_CODE, UNCATEGORIZED_INCOME_CODE } from "@/lib/accounts";
@@ -280,7 +282,7 @@ export type BalanceSheet = {
    * The preparer's Schedule L wants this apart from the current year (M1).
    */
   retainedEarningsCents: number;
-  /** Net income from Jan 1 of asOf's year through asOf. */
+  /** Net income from the first day of asOf's fiscal year through asOf. */
   currentYearEarningsCents: number;
   totalAssets: number;
   /** Assets in the 1000–1499 band (lib/accounts.ts → isCurrentAsset). */
@@ -300,7 +302,7 @@ export type BalanceSheet = {
 export { RETAINED_EARNINGS_CODE };
 
 export async function balanceSheet(db: TenantDb, asOf: Date): Promise<BalanceSheet> {
-  const yearStart = new Date(asOf.getFullYear(), 0, 1);
+  const yearStart = fiscalYearStart(asOf, await fiscalStartMonth(db));
   // Both windows in one aggregate (D3-12); closing entries are left out of
   // both (lib/balances.ts → statementEntries), so the split needs no help.
   const { asOf: balances, prior: priorYears } = await windowedBalances(db, [
@@ -379,7 +381,7 @@ export async function trialBalance(db: TenantDb, asOf: Date): Promise<TrialBalan
   // retained earnings — what a preparer's tax software expects, and the same
   // split the balance sheet makes. The totals still tie: the prior years' P&L
   // lines move onto 3900, they don't vanish.
-  const yearStart = fiscalYearStart(asOf);
+  const yearStart = fiscalYearStart(asOf, await fiscalStartMonth(db));
   const { all, prior } = await windowedBalances(db, [
     { key: "all", to: asOf },
     { key: "prior", to: new Date(yearStart.getTime() - 1) },
@@ -458,10 +460,6 @@ export async function trialBalance(db: TenantDb, asOf: Date): Promise<TrialBalan
 
 // ── The fiscal year ──────────────────────────────────────────────────────────
 
-/** Jan 1 of `d`'s year: the fiscal year is the calendar year (docs/bookkeeping.md → "The books, beyond the feeds"). */
-export function fiscalYearStart(d: Date): Date {
-  return new Date(d.getFullYear(), 0, 1);
-}
 
 /** Income less expense of every entry dated before `before` — what the year ends have closed into retained earnings. */
 async function netIncomeBefore(db: TenantDb, before: Date): Promise<number> {
@@ -492,7 +490,7 @@ export async function openingBalance(
 ): Promise<number> {
   const type = asAccountType(account.type);
   const pnl = type === "INCOME" || type === "EXPENSE";
-  const yearStart = fiscalYearStart(from);
+  const yearStart = fiscalYearStart(from, await fiscalStartMonth(db));
   const notClosing = known ?? (await statementEntries(db));
   const [own, closed] = await Promise.all([
     db.journalLine.aggregate({
@@ -505,15 +503,18 @@ export async function openingBalance(
 }
 
 /**
- * The year ends inside a period: Jan 1 of each year after `from`'s, up to
- * `to`. The statements close the books there (sweep S4), so a ledger that
+ * The year ends inside a period: the first day of each fiscal year after
+ * `from`'s, up to `to`. The statements close the books there (sweep S4), so a ledger that
  * runs over one closes them too — an income or expense account back to zero,
  * the year's net income onto 3900 — or its closing balance isn't the trial
  * balance's (R-H8).
  */
-function yearEndsWithin(from: Date, to: Date): Date[] {
+function yearEndsWithin(from: Date, to: Date, startMonth: number): Date[] {
   const out: Date[] = [];
-  for (let y = from.getFullYear() + 1; y <= to.getFullYear(); y++) out.push(new Date(y, 0, 1));
+  const first = fiscalYearStart(from, startMonth);
+  for (let b = new Date(first.getFullYear() + 1, first.getMonth(), 1); b.getTime() <= to.getTime(); b = new Date(b.getFullYear() + 1, b.getMonth(), 1)) {
+    out.push(b);
+  }
   return out;
 }
 
@@ -524,12 +525,12 @@ function yearEndsWithin(from: Date, to: Date): Date[] {
  * connections, for a company whose books began last year.
  */
 async function yearEndsOfBooks(db: TenantDb, from: Date, to: Date): Promise<Date[]> {
-  const ends = yearEndsWithin(from, to);
+  const ends = yearEndsWithin(from, to, await fiscalStartMonth(db));
   if (ends.length <= 1) return ends;
   const first = await db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } });
   // A year end closes the year before it, so the first that can move anything
-  // is the one after the first entry's year.
-  return first ? ends.filter((b) => b.getFullYear() > first.date.getFullYear()) : [];
+  // is the first one after the first entry.
+  return first ? ends.filter((b) => b.getTime() > first.date.getTime()) : [];
 }
 
 /**
@@ -554,23 +555,34 @@ async function yearClosesOf(
         ends.map(async (b) => {
           const year = await db.journalLine.aggregate({
             _sum: { debitCents: true, creditCents: true },
-            where: { accountId: account.id, journalEntry: { date: { gte: new Date(b.getFullYear() - 1, 0, 1), lt: b }, AND: [notClosing] } },
+            where: { accountId: account.id, journalEntry: { date: { gte: yearBefore(b), lt: b }, AND: [notClosing] } },
           });
           return -signedBalanceCents(type, Number(year._sum.debitCents ?? 0), Number(year._sum.creditCents ?? 0));
         })
       )
     : await (async () => {
-        const before = await Promise.all([new Date(ends[0].getFullYear() - 1, 0, 1), ...ends].map((d) => netIncomeBefore(db, d)));
+        const before = await Promise.all([yearBefore(ends[0]), ...ends].map((d) => netIncomeBefore(db, d)));
         return ends.map((_, i) => before[i + 1] - before[i]);
       })();
   return ends
-    .map((b, i) => ({ boundary: b, date: new Date(b.getFullYear() - 1, 11, 31), year: b.getFullYear() - 1, cents: cents[i] }))
+    .map((b, i) => ({ boundary: b, ...yearClosedAt(b), cents: cents[i] }))
     .filter((c) => c.cents !== 0);
+}
+
+/** The first day of the fiscal year before the one starting on `boundary`. */
+function yearBefore(boundary: Date): Date {
+  return new Date(boundary.getFullYear() - 1, boundary.getMonth(), 1);
+}
+
+/** The year a boundary closes: it ends the day before, and is named for that day's year. */
+function yearClosedAt(boundary: Date): { date: Date; year: number } {
+  const date = new Date(boundary.getFullYear(), boundary.getMonth(), 0);
+  return { date, year: date.getFullYear() };
 }
 
 /** What a year end does to an account's balance. */
 export type YearClose = {
-  /** Dec 31 of the year closed. */
+  /** The last day of the year closed. */
   date: Date;
   year: number;
   cents: number;
@@ -831,8 +843,8 @@ export async function ledgerTotals(db: TenantDb, from: Date, to: Date, notClosin
   // Opening balances close the books at each year end (sweep S4): income and
   // expense carry in only this fiscal year's activity before `from`, and 3900
   // carries every earlier year's net income — openingBalance's rule, for every
-  // account in two aggregates. One when `from` is Jan 1: they're the same sum.
-  const yearStart = fiscalYearStart(from);
+  // account in two aggregates. One when `from` starts a year: they're the same sum.
+  const yearStart = fiscalYearStart(from, await fiscalStartMonth(db));
   const before = (lt: Date) =>
     db.journalLine.groupBy({
       by: ["accountId"],
@@ -857,7 +869,7 @@ export async function ledgerTotals(db: TenantDb, from: Date, to: Date, notClosin
         db.journalLine.groupBy({
           by: ["accountId"],
           _sum: { debitCents: true, creditCents: true },
-          where: { journalEntry: { date: { gte: new Date(b.getFullYear() - 1, 0, 1), lt: b }, AND: [notClosing] } },
+          where: { journalEntry: { date: { gte: yearBefore(b), lt: b }, AND: [notClosing] } },
         })
       )
     ),
@@ -963,7 +975,7 @@ async function generalLedgerOn(
               : a.code === RETAINED_EARNINGS_CODE
                 ? netIncomeByEnd[i]
                 : 0;
-            return { boundary, year: boundary.getFullYear() - 1, cents };
+            return { boundary, ...yearClosedAt(boundary), cents };
           })
           .filter((c) => c.cents !== 0);
         let running = openingCents;
@@ -977,7 +989,7 @@ async function generalLedgerOn(
             running += c.cents;
             acctLines.push({
               id: `year-end:${a.id}:${c.year}`,
-              date: new Date(c.year, 11, 31),
+              date: c.date,
               ...yearCloseLabel(type, c.year),
               memo: "",
               source: null,
@@ -1142,8 +1154,9 @@ export type YearEnd = {
 };
 
 export async function yearEnd(db: TenantDb, year: number): Promise<YearEnd> {
-  const from = new Date(year, 0, 1);
-  const to = endOfDay(new Date(year, 11, 31));
+  const days = fiscalYearDays(year, await fiscalStartMonth(db));
+  const from = days.first;
+  const to = endOfDay(days.last);
   const waiting = (code: string) =>
     db.transaction.count({
       where: {

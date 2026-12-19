@@ -1,4 +1,5 @@
 import PageHeader from "@/components/PageHeader";
+import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import ReportIntro from "@/components/ReportIntro";
@@ -7,7 +8,8 @@ import ExportButton from "@/components/ExportButton";
 import Link from "next/link";
 import { formatUSD } from "@/lib/money";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
-import { fiscalYearStart, trialBalance, type TrialBalanceRow } from "@/lib/reports";
+import { fiscalYearStart } from "@/lib/fiscalYear";
+import { trialBalance, type TrialBalanceRow } from "@/lib/reports";
 import { resolveAsOf, toInputDate } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
 import { CircleCheck, TriangleAlert } from "lucide-react";
@@ -35,11 +37,11 @@ const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground upperc
 export default async function TrialBalancePage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
   const { asOf } = single(await searchParams);
-  const now = await companyNow(db);
-  const period = resolveAsOf(asOf, now);
+  const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);
+  const period = resolveAsOf(asOf, now, fiscalStart);
   // Each row opens its account's ledger for this fiscal year through the same
   // day, so the ledger closes on the row's balance (R-H8).
-  const ledger = `from=${toInputDate(fiscalYearStart(period.date))}&to=${toInputDate(period.date)}`;
+  const ledger = `from=${toInputDate(fiscalYearStart(period.date, fiscalStart))}&to=${toInputDate(period.date)}`;
   const { sections, totalDebit, totalCredit, balanced } = await trialBalance(db, period.date);
   const drift = totalDebit - totalCredit;
 
@@ -50,7 +52,7 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
         subtitle={period.label}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} />
+            <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} fiscalStart={fiscalStart} />
             <ExportButton report="trial-balance" workspaceId={workspace.id} asOf={period.date} />
           </div>
         }

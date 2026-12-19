@@ -1,4 +1,5 @@
 import PageHeader from "@/components/PageHeader";
+import { fiscalStartMonth } from "@/lib/settings";
 import PeriodPicker from "@/components/PeriodPicker";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import type { WorkspaceDb } from "@/lib/db";
@@ -107,7 +108,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   // Default to "all" — daily workflow wants every historical entry visible
   // until the user actively narrows down. Reports default to YTD instead.
   // The presets on the company's calendar, not the server's (R-M17).
-  const period = resolvePeriod(sp.from, sp.to, sp.period, "all", now);
+  const period = resolvePeriod(sp.from, sp.to, sp.period, "all", now, await fiscalStartMonth(db));
   // The pickers skip the feed accounts of banks the company doesn't use (S96).
   const accounts = allAccounts.filter((a) => !idle.has(a.id));
 

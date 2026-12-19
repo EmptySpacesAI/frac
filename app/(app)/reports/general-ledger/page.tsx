@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
@@ -38,7 +39,7 @@ const LINE_CAP = 3000;
 export default async function GeneralLedgerPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
   const sp = single(await searchParams);
-  const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db));
+  const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db), await fiscalStartMonth(db));
   const { sections, lineCount, lineTotal, truncated } = await generalLedger(db, period.from, period.to, {
     cap: LINE_CAP,
   });

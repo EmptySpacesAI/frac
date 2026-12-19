@@ -1,4 +1,6 @@
 import PageHeader from "@/components/PageHeader";
+import { fiscalYearLabel, fiscalYearOf } from "@/lib/fiscalYear";
+import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import ReportIntro from "@/components/ReportIntro";
@@ -25,8 +27,8 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
   const { db, workspace } = await requireWorkspace();
   const { asOf } = single(await searchParams);
   // "Today" is the company's (R-M17).
-  const now = await companyNow(db);
-  const period = resolveAsOf(asOf, now);
+  const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);
+  const period = resolveAsOf(asOf, now, fiscalStart);
   const {
     assets,
     currentLiabilities,
@@ -46,7 +48,7 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
     balanced,
     fxNote,
   } = await balanceSheet(db, period.date);
-  const year = period.date.getFullYear();
+  const year = fiscalYearLabel(fiscalYearOf(period.date, fiscalStart), fiscalStart);
 
   return (
     <div>
@@ -55,7 +57,7 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
         subtitle={period.label}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} />
+            <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} fiscalStart={fiscalStart} />
             <ExportButton report="balance-sheet" workspaceId={workspace.id} asOf={period.date} />
           </div>
         }

@@ -1,3 +1,4 @@
+import { fiscalQuarterStart, fiscalYearLastDay, fiscalYearStart } from "@/lib/fiscalYear";
 export type Period = { from: Date; to: Date; presetId: PresetId | null; label: string };
 
 const PRESET_IDS = ["month", "lastMonth", "qtd", "ytd", "all", "custom"] as const;
@@ -154,7 +155,7 @@ export function formatAgo(d: Date, now = new Date()): string {
   return formatDate(d);
 }
 
-function presetRange(id: PresetId, now = new Date()): { from: Date; to: Date } {
+function presetRange(id: PresetId, now = new Date(), fiscalStart = 1): { from: Date; to: Date } {
   const today = endOfDay(now);
   switch (id) {
     case "month": {
@@ -167,13 +168,10 @@ function presetRange(id: PresetId, now = new Date()): { from: Date; to: Date } {
       return { from: startOfDay(from), to: endOfDay(to) };
     }
     case "qtd": {
-      const q = Math.floor(now.getMonth() / 3);
-      const from = new Date(now.getFullYear(), q * 3, 1);
-      return { from: startOfDay(from), to: today };
+      return { from: startOfDay(fiscalQuarterStart(now, fiscalStart)), to: today };
     }
     case "ytd": {
-      const from = new Date(now.getFullYear(), 0, 1);
-      return { from: startOfDay(from), to: today };
+      return { from: startOfDay(fiscalYearStart(now, fiscalStart)), to: today };
     }
     case "all":
       // Through tomorrow: a founder east of Greenwich enters today's date
@@ -198,25 +196,27 @@ export function resolvePeriod(
   presetParam?: string,
   fallback: PresetId = "ytd",
   /** The company's wall clock (lib/companyClock.ts → companyNow), for the presets (R-M17). */
-  now = new Date()
+  now = new Date(),
+  /** The month its fiscal year starts in (lib/settings.ts → fiscalStartMonth), for QTD and YTD. */
+  fiscalStart = 1
 ): Period {
 
   const f = parseInputDate(from);
   const t0 = parseInputDate(to);
   if (f && t0 && f.getTime() <= t0.getTime()) {
     const t = endOfDay(t0);
-    const id = matchPreset(f, t, now);
+    const id = matchPreset(f, t, now, fiscalStart);
     return { from: startOfDay(f), to: t, presetId: id ?? "custom", label: formatRange(f, t) };
   }
 
   const id: PresetId = isPresetId(presetParam) && presetParam !== "custom" ? presetParam : fallback;
-  const r = presetRange(id, now);
+  const r = presetRange(id, now, fiscalStart);
   return { from: r.from, to: r.to, presetId: id, label: formatRange(r.from, r.to) };
 }
 
-function matchPreset(from: Date, to: Date, now: Date): PresetId | null {
+function matchPreset(from: Date, to: Date, now: Date, fiscalStart: number): PresetId | null {
   for (const id of ["month", "lastMonth", "qtd", "ytd", "all"] as PresetId[]) {
-    const r = presetRange(id, now);
+    const r = presetRange(id, now, fiscalStart);
     if (sameDay(r.from, from) && sameDay(r.to, to)) return id;
   }
   return null;
@@ -297,18 +297,18 @@ export function periodParams(period: Period): URLSearchParams {
 
 export type AsOf = { date: Date; preset: AsOfPresetId; label: string };
 
-export function asOfPresetDate(id: Exclude<AsOfPresetId, null>, now = new Date()): Date {
+export function asOfPresetDate(id: Exclude<AsOfPresetId, null>, now = new Date(), fiscalStart = 1): Date {
   if (id === "today") return endOfDay(now);
   if (id === "monthEnd") return endOfDay(new Date(now.getFullYear(), now.getMonth() + 1, 0));
-  return endOfDay(new Date(now.getFullYear(), 11, 31));
+  return endOfDay(fiscalYearLastDay(now, fiscalStart));
 }
 
 /** `now`: the company's wall clock (lib/companyClock.ts → companyNow), for "today" (R-M17). */
-export function resolveAsOf(s?: string, now = new Date()): AsOf {
+export function resolveAsOf(s?: string, now = new Date(), fiscalStart = 1): AsOf {
   const date = endOfDay(parseInputDate(s) ?? now);
   let preset: AsOfPresetId = null;
   for (const id of ["today", "monthEnd", "yearEnd"] as const) {
-    if (date.toDateString() === asOfPresetDate(id, now).toDateString()) {
+    if (date.toDateString() === asOfPresetDate(id, now, fiscalStart).toDateString()) {
       preset = id;
       break;
     }
