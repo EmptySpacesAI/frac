@@ -17,6 +17,7 @@
     "verify:company": "TZ=UTC tsx scripts/verifyCompany.ts",
     "verify:fiscal": "TZ=UTC tsx scripts/verifyFiscal.ts",
     "verify:quickbooks": "TZ=UTC tsx scripts/verifyQuickbooks.ts",
+    "verify:demo": "TZ=UTC tsx scripts/verifyDemo.ts",
     "verify:categorize": "TZ=UTC tsx scripts/verifyCategorize.ts",
     "verify:sync": "TZ=UTC tsx scripts/verifySync.ts",
     "verify:rls": "TZ=UTC tsx scripts/verifyRls.ts",

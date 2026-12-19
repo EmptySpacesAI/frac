@@ -33,6 +33,7 @@ backward-compatible ([Schema changes](database.md#schema-changes)).
 | `BETTER_AUTH_SECRET` | **Required.** `openssl rand -base64 32`. Signs session cookies and encrypts provider tokens; changing it signs everyone out |
 | `APP_BASE_URL` | **Required: the exact public https origin**, e.g. `https://my.usefrac.app` |
 | `BOOKS_DATA_KEY` | `openssl rand -base64 32`. Encrypts the bank tokens at rest ([Secrets at rest](database.md#secrets-at-rest)); keep a copy |
+| `DEMO_COMPANY` | `1` for the seed only (the `migrate` image): builds and keeps current the demo company anyone can open at `/demo` ([The demo company](workspaces.md#the-demo-company)). Unset: no demo |
 | `CRON_SECRET` | Bearer token for `POST /api/cron/sync` ([Scheduled sync](#scheduled-sync)) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Mail the create-account and set-password links; without the key `/login` offers neither. `EMAIL_FROM` must be on the domain verified in Resend — the default is Frac's own |
 | `GOOGLE_CLIENT_ID` / `_SECRET`, `GITHUB_CLIENT_ID` / `_SECRET` | A provider's button appears only when both its keys are set ([Setting up the providers](sign-in.md#setting-up-the-providers)) |

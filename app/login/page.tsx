@@ -1,4 +1,6 @@
 import { CircleAlert } from "lucide-react";
+import { headers } from "next/headers";
+import { demoOffered } from "@/lib/auth/workspace";
 import Brand, { ByEmptySpaces } from "@/components/Brand";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -67,6 +69,10 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
     : null;
 
   const canEmail = canSendEmail();
+  // Only where a demo company exists (the hosted app; lib/demoCompany.ts).
+  // Every browser sends Sec-Fetch-Site; a health check doesn't, and must not
+  // be what keeps the database awake (demoOffered).
+  const hasDemo = !session && (await demoOffered((await headers()).has("sec-fetch-site")));
 
   return (
     <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-muted/50 p-4">
@@ -123,6 +129,15 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
             initialMode={mode === "sign-up" || mode === "forgot" ? mode : "sign-in"}
             canEmail={canEmail}
           />
+          {hasDemo && (
+            <p className="pt-1 text-center text-sm">
+              {/* A plain link: /demo is a route that sets a cookie, not a page to prefetch. */}
+              <a href="/demo" className="font-medium underline underline-offset-4">
+                Look around a demo company first
+              </a>
+              <span className="text-muted-foreground"> (no account needed)</span>
+            </p>
+          )}
           <p className="pt-1 text-xs text-muted-foreground">
             By continuing you agree to {BRAND.name}&apos;s{" "}
             <a href={BRAND.site.terms} className="underline underline-offset-2 hover:text-foreground">

@@ -27,11 +27,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
 async function AppShell({ children }: { children: React.ReactNode }) {
   // Redirects to /login or /welcome itself when there's nothing to show.
-  const { session, workspace, workspaces, role, db } = await requireWorkspace();
+  const { session, workspace, workspaces, role, db, demo } = await requireWorkspace();
   // The sidebar remembers collapsed/expanded in this cookie (components/ui/sidebar.tsx).
   const [cookieStore, invitations, timeZone, fiscalStart, kind] = await Promise.all([
     cookies(),
-    pendingInvitations(session.email),
+    // Not for a demo visitor: the address they are shown under is nobody's.
+    demo ? [] : pendingInvitations(session.email),
     companyTimeZone(db),
     fiscalStartMonth(db),
     db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }),
@@ -62,7 +63,19 @@ async function AppShell({ children }: { children: React.ReactNode }) {
             <AppHeader />
             {/* SidebarInset is the page's <main>; this is the content column. */}
             <div id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl px-4 py-8 md:px-8 lg:px-10 outline-none">
-              {role === "VIEWER" && (
+              {demo && (
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/40 px-4 py-3 text-sm" role="note">
+                  <span>
+                    <span className="font-medium">This is a demo company.</span> The numbers are made up, and nothing here can be
+                    changed.
+                  </span>
+                  {/* A plain link: it clears the demo cookie on the way to sign-up. */}
+                  <a href="/demo?exit" className="font-medium underline underline-offset-4">
+                    Start your own books, free
+                  </a>
+                </div>
+              )}
+              {role === "VIEWER" && !demo && (
                 <p className="mb-4 text-xs text-muted-foreground" role="note">
                   You have view-only access to {workspace.name}: read and download anything, change nothing.
                 </p>

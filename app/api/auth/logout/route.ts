@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
-import { appOrigin, safeNextPath, SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
+import { appOrigin, DEMO_COOKIE, safeNextPath, SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
 import { WORKSPACE_COOKIE } from "@/lib/auth/workspace";
 import { readFormData } from "@/lib/requestBody";
 
@@ -30,7 +30,7 @@ export async function POST(req: Request) {
   // Set-Cookie headers from its own list, which dropped every cookie Better
   // Auth had appended before it (A1-15).
   const secure = origin.startsWith("https://");
-  for (const name of [...SESSION_COOKIE_NAMES, WORKSPACE_COOKIE]) {
+  for (const name of [...SESSION_COOKIE_NAMES, WORKSPACE_COOKIE, DEMO_COOKIE]) {
     if (name.startsWith("__Secure-") && !secure) continue;
     res.cookies.set(name, "", { httpOnly: true, sameSite: "lax", path: "/", secure, maxAge: 0 });
   }

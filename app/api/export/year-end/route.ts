@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { fiscalYearDays, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
-import { requireWorkspace } from "@/lib/auth/workspace";
+import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
 import { BOM, claimExport, exportReport, snapshotParts, streamedReport, type ExportReport } from "@/lib/exports";
 import { endOfDay, FAR_PAST, toInputDate } from "@/lib/period";
 import { documentFile } from "@/lib/documents";
@@ -29,7 +29,8 @@ const REPORTS: Array<{ report: ExportReport; asOf: boolean }> = [
 const BUNDLE_SNAPSHOT_MS = 240_000;
 
 export async function GET(req: Request) {
-  const { db, workspace } = await requireWorkspace();
+  const { db, workspace, demo } = await requireWorkspace();
+  if (demo) return new NextResponse(DEMO_ONLY, { status: 403 });
   const sp = new URL(req.url).searchParams;
   const rendered = sp.get("ws");
   if (rendered && rendered !== workspace.id) {

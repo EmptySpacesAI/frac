@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import PageHeader from "@/components/PageHeader";
 import CreateCompanyForm from "@/components/CreateCompanyForm";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,7 +11,8 @@ export const metadata = { title: "New company" };
 // A second (or third) company for someone who already has one. Separate books,
 // separate bank connections, same sign-in; the sidebar switches between them.
 export default async function NewCompanyPage() {
-  await requireWorkspace();
+  // A demo visitor has no account to own a company: sign-up first.
+  if ((await requireWorkspace()).demo) redirect("/demo?exit");
   return (
     <div>
       <PageHeader title="New company" subtitle="Separate books, separate banks, same sign-in." />
