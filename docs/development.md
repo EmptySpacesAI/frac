@@ -113,14 +113,14 @@ production's environment regardless.
 on every pull request and every push to `main`, in parallel:
 
 - **`check`** — `tsc`, `verify:wise`, `verify:categorize`, `verify:sync`,
-  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:demo`, `plugin:package` (the ChatGPT plugin's skills still
+  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:demo`, `plugin:package` (the ChatGPT plugin's skills still
   name tools the server has), `next build`, and `scripts/checkClientBundle.mjs` (no
   server code reached a browser chunk).
 - **`db-check`** — `scripts/ciDbCheck.sh`: a throwaway Postgres in Docker, every new
   migration checked for a `lock_timeout`, all of them applied from empty and diffed
   against `schema.prisma`, the seed, then `verify:rls`, `ledger`, `mcp` and `oauth`;
   the database halves of `verify:mercury`, `verify:ramp` and `verify:simplefin`, which play each bank's API
-  in its documented shapes (their sandbox halves run only by hand); `verify:company`'s, `verify:fiscal`'s, `verify:quickbooks`'s and `verify:demo`'s; and last
+  in its documented shapes (their sandbox halves run only by hand); `verify:company`'s, `verify:fiscal`'s, `verify:quickbooks`'s, `verify:movein`'s and `verify:demo`'s; and last
   `verify:auth`, the one suite over sign-in, the middleware, password reset, the
   wrong-password hold, invitations and sign-out: `next dev` against a database of its
   own on the same server, with Google, GitHub and Resend stood in for. It runs on a

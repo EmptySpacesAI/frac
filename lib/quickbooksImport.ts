@@ -4,14 +4,19 @@ import { decodeStatement, parseCsv } from "@/lib/csvImport";
 import { createJournalEntry } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
-import { planQboImport, qboReferences, readQboAccountList, readQboJournal, accountKey, type PlannedAccount } from "@/lib/quickbooks";
+import { readGnucash } from "@/lib/gnucash";
+import { looksLikeIif, readIif } from "@/lib/iif";
+import { planQboImport, qboReferences, readQboAccountList, readQboJournal, accountKey, type PlannedAccount, type QboAccount, type QboJournal } from "@/lib/quickbooks";
 import { fail, Refused } from "@/lib/result";
 import { withSyncLock } from "@/lib/syncWorkspace";
 import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 
-// Writes a move from QuickBooks Online into the books (lib/quickbooks.ts reads
-// and plans it): the accounts the Journal needs, then every transaction as a
-// journal entry with QuickBooks' own lines. No bank feed row stands behind
+// Writes a move from another ledger into the books: the accounts its
+// transactions need, then every transaction as a journal entry with the old
+// books' own lines. From QuickBooks Online or Desktop it is the Journal report
+// and an account list (lib/quickbooks.ts, lib/iif.ts); from GnuCash, the book
+// file itself (lib/gnucash.ts). All three are planned the same way
+// (lib/quickbooks.ts → planQboImport). No bank feed row stands behind
 // them — they are the history as the old books had it, receivables and
 // payables included — so connect a bank from the day after the Journal ends.
 
@@ -63,6 +68,58 @@ export type QboImportResult =
 
 type QboFiles = { journal: QboFile; accounts: QboFile | null };
 
+/** A ledger as read from its files, whatever it came from. */
+type Ledger = { ok: true; journal: Extract<QboJournal, { ok: true }>; accounts: QboAccount[]; unknownTypes: string[] } | { ok: false; error: string; problems?: string[] };
+/** What differs in what a person is told, by where the books came from. */
+type Words = {
+  /** "The Journal" or "The book". */
+  ledger: string;
+  tooLong: string;
+  future: string;
+  /** For an account the transactions use and no list says the kind of. */
+  untyped?: string;
+};
+const QUICKBOOKS: Words = {
+  ledger: "The Journal",
+  tooLong: "Export it a year at a time and import each; they can overlap.",
+  future: "Set the report's period to end today and export it again; import the later days once they come.",
+};
+const GNUCASH: Words = {
+  ledger: "The book",
+  tooLong: "A book that long can't be imported yet.",
+  future: "Remove or re-date the later ones in GnuCash (a post-dated check, say), save, and import again.",
+  untyped: "This book has accounts of a type this version doesn't know, so there is no telling what kind they are. Add each on the Chart of accounts under the same name first, then import again.",
+};
+
+/**
+ * QuickBooks' two files as a ledger. Either may be QuickBooks Desktop's .iif:
+ * its chart of accounts in place of the Account List, and, from a program
+ * that writes transactions as IIF, the transactions too.
+ */
+function readQuickbooks(files: QboFiles): Ledger {
+  const iifOf = (file: QboFile) => {
+    if (looksLikeXlsx(file.bytes)) return null;
+    const text = decodeStatement(file.bytes);
+    return looksLikeIif(text) ? readIif(text) : null;
+  };
+  const journalIif = iifOf(files.journal);
+  if (journalIif && !journalIif.journal) {
+    return { ok: false, error: `${files.journal.name} is a list from QuickBooks Desktop, with no transactions in it: Desktop doesn't export those as IIF. Open Reports, Accountant & Taxes, Journal, set the dates to All, and export it to Excel or CSV. This file goes in the second box.` };
+  }
+  const journal = journalIif ? journalIif.journal! : readQboJournal(rowsOf(files.journal));
+  if (!journal.ok) return journal;
+  if (!files.accounts) return { ok: true, journal, accounts: journalIif?.accounts ?? [], unknownTypes: journalIif?.unknownTypes ?? [] };
+  const listIif = iifOf(files.accounts);
+  if (listIif) {
+    if (listIif.accounts.length === 0 && listIif.unknownTypes.length === 0) {
+      return { ok: false, error: `${files.accounts.name} has no chart of accounts in it. In QuickBooks Desktop choose File, Utilities, Export, Lists to IIF Files, and tick Chart of Accounts.` };
+    }
+    return { ok: true, journal, accounts: listIif.accounts, unknownTypes: listIif.unknownTypes };
+  }
+  const list = readQboAccountList(rowsOf(files.accounts));
+  return list.ok ? { ok: true, journal, accounts: list.accounts, unknownTypes: list.unknownTypes } : list;
+}
+
 /**
  * Previews (`write: false`) or writes a move from QuickBooks Online. The
  * Account List may be left out when every account the new entries book to is
@@ -72,35 +129,43 @@ type QboFiles = { journal: QboFile; accounts: QboFile | null };
  * (lib/csvImport.ts): one that outlasts the request carries on in the
  * background, and a second press beside it wrote the same entries at once.
  */
-export async function importQuickbooks(db: WorkspaceDb, files: QboFiles, write: boolean): Promise<QboImportResult> {
-  if (!write) return importNow(db, files, false);
+export function importQuickbooks(db: WorkspaceDb, files: QboFiles, write: boolean): Promise<QboImportResult> {
+  return importLedger(db, () => readQuickbooks(files), QUICKBOOKS, write);
+}
+
+/** The same from a GnuCash book: one file holds the accounts and the transactions. */
+export function importGnucash(db: WorkspaceDb, book: QboFile, write: boolean): Promise<QboImportResult> {
+  return importLedger(db, () => readGnucash(book.bytes), GNUCASH, write);
+}
+
+async function importLedger(db: WorkspaceDb, read: () => Ledger, words: Words, write: boolean): Promise<QboImportResult> {
+  if (!write) return importNow(db, read, words, false);
   try {
-    const locked = await withSyncLock(db, () => importNow(db, files, true));
+    const locked = await withSyncLock(db, () => importNow(db, read, words, true));
     return locked.busy ? { ok: false, error: "A sync or another import is running for this company. Try again in a minute." } : locked.value;
   } catch (e) {
     return fail(e);
   }
 }
 
-async function importNow(db: WorkspaceDb, files: QboFiles, write: boolean): Promise<QboImportResult> {
+async function importNow(db: WorkspaceDb, read: () => Ledger, words: Words, write: boolean): Promise<QboImportResult> {
   try {
-    const journal = readQboJournal(rowsOf(files.journal));
-    if (!journal.ok) return journal;
-    const list = files.accounts ? readQboAccountList(rowsOf(files.accounts)) : { ok: true as const, accounts: [], unknownTypes: [] };
+    const list = read();
     if (!list.ok) return list;
+    const { journal } = list;
     const lines = journal.entries.reduce((n, e) => n + e.lines.length, 0);
     if (lines > MAX_LINES) {
-      return { ok: false, error: `That Journal has ${lines.toLocaleString("en-US")} lines, more than one import takes. Export it a year at a time and import each; they can overlap.` };
+      return { ok: false, error: `${words.ledger} has ${lines.toLocaleString("en-US")} lines, more than one import takes. ${words.tooLong}` };
     }
     const dates = journal.entries.map((e) => e.date.getTime());
     const first = new Date(Math.min(...dates));
     const last = new Date(Math.max(...dates));
-    const runs = `The Journal runs ${first.toISOString().slice(0, 10)} to ${last.toISOString().slice(0, 10)}`;
+    const runs = `${words.ledger} runs ${first.toISOString().slice(0, 10)} to ${last.toISOString().slice(0, 10)}`;
     const early = manualDateError(first);
     if (early) return { ok: false, error: `${runs}. ${early}` };
     // All Dates takes in a bill or a check dated ahead. A hand entry's "add it on the day it happens" is no help for a file: say what to export.
     if (manualDateError(last)) {
-      return { ok: false, error: `${runs}, and nothing dated in the future can be imported. Set the report's period to end today and export it again; import the later days once they come.` };
+      return { ok: false, error: `${runs}, and nothing dated in the future can be imported. ${words.future}` };
     }
     const references = qboReferences(journal.entries);
     const there = new Set<string>();
@@ -117,10 +182,10 @@ async function importNow(db: WorkspaceDb, files: QboFiles, write: boolean): Prom
     if (locked) return { ok: false, error: locked };
 
     const existing = await db.account.findMany({ select: { id: true, code: true, name: true, type: true, isArchived: true, currency: true } });
-    const plan = planQboImport(freshAt.map((i) => journal.entries[i]), list.accounts, existing, freshAt.map((i) => references[i]));
+    const plan = planQboImport(freshAt.map((i) => journal.entries[i]), list.accounts, existing, freshAt.map((i) => references[i]), words.untyped);
     if (!plan.ok) {
       // A type this version doesn't know is the likeliest reason an account went untyped.
-      return list.unknownTypes.length ? { ...plan, error: `${plan.error} (The Account List has types this version doesn't know: ${list.unknownTypes.join(", ")}.)` } : plan;
+      return list.unknownTypes.length ? { ...plan, error: `${plan.error} (Types this version doesn't know: ${list.unknownTypes.join(", ")}.)` } : plan;
     }
     const fresh = plan.entries;
     const creating = plan.accounts.filter((a): a is Extract<PlannedAccount, { use: null }> => a.use === null);
@@ -168,7 +233,7 @@ async function importNow(db: WorkspaceDb, files: QboFiles, write: boolean): Prom
             await createJournalEntry(
               {
                 date: e.date,
-                memo: (what || "QuickBooks").slice(0, 200),
+                memo: (what || "Imported").slice(0, 200),
                 clientReference: e.reference,
                 lines: e.lines.map((l) => ({ accountId: accountId.get(accountKey(l.account))!, debitCents: l.debitCents, creditCents: l.creditCents, memo: l.memo ? l.memo.slice(0, 200) : null })),
               },

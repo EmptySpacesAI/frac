@@ -60,7 +60,7 @@ export default function SetupView({
             <Link href="/accounts">Review the chart of accounts</Link>
           </Button>
           <p className="mt-3">
-            Moving from QuickBooks Online? The chart of accounts has <span className="font-medium">Import from QuickBooks</span>, which
+            Moving from QuickBooks or GnuCash? The chart of accounts has <span className="font-medium">Import your books</span>, which
             brings your accounts and history over.
           </p>
         </>
