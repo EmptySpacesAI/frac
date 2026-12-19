@@ -319,8 +319,8 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       status: ["Splitting the transaction…", "Transaction split"],
       description:
         "Divides a transaction's category side across several accounts — one card charge that was part software, " +
-        "part travel; a payment to a founder that is partly repaying 2600 Due to Founders and partly 5210 " +
-        "compensation. Any account a category may be, which is any but the transaction's own bank and a connected " +
+        "part travel; a payment to an owner that is partly repaying what the company owes them (2600) and partly " +
+        "their pay or a draw. Any account a category may be, which is any but the transaction's own bank and a connected " +
         "bank. The parts must add up to the transaction's amount exactly. Replaces any earlier split; one part puts " +
         "a split transaction back to a single category. The bank side is untouched.",
       input: {
@@ -476,9 +476,9 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       title: "Add a transaction by hand",
       status: ["Adding the transaction…", "Transaction added"],
       description:
-        "Records money out or in that no connected bank shows: something a founder paid personally " +
-        "(incorporation, the registered agent, a domain — use bank_account_code 2600 Due to Founders, which the " +
-        "company then owes them), or a bank that isn't connected. Do not add what a connected bank will import — " +
+        "Records money out or in that no connected bank shows: something an owner paid personally " +
+        "(a filing fee, supplies, a domain — use bank_account_code 2600, which holds what the company owes its " +
+        "owners back), or a bank that isn't connected. Do not add what a connected bank will import — " +
         "it would be counted twice. Books the double entry for you: money out debits the category and credits " +
         "the bank; money in the reverse.",
       input: {
@@ -841,6 +841,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         name: UpdateAccountInput.shape.name.optional(),
         description: z.string().trim().max(200).optional().describe("Pass an empty string to clear it."),
         bank_account: UpdateAccountInput.shape.bank_account,
+        tax_line: UpdateAccountInput.shape.tax_line,
       },
       kind: "write",
       destructive: true,
@@ -849,7 +850,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     async (args) => {
       const existing = await db.account.findFirst({
         where: { code: args.code },
-        select: { id: true, code: true, name: true, description: true, type: true, isCash: true },
+        select: { id: true, code: true, name: true, description: true, type: true, isCash: true, taxLine: true },
       });
       if (!existing) throw new Refused(`No account with code ${args.code}.`);
       // Unchanged fields are filled from the row, then the whole is checked by
@@ -860,6 +861,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         name: args.name ?? existing.name,
         description: args.description ?? existing.description,
         bank_account: args.bank_account,
+        tax_line: args.tax_line,
       });
       if (!parsed.success) throw new Refused(parsed.error.issues[0]?.message ?? "Check your inputs.");
       unwrap(await updateAccount(db, parsed.data));
@@ -869,7 +871,8 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         parsed.data.code === existing.code &&
         parsed.data.name === existing.name &&
         (parsed.data.description || null) === existing.description &&
-        (parsed.data.bank_account === undefined || existing.type !== "ASSET" || parsed.data.bank_account === existing.isCash);
+        (parsed.data.bank_account === undefined || existing.type !== "ASSET" || parsed.data.bank_account === existing.isCash) &&
+        (parsed.data.tax_line === undefined || parsed.data.tax_line === existing.taxLine);
       return same ? unchanged(out) : out;
     }
   );

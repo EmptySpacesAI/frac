@@ -294,14 +294,18 @@ export function foreignCashNote(
 }
 
 // Liability accounts NOT due within the next year — excluded from current
-// liabilities and from working capital. The default chart has none: SAFEs are
+// liabilities and from working capital. 2500 Loans Payable, which a company
+// with a business type has (lib/companyProfile.ts): a mortgage or a term loan
+// isn't paid out of this year's cash, and counted as current it put a
+// landlord's whole mortgage against the Overview's cash. SAFEs are
 // equity (3200), and 2600 Due to Founders is deliberately current — a founder
 // can call the loan whenever the company can afford it, so it reduces working
 // capital, which is the honest picture. Add codes here as the chart grows
 // (a venture-debt facility, a long-term note). Not the cash-flow statement's
 // 2500-and-up band (lib/reports.ts → sectionFor): that splits operating
 // from financing, a different question — 2600 is financing and current.
-const LONG_TERM_LIABILITY_CODES = new Set<string>([]);
+export const LOANS_PAYABLE_CODE = "2500";
+const LONG_TERM_LIABILITY_CODES = new Set<string>([LOANS_PAYABLE_CODE]);
 
 /**
  * A current asset by its code band: 1000–1499 (cash, receivables, prepaids),

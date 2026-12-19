@@ -27,6 +27,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { runAction } from "@/lib/runAction";
 import { createAccount } from "./actions";
 import BankAccountField from "./BankAccountField";
+import TaxLineField from "./TaxLineField";
+import type { TaxCategory, TaxForm } from "@/lib/taxForms";
 import type { AccountType } from "@/lib/types";
 import { BRAND } from "@/lib/brand";
 
@@ -38,13 +40,15 @@ const TYPES: { value: AccountType; label: string }[] = [
   { value: "EXPENSE", label: "Expense" },
 ];
 
-export default function NewAccountButton({ workspaceId }: { workspaceId: string }) {
+export default function NewAccountButton({ workspaceId, taxForm }: { workspaceId: string; taxForm: TaxForm | null }) {
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [type, setType] = useState<AccountType>("EXPENSE");
   const [description, setDescription] = useState("");
   const [bank, setBank] = useState(false);
+  const [taxLine, setTaxLine] = useState<TaxCategory | null>(null);
+  const hasTaxLine = type === "INCOME" || type === "EXPENSE";
   const [error, setError] = useState<string | null>(null);
   // Set once Create was pressed with the code or the name empty.
   const [tried, setTried] = useState(false);
@@ -57,6 +61,7 @@ export default function NewAccountButton({ workspaceId }: { workspaceId: string 
     setType("EXPENSE");
     setDescription("");
     setBank(false);
+    setTaxLine(null);
     setError(null);
     setTried(false);
   }
@@ -72,7 +77,15 @@ export default function NewAccountButton({ workspaceId }: { workspaceId: string 
     setError(null);
     start(async () => {
       const res = await runAction(
-        () => createAccount(workspaceId, { code, name, type, description, bank_account: type === "ASSET" && bank }),
+        () =>
+          createAccount(workspaceId, {
+            code,
+            name,
+            type,
+            description,
+            bank_account: type === "ASSET" && bank,
+            ...(hasTaxLine ? { tax_line: taxLine } : {}),
+          }),
         { quiet: true }
       );
       if (!res.ok) {
@@ -140,7 +153,12 @@ export default function NewAccountButton({ workspaceId }: { workspaceId: string 
 
           <Field>
             <FieldLabel htmlFor={`${id}-type`}>Type</FieldLabel>
-            <Select value={type} onValueChange={(v) => setType(v as AccountType)}>
+            <Select value={type} onValueChange={(v) => {
+                // A tax line is an income line or an expense line: it doesn't carry over to another type.
+                setType(v as AccountType);
+                setTaxLine(null);
+              }}
+            >
               <SelectTrigger id={`${id}-type`} className="w-full">
                 <SelectValue />
               </SelectTrigger>
@@ -165,6 +183,7 @@ export default function NewAccountButton({ workspaceId }: { workspaceId: string 
           </Field>
 
           {type === "ASSET" && <BankAccountField checked={bank} onChange={setBank} disabled={pending} />}
+          {hasTaxLine && <TaxLineField type={type} form={taxForm} value={taxLine} onChange={setTaxLine} disabled={pending} />}
         </FieldGroup>
 
         {error && (

@@ -15,6 +15,8 @@ import NewAccountButton from "./NewAccountButton";
 import EditAccountButton from "./EditAccountButton";
 import RestoreAccountButton from "./RestoreAccountButton";
 import { single } from "@/lib/searchParams";
+import { taxFormOf } from "@/lib/companyProfile";
+import { isTaxCategory, taxCategoryLabel } from "@/lib/taxForms";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +44,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
       ? (typeParam as AccountType)
       : "ASSET";
 
-  const [accounts, archived, lastTxns, mercuryLive] = await Promise.all([
+  const [accounts, archived, lastTxns, mercuryLive, settings] = await Promise.all([
     db.account.findMany({
       where: { isArchived: false },
       orderBy: { code: "asc" },
@@ -66,7 +68,9 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
       GROUP BY jl."accountId"
     `,
     mercuryIsLive(db),
+    db.workspaceSettings.findFirst({ select: { entityType: true } }),
   ]);
+  const taxForm = taxFormOf(settings?.entityType);
 
   const lastDateByAccount = new Map(lastTxns.map((r) => [r.accountId, r.lastDate]));
 
@@ -80,7 +84,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
 
   return (
     <div>
-      <PageHeader title="Chart of accounts" actions={<NewAccountButton workspaceId={workspace.id} />} />
+      <PageHeader title="Chart of accounts" actions={<NewAccountButton workspaceId={workspace.id} taxForm={taxForm} />} />
 
       {/* Links styled as tabs, not role="tab": the active type lives in the
           URL (?type=) and each one navigates, so it is a nav with the current
@@ -160,10 +164,14 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
                     </TableCell>
                     <TableCell className="py-3 align-top whitespace-normal text-muted-foreground">
                       {a.description ?? ""}
+                      {isTaxCategory(a.taxLine) && (
+                        <div className="mt-0.5 text-xs">Tax line: {taxCategoryLabel(a.taxLine, taxForm)}</div>
+                      )}
                     </TableCell>
                     <TableCell className="w-12 py-2 pr-4 text-right align-top">
                       <EditAccountButton
-                        account={{ id: a.id, code: a.code, name: a.name, description: a.description, isCash: a.isCash, type: a.type }}
+                        account={{ id: a.id, code: a.code, name: a.name, description: a.description, isCash: a.isCash, type: a.type, taxLine: a.taxLine }}
+                        taxForm={taxForm}
                         reserved={isReservedCode(a.code)}
                         mercuryLive={mercuryLive}
                       />

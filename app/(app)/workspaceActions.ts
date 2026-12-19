@@ -12,7 +12,10 @@ import {
 } from "@/lib/auth/workspace";
 import { requireSession } from "@/lib/auth/session";
 import { safeNextPath } from "@/lib/auth/constants";
-import { companyNameError, deleteUserAccount, deleteWorkspace, renameWorkspace } from "@/lib/workspaces";
+import { companyNameError, deleteUserAccount, deleteWorkspace, renameWorkspace, setCompanyProfile } from "@/lib/workspaces";
+import { CompanyProfileInput, profileLabel } from "@/lib/companyProfile";
+import { revalidateBooks } from "@/lib/cache";
+import { Refused } from "@/lib/result";
 import { SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
 import { updateWorkspaceSettings } from "@/lib/settings";
 import { TIME_ZONES } from "@/lib/period";
@@ -99,6 +102,33 @@ export async function setTimeZone(
   await noteWeb(ws.ctx, "Changed the time zone", raw);
   revalidatePath("/", "layout");
   return { ok: true, message: `Time zone set to ${raw.replace(/_/g, " ")}.` };
+}
+
+/**
+ * Says what the company is, or changes it (Settings). Owners only: it adds
+ * accounts to the chart, renames the owner's, and changes where an owner's
+ * money books from here on (lib/workspaces.ts → setCompanyProfile).
+ */
+export async function setBusinessType(
+  workspaceId: string,
+  raw: unknown
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, "Only an owner can change the business type.");
+  if (!ws.ok) return ws;
+  const profile = CompanyProfileInput.safeParse(raw);
+  if (!profile.success) return { ok: false, error: "Pick a business type and an industry." };
+  let added: number, renamed: number;
+  try {
+    ({ added, renamed } = await setCompanyProfile(ws.ctx.db, profile.data));
+  } catch (e) {
+    if (e instanceof Refused) return { ok: false, error: e.message };
+    throw e;
+  }
+  await noteWeb(ws.ctx, "Set the business type", profileLabel(profile.data));
+  revalidateBooks();
+  revalidatePath("/", "layout");
+  const changes = [added ? `${added} account${added === 1 ? "" : "s"} added` : "", renamed ? `${renamed} renamed` : ""].filter(Boolean).join(", ");
+  return { ok: true, message: `${profileLabel(profile.data)}. ${changes ? `${changes[0].toUpperCase()}${changes.slice(1)} on the chart.` : "The chart already had its accounts."}` };
 }
 
 /**

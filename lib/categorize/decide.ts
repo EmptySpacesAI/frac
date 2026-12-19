@@ -46,12 +46,37 @@ export type Knowledge = {
    */
   founderAccountIds?: Set<string>;
   /**
+   * Where an owner's money books for this kind of company
+   * (lib/companyProfile.ts → ownerIn, ownerOut). Absent: a loan in (2600) and
+   * pay out (5210), as a corporation's is.
+   */
+  ownerCodes?: { in: string; out: string };
+  /**
    * The company's own name. Its words are dropped from members' names before
    * matching, so a founders@ account named after the company ("Acme AI")
    * does not turn "ACME AI INC - TRANSFER" into a founder loan (M23).
    */
   workspaceName?: string;
 };
+
+/**
+ * The accounts the owner logic itself picks: what an owner is owed, and where
+ * their money in and out books for this kind of company.
+ */
+function ownerLogicCodes(ownerCodes?: { in: string; out: string }): string[] {
+  return [...new Set([DUE_TO_FOUNDERS_CODE, ownerCodes?.in ?? DUE_TO_FOUNDERS_CODE, ownerCodes?.out ?? FOUNDER_COMPENSATION_CODE])];
+}
+
+/**
+ * The accounts a learned rule may not choose for an owner: the ones the owner
+ * logic picks, and 5210, an owner's pay, on every chart. Where a transfer to
+ * an owner is a draw or a distribution (a partnership, an S corporation),
+ * their pay is filed to 5210 by hand, payment by payment; a rule learned from
+ * one would expense every later draw.
+ */
+export function ownerDecidedCodes(ownerCodes?: { in: string; out: string }): string[] {
+  return [...new Set([...ownerLogicCodes(ownerCodes), FOUNDER_COMPENSATION_CODE])];
+}
 
 export type Decision =
   | { via: "rule"; accountId: string }
@@ -181,15 +206,24 @@ export function decide(
 
   const text = searchText(description);
 
+  const vendor = matchVendor(text, direction === "OUT" ? VENDORS : INFLOW_VENDORS);
+  // Where an owner's money is equity, a vendor the words name comes first:
+  // on a sole proprietor's bank account the name on a Stripe payout or a
+  // Gusto debit is the owner's own, and read as the owner's money the sale
+  // or the bill would leave the profit and loss without anyone seeing it.
+  // A corporation's owner is paid by name through those same vendors'
+  // rails far less often than directly, and its match stays first.
+  const equityOwner = !!knowledge.ownerCodes && knowledge.ownerCodes.out !== FOUNDER_COMPENSATION_CODE;
+  if (vendor && equityOwner) return { via: "vendor", code: vendor };
+
   if (matchesPerson(text, namesFor(knowledge))) {
     return {
       via: "person",
-      code: direction === "OUT" ? FOUNDER_COMPENSATION_CODE : DUE_TO_FOUNDERS_CODE,
+      code: direction === "OUT" ? (knowledge.ownerCodes?.out ?? FOUNDER_COMPENSATION_CODE) : (knowledge.ownerCodes?.in ?? DUE_TO_FOUNDERS_CODE),
     };
   }
 
-  const code = matchVendor(text, direction === "OUT" ? VENDORS : INFLOW_VENDORS);
-  if (code) return { via: "vendor", code };
+  if (vendor) return { via: "vendor", code: vendor };
 
   return {
     via: "fallback",
@@ -236,7 +270,7 @@ export function explain(
   }
   if (CARD_PAYMENT_CODES.has(current.code)) return { via: "card" };
   const person = personIn(text, namesFor(knowledge));
-  if (person && [FOUNDER_COMPENSATION_CODE, DUE_TO_FOUNDERS_CODE].includes(current.code)) {
+  if (person && ownerLogicCodes(knowledge.ownerCodes).includes(current.code)) {
     return { via: "person", detail: person.join(" ") };
   }
   for (const direction of directions) {

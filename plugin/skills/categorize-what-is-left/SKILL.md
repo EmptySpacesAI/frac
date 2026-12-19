@@ -16,7 +16,7 @@ The goal is an empty "to review" list, with every decision the user's.
    - A counterparty the user names before any transaction exists: `create_category_rule`.
 6. Money moving between the company's own banks is not income or expense. Call `find_transfer_matches` with one half, then `match_transfer` with both halves. Card charges are never transfers.
 7. A payment from a bank onto a card depends on the card. Call `find_transfer_matches` with the bank's outflow first: a card feed that books its own payment row (Ramp) lists it, and `match_transfer` joins them. If nothing is listed, categorize the outflow to the card's liability account (2000 Brex Card), as the overview's `fix` says.
-8. Money from investors is equity (3200 SAFE Notes); money a founder put in or paid personally is 2600 Due to Founders. Neither is revenue.
+8. Money an owner or an investor puts in is not revenue, and what an owner takes out as a draw or a distribution is not an expense. Where it books depends on the kind of business: `get_company_overview` says what the company is, and `list_accounts` has its owner accounts (equity in the 3000s, and 2600 for what the company owes an owner back).
 9. A transaction dated inside the closed period cannot be categorized; if it was booked wrong, `reclassify_transaction` corrects it with an entry dated today. Say so rather than retrying.
 10. When the user has the receipt or invoice, offer `get_upload_link` so they can attach it from their own device, or `attach_document` for a small file they have pasted.
 11. Finish with `get_company_overview` and report what is left.

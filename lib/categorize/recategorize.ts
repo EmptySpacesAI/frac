@@ -1,7 +1,7 @@
 import type { WorkspaceDb } from "@/lib/db";
 import { UNCATEGORIZED_CODE, UNCATEGORIZED_CODES } from "@/lib/accounts";
-import { buildCategorizer, loadFounders } from "./index";
-import { DUE_TO_FOUNDERS_CODE, FOUNDER_COMPENSATION_CODE, namesAFounder } from "./decide";
+import { buildCategorizer, loadFounders, ownerCodesOf } from "./index";
+import { namesAFounder, ownerDecidedCodes } from "./decide";
 import { booksLockedThrough } from "@/lib/lock";
 import { lockForEdit } from "@/lib/journal";
 
@@ -27,10 +27,11 @@ export async function recategorizeUncategorized(
   if (bucketIds.length === 0) return { recategorized: 0, remaining: 0 };
 
   const lockedThrough = await booksLockedThrough(db);
+  const ownerCodes = ownerDecidedCodes(ownerCodesOf((await db.workspaceSettings.findFirst({ select: { entityType: true } }))?.entityType));
   const [categorizer, founders, founderAccounts, lines] = await Promise.all([
     buildCategorizer(db),
     loadFounders(db.workspaceId),
-    db.account.findMany({ where: { code: { in: [DUE_TO_FOUNDERS_CODE, FOUNDER_COMPENSATION_CODE] } }, select: { id: true } }),
+    db.account.findMany({ where: { code: { in: ownerCodes } }, select: { id: true } }),
     db.journalLine.findMany({
       where: {
         accountId: { in: bucketIds },

@@ -15,6 +15,7 @@ import {
 } from "@/lib/settings";
 import { fail, publicMessage } from "@/lib/result";
 import { bankOfAccount } from "@/lib/accounts";
+import { ensureDefaultAccountCodes } from "@/lib/workspaces";
 import { recategorizeUncategorized } from "@/lib/categorize/recategorize";
 import { autoMatchTransfers, pairMercuryInternalTransfers } from "@/lib/transfers";
 import { rebookMercuryIoPayments } from "@/lib/rebuild";
@@ -129,6 +130,18 @@ export type SyncAllResult = {
  * "ran and found nothing". Does not re-categorise: the caller does that once,
  * however many providers it ran.
  */
+// The accounts a bank's sync books to and stops without (lib/sync.ts,
+// lib/syncMeow.ts, lib/syncWise.ts each throw on a missing one).
+const FEED_ACCOUNT_CODES: Partial<Record<SyncTarget, string[]>> = {
+  brex: ["1010", "2000"],
+  meow: ["1020", "2000"],
+  wise: ["1030", "1090"],
+};
+
+function connected(target: SyncTarget, s: WorkspaceSettingsRow): boolean {
+  return target === "brex" ? !!s.brexUserToken : target === "meow" ? !!s.meowApiKey : target === "wise" ? !!s.wiseApiToken : false;
+}
+
 export async function syncProvider(
   db: WorkspaceDb,
   target: SyncTarget,
@@ -151,6 +164,11 @@ export async function syncProvider(
   // its cursor reset, which this sync's mustn't overwrite either.
   const attemptedAt = new Date();
   try {
+    // A company with a business type starts without the banks' own accounts
+    // (lib/workspaces.ts → chartFor); each bank's arrive with its first sync.
+    // Ramp and Mercury see to theirs, once they know what the bank holds.
+    const own = FEED_ACCOUNT_CODES[target];
+    if (own && connected(target, s)) await ensureDefaultAccountCodes(db, own);
     if (target === "brex") {
       if (!s.brexUserToken) return null;
       const brex = await syncBrex(db, s.brexUserToken, { since: pullSince(s.brexLastSyncAt) });

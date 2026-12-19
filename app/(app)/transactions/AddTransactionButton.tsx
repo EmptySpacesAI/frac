@@ -67,7 +67,7 @@ const badAmount = (s: string) => s.trim() !== "" && parseMoneyInput(s) === null;
 
 /**
  * A transaction the bank feeds don't have, without a debit/credit grid: money
- * out or in, how much, what for, and whether the company or a founder paid.
+ * out or in, how much, what for, and whether the company or an owner paid.
  * The journal-entry form on the Journal page remains for everything else.
  */
 /** What the dialog needs of an account — not the whole row (A5-27). */
@@ -201,7 +201,7 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
         <DialogHeader>
           <DialogTitle>Add a transaction</DialogTitle>
           <DialogDescription>
-            Something the bank feeds don&rsquo;t have: paid by a founder personally, from an
+            Something the bank feeds don&rsquo;t have: paid by an owner personally, from an
             account that isn&rsquo;t connected, or before the first bank existed.
           </DialogDescription>
         </DialogHeader>
@@ -291,7 +291,7 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
           >
             <ToggleGroupItem value="company">A company account</ToggleGroupItem>
             <ToggleGroupItem value="founder" disabled={!founders}>
-              A founder personally
+              An owner personally
             </ToggleGroupItem>
           </ToggleGroup>
           {payer === "company" ? (
@@ -310,7 +310,7 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
             <FieldDescription>
               Booked to {founders?.code} {founders?.name}: the company owes it back.
               {out
-                ? " Repaying the founder later is money out, paid down against the same account."
+                ? " Repaying them later is money out, paid down against the same account."
                 : ""}
             </FieldDescription>
           )}

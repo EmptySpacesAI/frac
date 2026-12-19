@@ -1,4 +1,7 @@
 import { BRAND } from "@/lib/brand";
+import { ENTITY_TYPES, INDUSTRIES, taxFormOf } from "@/lib/companyProfile";
+import { TAX_FORMS, isTaxCategory, taxCategoryLabel } from "@/lib/taxForms";
+import { profileOf } from "@/lib/workspaces";
 import { createHash } from "node:crypto";
 import { likeText } from "@/lib/search";
 import { z } from "zod";
@@ -160,6 +163,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         bankSyncState(db),
       ]);
       const recon = await reconciliation(db);
+      const profile = profileOf(await db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }));
       // The bucket's balance is already in overviewFigures' all-time window.
       const uncategorized = (code: string) => ({
         lines: (code === UNCATEGORIZED_CODE ? buckets.expense : buckets.income)?.lines ?? 0,
@@ -174,7 +178,19 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         };
       };
       return {
-        company: { name: ctx.workspace.name, slug: ctx.workspace.slug },
+        company: {
+          name: ctx.workspace.name,
+          slug: ctx.workspace.slug,
+          // What the company is, once an owner has said (Settings): it decides
+          // where an owner's money books and which form the tax lines name.
+          ...(profile
+            ? {
+                business_type: ENTITY_TYPES[profile.entityType].label,
+                ...(profile.entityType !== "NONPROFIT" ? { industry: INDUSTRIES[profile.industry].label } : {}),
+                ...(taxFormOf(profile.entityType) ? { tax_form: TAX_FORMS[taxFormOf(profile.entityType)!].name } : {}),
+              }
+            : {}),
+        },
         you: { email: ctx.email, role: ctx.role.toLowerCase(), access: ctx.access === "WRITE" ? "read_and_write" : "read_only" },
         today: toInputDate(today),
         currency: "USD",
@@ -233,7 +249,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
             ? {
                 founders_overpaid: {
                   amount: usd(figures.foundersOverpaid.cents),
-                  fix: "Split the payment that took 2600 Due to Founders past zero between 2600 and 5210 Founder Compensation (split_transaction).",
+                  fix: "Split the payment that took 2600 (what the company owes its owners) past zero between 2600 and the account for the owner's pay or draws (split_transaction).",
                 },
               }
             : {}),
@@ -272,7 +288,8 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         "named by their four-digit code everywhere " +
         "else (5000 Software & SaaS, 1010 Brex Checking). A balance is on the account's normal side: positive is " +
         "the usual state for that type. `reserved` accounts are ones the bank feeds book to — they can be renamed " +
-        "but not re-coded or removed. `bank_account` assets are cash.",
+        "but not re-coded or removed. `bank_account` assets are cash. `tax_line` is an income or expense account's " +
+        "tax category, and `tax_line_is` says where that lands on the company's own tax form.",
       input: {
         ...asOfInput,
         include_archived: z.boolean().optional().describe("Include archived accounts. Default false."),
@@ -281,6 +298,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     },
     async ({ as_of, include_archived }) => {
       const asOf = asOfDate(as_of, await companyNow(db));
+      const taxForm = taxFormOf((await db.workspaceSettings.findFirst({ select: { entityType: true } }))?.entityType);
       // Closed at each year end, as the trial balance and balance sheet are
       // (R-M23): income and expense show this fiscal year, 3900 every earlier
       // year's net income besides what's booked to it.
@@ -311,6 +329,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
             ...(b.type === "ASSET" && isCashAccount(b) ? { bank_account: true } : {}),
             ...(isReservedCode(b.code) ? { reserved: true } : {}),
             ...(b.isArchived ? { archived: true } : {}),
+            ...(isTaxCategory(b.taxLine)
+              ? { tax_line: b.taxLine, tax_line_is: taxCategoryLabel(b.taxLine, taxForm) }
+              : {}),
           })),
       };
     }

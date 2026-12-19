@@ -57,6 +57,11 @@ model Account {
   // the feeds' codes count as cash whatever this says (lib/accounts.ts).
   isCash Boolean @default(false)
 
+  // For an income or expense account: its tax category, a key of
+  // lib/taxForms.ts → TAX_CATEGORIES ("advertising"). The company's form puts
+  // a line number to it. Null: nobody has said, or it is on no return.
+  taxLine String?
+
   isArchived Boolean  @default(false)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
@@ -618,6 +623,13 @@ model WorkspaceSettings {
   simplefinAccounts      Json?
   // A sync of this workspace is running, since then: the lease that keeps
   // two from overlapping across tasks and scripts; stale after 15 minutes.
+  // What the company is: a key of lib/companyProfile.ts → ENTITY_TYPES
+  // ("S_CORP") and of INDUSTRIES ("RESTAURANT"). They pick its chart, where an
+  // owner's money books and which form its tax lines name. Null on a company
+  // made before business types, which keeps the chart and the rules it had.
+  entityType String?
+  industry   String?
+
   syncingSince       DateTime?
   // What each bank last reported as its balance, by ledger account id:
   // { cents, currency, asOf }. lib/reconcile.ts compares the books with it.

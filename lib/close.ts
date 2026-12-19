@@ -9,7 +9,7 @@ import { companyToday } from "@/lib/companyClock";
 import { reconciliation, OPENING_BALANCE_CODE } from "@/lib/reconcile";
 import { needsReview } from "@/lib/transactions";
 import { manualTwins } from "@/lib/duplicates";
-import { DUE_TO_FOUNDERS_CODE, FOUNDER_COMPENSATION_CODE } from "@/lib/categorize/decide";
+import { DUE_TO_FOUNDERS_CODE } from "@/lib/categorize/decide";
 import { Refused, fail } from "@/lib/result";
 import { BRAND } from "@/lib/brand";
 
@@ -186,18 +186,18 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
   if (owedCents < 0) {
     checks.push({
       id: "founders",
-      label: "Owed to founders",
+      label: "Owed to owners",
       status: "todo",
-      detail: `${DUE_TO_FOUNDERS_CODE} Due to Founders is ${formatUSD(-owedCents)} the other way on ${formatDate(to)}: the founders were paid more than they were owed. Split the payment that went past zero between ${DUE_TO_FOUNDERS_CODE} and ${FOUNDER_COMPENSATION_CODE} Founder Compensation — or, if the company did lend it, tell your CPA.`,
+      detail: `${DUE_TO_FOUNDERS_CODE} ${owed?.name ?? "Due to owners"} is ${formatUSD(-owedCents)} the other way on ${formatDate(to)}: the owners were paid back more than they were owed. Split the payment that went past zero between ${DUE_TO_FOUNDERS_CODE} and the account for their pay or draws — or, if the company did lend it, tell your CPA.`,
       href: owed ? `/accounts/${owed.id}?${range}` : undefined,
     });
   }
   if (owedCents > 0) {
     checks.push({
       id: "founders",
-      label: "Owed to founders",
+      label: "Owed to owners",
       status: "note",
-      detail: `${formatUSD(owedCents)} on ${formatDate(to)} — a shareholder loan; your CPA will ask about it.`,
+      detail: `${formatUSD(owedCents)} on ${formatDate(to)} — what the company owes its owners back; your CPA will ask about it.`,
       href: owed ? `/accounts/${owed.id}` : undefined,
     });
   }

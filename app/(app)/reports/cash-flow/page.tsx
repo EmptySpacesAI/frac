@@ -32,7 +32,7 @@ const SECTION_LABEL: Record<CashFlowSection, string> = {
 const SECTION_BLURB: Record<CashFlowSection, string> = {
   operating: "Cash from day-to-day business — customers in, vendors, payroll and the card bill out.",
   investing: "Cash from buying or selling long-term assets.",
-  financing: "Cash from stock, SAFEs and loans — a founder's included.",
+  financing: "Cash from owners and lenders: what they put in, what they take out, loans and their repayment.",
 };
 
 export default async function CashFlowPage({ searchParams }: { searchParams: SP }) {

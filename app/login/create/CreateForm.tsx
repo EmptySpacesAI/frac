@@ -50,7 +50,7 @@ export default function CreateForm({ token, email, next }: { token: string; emai
           {/* Hints are tied to their fields, so a screen reader says them (R-L13). */}
           <Input id="create-name" name="name" autoComplete="name" required maxLength={80} aria-describedby="create-name-hint" />
           <FieldDescription id="create-name-hint">
-            As it appears on a bank transfer: it's how {BRAND.name} recognises a founder's pay.
+            As it appears on a bank transfer: it's how {BRAND.name} recognises money you put in or take out as the owner.
           </FieldDescription>
         </Field>
         <Field>

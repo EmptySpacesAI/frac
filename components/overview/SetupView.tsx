@@ -53,8 +53,8 @@ export default function SetupView({
       body: (
         <>
           <p>
-            A chart of accounts for a Delaware C-corp: SAFE notes, founder pay, cloud and software, each where an
-            investor expects to find it.
+            A chart of accounts for your kind of business: the owner&rsquo;s accounts, your industry&rsquo;s income and
+            costs, and a tax line on each. Settings has the business type.
           </p>
           <Button variant="outline" size="sm" asChild className="mt-3">
             <Link href="/accounts">Review the chart of accounts</Link>
@@ -158,7 +158,7 @@ export default function SetupView({
       ),
     },
     {
-      title: "Invite your cofounder",
+      title: "Invite your team",
       done: status.teammates > 0,
       result: `${status.teammates} ${status.teammates === 1 ? "teammate" : "teammates"}`,
       body: (
