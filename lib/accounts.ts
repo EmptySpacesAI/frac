@@ -162,7 +162,7 @@ export function isCashAccount(account: { code: string; isCash?: boolean | null }
 // and one that held its own account at one keeps it — rampAccountsProblem and
 // mercuryAccountsProblem refuse to book into it, and lib/accountEdits.ts
 // holds them once the feed has.
-/** What marks a journal entry as imported from QuickBooks: its reference starts with this (lib/quickbooks.ts → referenceOf). */
+/** What marks a journal entry as imported from another ledger — QuickBooks first, and GnuCash since, under the same mark: its reference starts with this (lib/quickbooks.ts → referenceOf). */
 export const QBO_REFERENCE_PREFIX = "qbo:";
 
 export const RESERVED_CODES: ReadonlySet<string> = new Set([

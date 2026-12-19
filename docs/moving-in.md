@@ -1,8 +1,14 @@
-# Moving in from QuickBooks Online
+# Moving in from QuickBooks or GnuCash
 
 An owner can bring a company's accounts and whole history over from QuickBooks
-Online: **Chart of accounts → Import from QuickBooks**. It takes two reports,
-each exported from QuickBooks to Excel (.xlsx) or CSV as it is:
+Online, QuickBooks Desktop or GnuCash: **Chart of accounts → Import your books**,
+then pick where the books are coming from. All three are read into the same
+shape and written the same way; most of this page is about that, in QuickBooks
+Online's terms. [QuickBooks Desktop](#quickbooks-desktop) and
+[GnuCash](#gnucash) say what differs.
+
+From QuickBooks Online it takes two reports, each exported to Excel (.xlsx) or
+CSV as it is:
 
 - **Journal** (Reports → search "Journal"), with the period set to All Dates.
   Every transaction with its debit and credit lines.
@@ -80,6 +86,65 @@ writes it.
   feeds pull their whole history onto their own accounts, which an import never
   uses: connecting one whose account was also in QuickBooks would hold that
   history twice, on two accounts.
+
+## QuickBooks Desktop
+
+Two files:
+
+- **Journal** (Reports → Accountant & Taxes → Journal), dates set to All,
+  exported to Excel or CSV. It is read by the same reader as Online's: Desktop's
+  column names (Type, Date, Num, Name, Memo, Account, Debit, Credit) are among
+  the ones it knows. With account numbers switched on, Desktop prints them
+  before each level of an account's name (`65100 · Utilities:65110 · Water`);
+  they are dropped, since the .iif names the account without them.
+- **Chart of accounts** as Desktop exports its lists: File → Utilities → Export →
+  Lists to IIF Files, with Chart of Accounts ticked. `lib/iif.ts` reads the
+  `ACCNT` rows; Intuit's type keywords map onto the table above (`BANK`, `AR`,
+  `OCASSET`, `FIXASSET`, `OASSET`, `AP`, `CCARD`, `OCLIAB`, `LTLIAB`, `EQUITY`,
+  `INC`, `EXINC`, `COGS`, `EXP`, `EXEXP`). `NONPOSTING` accounts (estimates,
+  purchase orders) are left out.
+
+Desktop does not export transactions as IIF, only lists. An .iif that does carry
+`TRNS`/`SPL` rows was written by another program for QuickBooks to import; put in
+the Journal's place it is read too (debits positive, credits negative; estimates
+and purchase orders skipped), with the accounts it declares.
+
+The IIF reader was checked against Intuit's IIF Import Kit (the list file and
+every transaction example in it). Desktop's Journal report as a spreadsheet has
+**not** been checked against a real export: none is public.
+
+## GnuCash
+
+One file: the book GnuCash saves (usually `.gnucash`), compressed or not. It
+holds the account tree and every transaction, so there is no second file.
+`lib/gnucash.ts` reads it:
+
+- An account is named by its place in the tree (`Assets:Checking One`). Types
+  map as: `BANK` and `CASH` a bank account; `ASSET`, `STOCK`, `MUTUAL` and
+  `RECEIVABLE` a current asset; `CREDIT` a card; `LIABILITY` and `PAYABLE` a
+  liability; `EQUITY` and `TRADING` equity; `INCOME` income; `EXPENSE` expense.
+  GnuCash has no long-term or fixed-asset type, so re-code those on the Chart of
+  accounts afterwards. Only accounts a transaction uses are added. The two
+  GnuCash makes for itself, `Imbalance-USD` and `Orphan-USD`, it types `BANK`;
+  they come in as current assets, not cash.
+- A transaction's splits become the entry's lines, at each split's value (for a
+  stock or fund, what was paid, not the share count), on the day the book wrote.
+- Scheduled transactions' templates are not the books and are skipped.
+- The entries GnuCash's Tools → Close Book writes (marked `book_closing`) are
+  skipped: the statements here close every year themselves, and bringing those
+  in would leave each closed year's profit and loss at zero. Read from
+  GnuCash's source, not checked against a real closed book.
+
+Refused whole: a book saved as a database (SQLite; save it as XML from File →
+Save As); one that unpacks to more than 64 MB; a book with any transaction in a currency other than US dollars; a
+transaction that doesn't balance (GnuCash's Check & Repair mends those) or whose
+amount isn't whole cents; a transaction dated in the future. There is no way to
+import a GnuCash book a year at a time, so one past 60,000 lines can't come in
+yet.
+
+Checked against GnuCash's own example and test books (XML) from its repository.
+
+`pnpm run verify:movein` covers both.
 
 ## What the reader assumes
 

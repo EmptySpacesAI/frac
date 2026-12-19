@@ -75,6 +75,18 @@ export type QboJournal =
   | { ok: true; entries: QboEntry[]; totalCents: number; emptySkipped: number }
   | { ok: false; error: string; problems?: string[] };
 
+/**
+ * An account's name without QuickBooks Desktop's numbers. With account numbers
+ * switched on, Desktop's reports print every level as "62100 · Insurance",
+ * and its chart of accounts (.iif) has the name alone, the number in a column
+ * of its own: left on, no account in the Journal was in the list.
+ */
+const unnumbered = (name: string) =>
+  name
+    .split(":")
+    .map((level) => level.replace(/^\s*\d+\s*·\s*(?=\S)/, ""))
+    .join(":");
+
 const NOT_A_JOURNAL =
   "That isn't a QuickBooks Journal report. In QuickBooks Online open Reports, search for Journal, set the period to All Dates, and export it to Excel or CSV.";
 
@@ -118,7 +130,7 @@ export function readQboJournal(rows: string[][]): QboJournal {
       break;
     }
     const rawDate = cell(r, "date");
-    const account = cell(r, "account");
+    const account = unnumbered(cell(r, "account"));
     const debit = cents(cell(r, "debit"));
     const credit = cents(cell(r, "credit"));
     if (rawDate) {
@@ -150,21 +162,7 @@ export function readQboJournal(rows: string[][]): QboJournal {
     if (net === 0) continue;
     current.lines.push({ account, memo: cell(r, "memo") || current.name, debitCents: net > 0 ? net : 0, creditCents: net < 0 ? -net : 0 });
   }
-  const kept: QboEntry[] = [];
-  let emptySkipped = 0;
-  for (const e of entries) {
-    if (e.lines.length === 0) {
-      emptySkipped++;
-      continue;
-    }
-    const debits = e.lines.reduce((s, l) => s + l.debitCents, 0);
-    const credits = e.lines.reduce((s, l) => s + l.creditCents, 0);
-    if (debits !== credits) {
-      problems.push(`${where(e)}: debits ${(debits / 100).toFixed(2)} and credits ${(credits / 100).toFixed(2)} don't match.`);
-      continue;
-    }
-    kept.push(e);
-  }
+  const { kept, emptySkipped } = balancedEntries(entries, problems);
   if (problems.length) return { ok: false, error: `${problems.length === 1 ? "One line" : `${problems.length} lines`} of that Journal couldn't be read, so nothing was imported.`, problems: problems.slice(0, 20) };
   if (kept.length === 0) return { ok: false, error: "That Journal has no transactions in it. Set its period to All Dates and export it again." };
   if (reportTotal !== null && reportTotal !== columnDebits) {
@@ -174,7 +172,7 @@ export function readQboJournal(rows: string[][]): QboJournal {
 }
 
 /** What kind of account a QuickBooks type is here. */
-type Kind = { type: AccountType; band: Band; cash?: true };
+export type Kind = { type: AccountType; band: Band; cash?: true };
 type Band = "bank" | "currentAsset" | "fixedAsset" | "card" | "liability" | "longTermLiability" | "equity" | "income" | "otherIncome" | "cogs" | "expense";
 /** QuickBooks' account types, letters only and lower case ("Accounts receivable (A/R)" → "accountsreceivablear"). */
 const QBO_TYPES: Record<string, Kind> = {
@@ -203,6 +201,35 @@ const QBO_TYPES: Record<string, Kind> = {
   otherexpense: { type: "EXPENSE", band: "expense" },
   otherexpenses: { type: "EXPENSE", band: "expense" },
 };
+/** The kind behind a QuickBooks account type's name, however it is spaced or cased; the other ledgers' types are said in these names too (lib/iif.ts, lib/gnucash.ts). */
+export function kindOfType(qboType: string): Kind | undefined {
+  return QBO_TYPES[qboType.toLowerCase().replace(/[^a-z]/g, "")];
+}
+
+/**
+ * Checks what a reader made of a ledger, whatever it was read from: entries
+ * with no lines are dropped and counted, and one whose debits and credits
+ * differ is a problem.
+ */
+export function balancedEntries(entries: QboEntry[], problems: string[]): { kept: QboEntry[]; emptySkipped: number } {
+  const kept: QboEntry[] = [];
+  let emptySkipped = 0;
+  for (const e of entries) {
+    if (e.lines.length === 0) {
+      emptySkipped++;
+      continue;
+    }
+    const debits = e.lines.reduce((s, l) => s + l.debitCents, 0);
+    const credits = e.lines.reduce((s, l) => s + l.creditCents, 0);
+    if (debits !== credits) {
+      problems.push(`${where(e)}: debits ${(debits / 100).toFixed(2)} and credits ${(credits / 100).toFixed(2)} don't match.`);
+      continue;
+    }
+    kept.push(e);
+  }
+  return { kept, emptySkipped };
+}
+
 /**
  * Where each kind's new accounts get their codes, first range first. The
  * ranges are the ones the figures read a meaning from (lib/accounts.ts): a
@@ -270,7 +297,7 @@ export function readQboAccountList(rows: string[][]): QboAccountList {
     const name = cell(r, "name");
     const qboType = cell(r, "type");
     if (!name || !qboType) continue;
-    const kind = QBO_TYPES[qboType.toLowerCase().replace(/[^a-z]/g, "")];
+    const kind = kindOfType(qboType);
     if (!kind) {
       unknown.add(qboType);
       continue;
@@ -326,7 +353,7 @@ export function qboReferences(journal: QboEntry[]): string[] {
  * `references` are the entries' own when `journal` is part of a longer one
  * (the entries not yet imported), so only the accounts those need are planned.
  */
-export function planQboImport(journal: QboEntry[], list: QboAccount[], existing: ExistingAccount[], references: string[] = qboReferences(journal)): QboPlan {
+export function planQboImport(journal: QboEntry[], list: QboAccount[], existing: ExistingAccount[], references: string[] = qboReferences(journal), untypedHelp?: string): QboPlan {
   const listed = new Map(list.map((a) => [accountKey(a.name), a]));
   // An Account List that names sub-accounts without their parents: by last segment, when only one has it.
   const byLeaf = new Map<string, QboAccount | null>();
@@ -390,7 +417,9 @@ export function planQboImport(journal: QboEntry[], list: QboAccount[], existing:
   if (untyped.length) {
     return {
       ok: false,
-      error: `${untyped.length === 1 ? "One account" : `${untyped.length} accounts`} in the Journal ${untyped.length === 1 ? "isn't" : "aren't"} in the Account List, so there is no telling what kind ${untyped.length === 1 ? "it is" : "they are"}. Export the Account List from the same QuickBooks company and add it. One QuickBooks has deleted or made inactive is left off that list: add it on the Chart of accounts under the same name first.`,
+      error:
+        untypedHelp ??
+        `${untyped.length === 1 ? "One account" : `${untyped.length} accounts`} in the Journal ${untyped.length === 1 ? "isn't" : "aren't"} in the Account List, so there is no telling what kind ${untyped.length === 1 ? "it is" : "they are"}. Export the Account List from the same QuickBooks company and add it. One QuickBooks has deleted or made inactive is left off that list: add it on the Chart of accounts under the same name first.`,
       problems: untyped.slice(0, 20),
     };
   }

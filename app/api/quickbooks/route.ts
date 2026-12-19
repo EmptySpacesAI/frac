@@ -4,24 +4,25 @@ import { getSession } from "@/lib/auth/session";
 import { appOrigin } from "@/lib/auth/constants";
 import { revalidateBooks } from "@/lib/cache";
 import { noteWeb } from "@/lib/activity";
-import { importQuickbooks, MAX_QBO_FILE_BYTES, type QboFile, type QboImportResult } from "@/lib/quickbooksImport";
+import { importGnucash, importQuickbooks, MAX_QBO_FILE_BYTES, type QboFile, type QboImportResult } from "@/lib/quickbooksImport";
 import { readFormData } from "@/lib/requestBody";
 import { withinBudget } from "@/lib/syncWorkspace";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Moving in from QuickBooks Online (lib/quickbooksImport.ts): a multipart form
-// with `journal`, the Journal report, and optionally `accounts`, the Account
-// List — each as QuickBooks exported it, .xlsx or .csv. Without `write=1` it
-// only previews. Owners only: it adds accounts and a company's whole history.
+// Moving in from another ledger (lib/quickbooksImport.ts): a multipart form
+// with `journal`, QuickBooks' Journal report (.xlsx or .csv), and optionally
+// `accounts`, its Account List or QuickBooks Desktop's chart of accounts
+// (.iif) — or with `book`, a GnuCash book, alone. Without `write=1` it only
+// previews. Owners only: it adds accounts and a company's whole history.
 // A route, as the statement upload is: the files are past a server action's 1 MB.
 export async function POST(req: Request) {
   const origin = req.headers.get("origin");
   if (origin && origin !== appOrigin(req.url)) {
     return NextResponse.json({ ok: false, error: "Cross-origin upload refused." }, { status: 403 });
   }
-  const tooBig = () => NextResponse.json({ ok: false, error: "Those files are over 20 MB. Export the Journal a year at a time and import each." }, { status: 413 });
+  const tooBig = () => NextResponse.json({ ok: false, error: "Those files are over 20 MB. From QuickBooks, export the Journal a year at a time and import each." }, { status: 413 });
   const maxBody = 2 * MAX_QBO_FILE_BYTES + 64 * 1024;
   if (Number(req.headers.get("content-length") ?? 0) > maxBody) return tooBig();
   if (!(await getSession())) {
@@ -45,23 +46,24 @@ export async function POST(req: Request) {
     const f = form.get(field);
     return f instanceof File && f.size > 0 ? { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) } : null;
   };
-  const [journal, accounts] = await Promise.all([read("journal"), read("accounts")]);
-  if (!journal) return NextResponse.json({ ok: false, error: "Pick the Journal report." }, { status: 400 });
-  if (journal.bytes.length > MAX_QBO_FILE_BYTES || (accounts?.bytes.length ?? 0) > MAX_QBO_FILE_BYTES) return tooBig();
+  const [journal, accounts, book] = await Promise.all([read("journal"), read("accounts"), read("book")]);
+  if (!journal && !book) return NextResponse.json({ ok: false, error: "Pick the file to import." }, { status: 400 });
+  if ([journal, accounts, book].some((f) => (f?.bytes.length ?? 0) > MAX_QBO_FILE_BYTES)) return tooBig();
 
   const write = form.get("write") === "1";
-  const work = importQuickbooks(ctx.db, { journal, accounts }, write);
+  const from = book ? "GnuCash" : "QuickBooks";
+  const work = book ? importGnucash(ctx.db, book, write) : importQuickbooks(ctx.db, { journal: journal!, accounts }, write);
   const noted = async (r: QboImportResult) => {
     if (!r.ok) {
       // Stopped partway: what landed is in the books, so the pages and the activity log show it.
       if (!r.partial) return;
       revalidateBooks();
-      await noteWeb(ctx, "Imported from QuickBooks", `stopped partway: ${r.partial.entries} entries imported, ${r.partial.accounts} accounts added`);
+      await noteWeb(ctx, `Imported from ${from}`, `stopped partway: ${r.partial.entries} entries imported, ${r.partial.accounts} accounts added`);
       return;
     }
     if (!r.imported || (r.entries === 0 && r.newAccounts.length === 0)) return;
     revalidateBooks();
-    await noteWeb(ctx, "Imported from QuickBooks", `${r.entries} entries, ${r.from} to ${r.to}; ${r.newAccounts.length} accounts added`);
+    await noteWeb(ctx, `Imported from ${from}`, `${r.entries} entries, ${r.from} to ${r.to}; ${r.newAccounts.length} accounts added`);
   };
   // Years of entries outlast the load balancer's 60 s: past the budget it carries on here (R-M33).
   const done = await withinBudget(work);
