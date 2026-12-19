@@ -84,5 +84,5 @@ export async function middleware(req: NextRequest) {
 // middleware and cuts it at 10 MB, which truncated a 10 MB receipt or an MCP
 // attach_document near it (sweep S69).
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|api/documents|api/statements|api/mcp|api/oauth/|.*\\..*).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|api/documents|api/statements|api/quickbooks|api/mcp|api/oauth/|.*\\..*).*)"],
 };

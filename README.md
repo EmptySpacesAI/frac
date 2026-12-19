@@ -47,6 +47,9 @@ else? Connect it through **SimpleFIN Bridge** (you pay SimpleFIN about $15 a yea
 charges nothing), or import the file your bank lets you download: QuickBooks (.qbo),
 Quicken (.qfx), OFX or CSV.
 
+**Coming from QuickBooks Online?** Export two reports and Frac brings over your accounts
+and every transaction, with the same debits and credits.
+
 It already knows the vendors businesses pay, so AWS, Gusto, GitHub and the rest are filed
 the moment they land. Someone new waits for you. Pick a category once, and Frac remembers
 it.

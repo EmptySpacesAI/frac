@@ -2,8 +2,7 @@ import type { TenantDb } from "@/lib/db";
 import { fiscalYearStart } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { windowedBalances, type AccountBalance } from "@/lib/balances";
-import { isCashAccount } from "@/lib/accounts";
-import { isRevenueCode } from "@/lib/reports";
+import { isCardCode, isCashAccount, isRevenueCode } from "@/lib/accounts";
 import { BASELINES, type BaselineId } from "@/lib/runwayBaselines";
 
 export { BASELINE_LABEL, isBaselineId, type BaselineId } from "@/lib/runwayBaselines";
@@ -120,7 +119,7 @@ function cashOnHandCents(balances: AccountBalance[]): number {
  */
 export function cardOwedCents(balances: AccountBalance[]): number {
   return balances
-    .filter((b) => b.type === "LIABILITY" && /^20\d\d$/.test(b.code) && b.signedCents > 0)
+    .filter((b) => b.type === "LIABILITY" && isCardCode(b.code) && b.signedCents > 0)
     .reduce((s, b) => s + b.signedCents, 0);
 }
 

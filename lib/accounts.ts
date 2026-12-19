@@ -162,6 +162,9 @@ export function isCashAccount(account: { code: string; isCash?: boolean | null }
 // and one that held its own account at one keeps it — rampAccountsProblem and
 // mercuryAccountsProblem refuse to book into it, and lib/accountEdits.ts
 // holds them once the feed has.
+/** What marks a journal entry as imported from QuickBooks: its reference starts with this (lib/quickbooks.ts → referenceOf). */
+export const QBO_REFERENCE_PREFIX = "qbo:";
+
 export const RESERVED_CODES: ReadonlySet<string> = new Set([
   "1010", "1020", "1090", "2000", "2600", "3900", "3950", "4000", "4100", "4900", "4950", "4990", "5210", "5900", "6900",
 ]);
@@ -307,6 +310,18 @@ export function foreignCashNote(
 export const LOANS_PAYABLE_CODE = "2500";
 const LONG_TERM_LIABILITY_CODES = new Set<string>([LOANS_PAYABLE_CODE]);
 
+// Codes 4000–4099 are sales. Cashback (4100), other income (4900), FX (4950)
+// and the uncategorised bucket (4990) are income, not revenue — a "Revenue"
+// headline that summed them would show a customer where there was a rebate (M6).
+export function isRevenueCode(code: string): boolean {
+  return /^40\d\d$/.test(code);
+}
+
+/** A card by its code: 2000 Brex Card and any 2000s-range card a company added, which is what runway takes off cash (lib/runway.ts → cardOwedCents). */
+export function isCardCode(code: string): boolean {
+  return /^20\d\d$/.test(code);
+}
+
 /**
  * A current asset by its code band: 1000–1499 (cash, receivables, prepaids),
  * as the cash-flow statement already splits operating from investing. 1500
@@ -316,8 +331,9 @@ export function isCurrentAsset(code: string): boolean {
   return Number(code.slice(0, 2)) < 15;
 }
 
+/** 2500 and the rest of its band, 2501–2599: where a move from QuickBooks puts its long-term liabilities (lib/quickbooks.ts → BANDS). */
 export function isLongTermLiability(code: string): boolean {
-  return LONG_TERM_LIABILITY_CODES.has(code);
+  return LONG_TERM_LIABILITY_CODES.has(code) || (code > "2500" && code <= "2599");
 }
 
 export function signedBalanceCents(

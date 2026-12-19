@@ -12,6 +12,7 @@ import { isCashAccount, isReservedCode } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
 import type { AccountType } from "@/lib/types";
 import NewAccountButton from "./NewAccountButton";
+import ImportQuickbooksButton from "./ImportQuickbooksButton";
 import EditAccountButton from "./EditAccountButton";
 import RestoreAccountButton from "./RestoreAccountButton";
 import { single } from "@/lib/searchParams";
@@ -37,7 +38,7 @@ type SP = Promise<{ type?: string }>;
 type LastTxnRow = { accountId: string; lastDate: Date | null };
 
 export default async function AccountsPage({ searchParams }: { searchParams: SP }) {
-  const { db, workspace } = await requireWorkspace();
+  const { db, workspace, role } = await requireWorkspace();
   const { type: typeParam } = single(await searchParams);
   const activeType: AccountType =
     typeParam && TAB_ORDER.includes(typeParam as AccountType)
@@ -84,7 +85,13 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
 
   return (
     <div>
-      <PageHeader title="Chart of accounts" actions={<NewAccountButton workspaceId={workspace.id} taxForm={taxForm} />} />
+      <PageHeader title="Chart of accounts" actions={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {role === "OWNER" && <ImportQuickbooksButton workspaceId={workspace.id} />}
+            <NewAccountButton workspaceId={workspace.id} taxForm={taxForm} />
+          </div>
+        }
+      />
 
       {/* Links styled as tabs, not role="tab": the active type lives in the
           URL (?type=) and each one navigates, so it is a nav with the current

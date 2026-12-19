@@ -1,0 +1,77 @@
+import { after, NextResponse } from "next/server";
+import { requireWorkspace } from "@/lib/auth/workspace";
+import { getSession } from "@/lib/auth/session";
+import { appOrigin } from "@/lib/auth/constants";
+import { revalidateBooks } from "@/lib/cache";
+import { noteWeb } from "@/lib/activity";
+import { importQuickbooks, MAX_QBO_FILE_BYTES, type QboFile, type QboImportResult } from "@/lib/quickbooksImport";
+import { readFormData } from "@/lib/requestBody";
+import { withinBudget } from "@/lib/syncWorkspace";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+// Moving in from QuickBooks Online (lib/quickbooksImport.ts): a multipart form
+// with `journal`, the Journal report, and optionally `accounts`, the Account
+// List — each as QuickBooks exported it, .xlsx or .csv. Without `write=1` it
+// only previews. Owners only: it adds accounts and a company's whole history.
+// A route, as the statement upload is: the files are past a server action's 1 MB.
+export async function POST(req: Request) {
+  const origin = req.headers.get("origin");
+  if (origin && origin !== appOrigin(req.url)) {
+    return NextResponse.json({ ok: false, error: "Cross-origin upload refused." }, { status: 403 });
+  }
+  const tooBig = () => NextResponse.json({ ok: false, error: "Those files are over 20 MB. Export the Journal a year at a time and import each." }, { status: 413 });
+  const maxBody = 2 * MAX_QBO_FILE_BYTES + 64 * 1024;
+  if (Number(req.headers.get("content-length") ?? 0) > maxBody) return tooBig();
+  if (!(await getSession())) {
+    return NextResponse.json({ ok: false, error: "You've been signed out — sign in again." }, { status: 401 });
+  }
+  const ctx = await requireWorkspace();
+  if (ctx.role !== "OWNER") return NextResponse.json({ ok: false, error: "Only an owner can import a company's books." }, { status: 403 });
+  let form: FormData | null;
+  try {
+    form = await readFormData(req, maxBody);
+  } catch {
+    return NextResponse.json({ ok: false, error: "Send the files as a form upload." }, { status: 400 });
+  }
+  if (!form) return tooBig();
+  // The page that sent this was showing this company (another tab may have switched).
+  const rendered = form.get("ws");
+  if (typeof rendered === "string" && rendered && rendered !== ctx.workspace.id) {
+    return NextResponse.json({ ok: false, error: `You've switched to ${ctx.workspace.name} in another tab. Reload the page, then import again.` }, { status: 409 });
+  }
+  const read = async (field: string): Promise<QboFile | null> => {
+    const f = form.get(field);
+    return f instanceof File && f.size > 0 ? { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) } : null;
+  };
+  const [journal, accounts] = await Promise.all([read("journal"), read("accounts")]);
+  if (!journal) return NextResponse.json({ ok: false, error: "Pick the Journal report." }, { status: 400 });
+  if (journal.bytes.length > MAX_QBO_FILE_BYTES || (accounts?.bytes.length ?? 0) > MAX_QBO_FILE_BYTES) return tooBig();
+
+  const write = form.get("write") === "1";
+  const work = importQuickbooks(ctx.db, { journal, accounts }, write);
+  const noted = async (r: QboImportResult) => {
+    if (!r.ok) {
+      // Stopped partway: what landed is in the books, so the pages and the activity log show it.
+      if (!r.partial) return;
+      revalidateBooks();
+      await noteWeb(ctx, "Imported from QuickBooks", `stopped partway: ${r.partial.entries} entries imported, ${r.partial.accounts} accounts added`);
+      return;
+    }
+    if (!r.imported || (r.entries === 0 && r.newAccounts.length === 0)) return;
+    revalidateBooks();
+    await noteWeb(ctx, "Imported from QuickBooks", `${r.entries} entries, ${r.from} to ${r.to}; ${r.newAccounts.length} accounts added`);
+  };
+  // Years of entries outlast the load balancer's 60 s: past the budget it carries on here (R-M33).
+  const done = await withinBudget(work);
+  if (!done.done) {
+    after(async () => {
+      const r = await work.catch(() => null);
+      if (r) await noted(r);
+    });
+    return NextResponse.json({ ok: true, background: true });
+  }
+  await noted(done.value);
+  return NextResponse.json(done.value, done.value.ok ? undefined : { status: 400 });
+}

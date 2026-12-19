@@ -21,13 +21,6 @@ export type ReportRow = { id: string; code: string; name: string; amountCents: n
 
 const row = (b: AccountBalance): ReportRow => ({ id: b.id, code: b.code, name: b.name, amountCents: b.signedCents });
 
-// Codes 4000–4099 are sales. Cashback (4100), other income (4900), FX (4950)
-// and the uncategorised bucket (4990) are income, not revenue — a "Revenue"
-// headline that summed them would show a customer where there was a rebate (M6).
-export function isRevenueCode(code: string): boolean {
-  return /^40\d\d$/.test(code);
-}
-
 // ── Profit & loss ────────────────────────────────────────────────────────────
 
 export type ProfitAndLoss = {
