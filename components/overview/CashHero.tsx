@@ -149,9 +149,9 @@ export default function CashHero({
           <p className="mt-3 flex items-start gap-1.5 text-sm text-warning">
             <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span>
-              The founders have been paid <span className="font-mono">{formatUSD(foundersOverpaid.cents)}</span> more than
-              the company owed them, so 2600 Due to Founders reads as a loan to them. Usually a payment that was part
-              repayment, part pay — split it between 2600 and 5210 Founder Compensation.{" "}
+              The owners have been paid back <span className="font-mono">{formatUSD(foundersOverpaid.cents)}</span> more than
+              the company owed them, so 2600 reads as a loan to them. Usually a payment that was part repayment, part
+              pay or a draw: split it between 2600 and the account for that.{" "}
               <Link href={`/accounts/${foundersOverpaid.accountId}`} className="underline underline-offset-2 hover:text-foreground">
                 See 2600
               </Link>
@@ -177,12 +177,13 @@ export default function CashHero({
         {(currentLiabilities > 0 || fxNote) && (
           <div className="mt-3 space-y-1 text-xs text-muted-foreground">
             {currentLiabilities > 0 && (
-              // The cash free once near-term dues (the Brex card, money owed
-              // back to founders) are paid. Not called working capital: the
+              // The cash free once near-term dues (cards, money owed back to
+              // owners, sales tax and tips held) are paid; a loan isn't one
+              // (lib/accounts.ts → isLongTermLiability). Not called working capital: the
               // balance sheet's counts every current asset, not only cash (A6-21).
               <p>
                 <span className="font-mono text-foreground"><Money cents={cash - currentLiabilities} /></span> left after{" "}
-                <span className="font-mono">{formatUSD(currentLiabilities)}</span> owed on cards and to founders.
+                <span className="font-mono">{formatUSD(currentLiabilities)}</span> owed on cards, to owners and in other short-term debts.
               </p>
             )}
             {fxNote && <p>{fxNote}</p>}

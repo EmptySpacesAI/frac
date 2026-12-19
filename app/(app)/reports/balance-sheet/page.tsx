@@ -62,8 +62,8 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
       />
 
       <ReportIntro>
-        What the company owns (cash), what it owes (the card, money due back to
-        founders), and how it is funded (stock, SAFEs, retained profit). Must
+        What the company owns (cash), what it owes (cards, loans, money due back
+        to its owners), and how it is funded (what owners put in, retained profit). Must
         always balance: Assets = Liabilities + Equity.
         {fxNote && <span className="mt-1 block">{fxNote}</span>}
       </ReportIntro>

@@ -118,7 +118,9 @@ on `/welcome`. Update `User.email` in place; if they already signed in with the 
 address, first move that duplicate's `AuthAccount` row onto the original user and
 delete the duplicate.
 
-The default chart of accounts is `DEFAULT_ACCOUNTS` in `lib/workspaces.ts`. The
+A company's chart of accounts comes from `chartFor` in `lib/workspaces.ts`: its
+business type's and industry's ([bookkeeping.md](bookkeeping.md#what-kind-of-business-it-is)),
+or `DEFAULT_ACCOUNTS` for a company that has no business type. The
 seed on every deploy (the `migrate` image) tops each workspace up with any code it's missing
 (never changing existing accounts). Company-specific accounts — a founder's equity
 line, a named customer's revenue — belong in that company's workspace, not in the

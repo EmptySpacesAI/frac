@@ -508,7 +508,8 @@ console.error = quiet;
     wiseLastError: null,
   } as WorkspaceSettingsRow;
   const db = {
-    account: { findMany: async () => [] },
+    // createMany: a sync makes sure of its bank's own accounts first (lib/syncWorkspace.ts → FEED_ACCOUNT_CODES).
+    account: { findMany: async () => [], createMany: async () => ({ count: 0 }) },
     workspaceSettings: {
       findFirst: async () => settings,
       upsert: async ({ update }: { update: Partial<WorkspaceSettingsRow> }) => Object.assign(settings, update),
@@ -709,6 +710,8 @@ console.error = quiet;
   {
     const live = { meowApiKey: "fixture-meow-key", meowEntityId: null, wiseApiToken: "fixture-wise-token", wiseProfileId: "1" } as WorkspaceSettingsRow;
     const stubDb = {
+      // A sync makes sure of its bank's own accounts first (lib/syncWorkspace.ts → FEED_ACCOUNT_CODES).
+      account: { createMany: async () => ({ count: 0 }) },
       workspaceSettings: {
         findFirst: async () => ({ ...live }),
         upsert: async ({ update }: { update: Partial<WorkspaceSettingsRow> }) => Object.assign(live, update),

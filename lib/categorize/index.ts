@@ -6,10 +6,11 @@ import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { systemDb } from "@/lib/db";
 import { isCategoryType, isFeedBank, MERCURY_CHECKING_CODE, RAMP_CARD_CODE, RESERVED_CODES } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
+import { ENTITY_TYPES, isEntityType } from "@/lib/companyProfile";
 import {
   DUE_TO_FOUNDERS_CODE,
-  FOUNDER_COMPENSATION_CODE,
   decide,
+  ownerDecidedCodes,
   type Direction,
   type Knowledge,
   UNCATEGORIZED_EXPENSE_CODE,
@@ -86,7 +87,9 @@ export function makeCategorizer(byCode: Map<string, string>, knowledge: Knowledg
     // than is owed is both, which only a person can split — Uncategorized.
     // Money in from a founder is a loan (2600): owed grows, for the
     // repayments booked after it in this sync or rebuild.
-    if (d.via === "person" && direction === "IN") owed += Math.abs(amountCents ?? 0);
+    // (Only where an owner's money in is a loan: a sole proprietor's is
+    // capital, which nothing repays.)
+    if (d.via === "person" && direction === "IN" && d.code === DUE_TO_FOUNDERS_CODE) owed += Math.abs(amountCents ?? 0);
     if (d.via === "person" && direction === "OUT" && owed > 0) {
       const amount = Math.abs(amountCents ?? 0);
       if (amount > 0 && amount <= owed) {
@@ -110,6 +113,13 @@ export function makeCategorizer(byCode: Map<string, string>, knowledge: Knowledg
     },
     uncategorized: bucket,
   };
+}
+
+/** Where an owner's money books for a company of this type; undefined keeps the corporation's 2600 and 5210. */
+export function ownerCodesOf(entityType: string | null | undefined): { in: string; out: string } | undefined {
+  if (!isEntityType(entityType)) return undefined;
+  const { ownerIn, ownerOut } = ENTITY_TYPES[entityType];
+  return { in: ownerIn, out: ownerOut };
 }
 
 /**
@@ -148,8 +158,9 @@ export async function loadKnowledge(db: WorkspaceDb | TenantDb, workspaceId: str
       where: { account: { code: DUE_TO_FOUNDERS_CODE } },
       _sum: { debitCents: true, creditCents: true },
     }),
-    db.workspaceSettings.findFirst({ select: { rampClientSecret: true } }),
+    db.workspaceSettings.findFirst({ select: { rampClientSecret: true, entityType: true } }),
   ]);
+  const ownerCodes = ownerCodesOf(ramp?.entityType);
   // Only asked when a rule points at 1070: until Mercury feeds it, it's a bank like any other.
   const mercuryLive = rules.some((r) => r.account.code === MERCURY_CHECKING_CODE) ? await mercuryIsLive(db) : true;
   return {
@@ -165,8 +176,9 @@ export async function loadKnowledge(db: WorkspaceDb | TenantDb, workspaceId: str
         .map((r) => [`${r.direction}:${r.matchKey}`, r.accountId])
     ),
     founderAccountIds: new Set(
-      rules.filter((r) => r.account.code === DUE_TO_FOUNDERS_CODE || r.account.code === FOUNDER_COMPENSATION_CODE).map((r) => r.accountId)
+      rules.filter((r) => ownerDecidedCodes(ownerCodes).includes(r.account.code)).map((r) => r.accountId)
     ),
+    ownerCodes,
     ...founders,
     owedToFoundersCents:
       Number(dueToFounders._sum.creditCents ?? 0) - Number(dueToFounders._sum.debitCents ?? 0),
@@ -192,6 +204,9 @@ export async function buildCategorizer(
   // account could re-code 5000 and reuse it for, say, a loan; the vendor
   // table would then book SaaS charges onto a liability (A4-19). Reserved
   // codes can't be re-coded, so those are the chart's own.
-  const usable = accounts.filter((a) => isCategoryType(a.type) || RESERVED_CODES.has(a.code));
+  // An owner's capital and draws (lib/companyProfile.ts) are equity, and are
+  // booked to only while they still are.
+  const owners = ownerDecidedCodes(knowledge.ownerCodes);
+  const usable = accounts.filter((a) => isCategoryType(a.type) || RESERVED_CODES.has(a.code) || (a.type === "EQUITY" && owners.includes(a.code)));
   return makeCategorizer(new Map(usable.map((a) => [a.code, a.id])), knowledge);
 }

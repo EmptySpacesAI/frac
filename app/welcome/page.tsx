@@ -45,7 +45,7 @@ export default async function WelcomePage({ searchParams }: { searchParams: SP }
           <CardDescription>
             {invitations.length > 0
               ? "Join a company below, or set up your own."
-              : "Your books live under it. Connect your bank next, then invite your co-founder from Team."}
+              : "Your books live under it. Connect your bank next, then invite your team or your accountant from Team."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">

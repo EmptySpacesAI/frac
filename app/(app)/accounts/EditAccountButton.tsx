@@ -34,15 +34,20 @@ import { runAction } from "@/lib/runAction";
 import { isFeedBank } from "@/lib/accounts";
 import { updateAccount, deleteAccount } from "./actions";
 import BankAccountField from "./BankAccountField";
+import TaxLineField from "./TaxLineField";
+import { isTaxCategory, type TaxCategory, type TaxForm } from "@/lib/taxForms";
 
 export default function EditAccountButton({
   account,
   reserved,
   mercuryLive,
+  taxForm,
 }: {
   // Only what the dialog edits: the whole row went to the browser for every
   // account on the chart (R-L71).
-  account: Pick<Account, "id" | "code" | "name" | "description" | "isCash" | "type">;
+  account: Pick<Account, "id" | "code" | "name" | "description" | "isCash" | "type" | "taxLine">;
+  /** The company's tax form, for the tax line's options (lib/companyProfile.ts → taxFormOf). */
+  taxForm: TaxForm | null;
   reserved: boolean;
   /** Whether Mercury feeds 1070 yet (lib/settings.ts → mercuryIsLive): until then it's a bank like any other. */
   mercuryLive: boolean;
@@ -52,6 +57,9 @@ export default function EditAccountButton({
   const [name, setName] = useState(account.name);
   const [description, setDescription] = useState(account.description ?? "");
   const [bank, setBank] = useState(account.isCash);
+  const savedTaxLine: TaxCategory | null = isTaxCategory(account.taxLine) ? account.taxLine : null;
+  const [taxLine, setTaxLine] = useState(savedTaxLine);
+  const hasTaxLine = account.type === "INCOME" || account.type === "EXPENSE";
   // A feed's own account is a bank whatever the box says; only an asset
   // someone added can be marked or unmarked.
   const bankEditable = account.type === "ASSET" && !isFeedBank(account, mercuryLive);
@@ -73,6 +81,7 @@ export default function EditAccountButton({
     setName(account.name);
     setDescription(account.description ?? "");
     setBank(account.isCash);
+    setTaxLine(savedTaxLine);
     setError(null);
     setTried(false);
   }
@@ -95,7 +104,14 @@ export default function EditAccountButton({
     startSave(async () => {
       const res = await runAction(
         () =>
-          updateAccount({ id: account.id, code, name, description, ...(bankEditable ? { bank_account: bank } : {}) }),
+          updateAccount({
+            id: account.id,
+            code,
+            name,
+            description,
+            ...(bankEditable ? { bank_account: bank } : {}),
+            ...(hasTaxLine ? { tax_line: taxLine } : {}),
+          }),
         { quiet: true }
       );
       if (!res.ok) {
@@ -201,6 +217,9 @@ export default function EditAccountButton({
           </Field>
 
           {bankEditable && <BankAccountField checked={bank} onChange={setBank} disabled={pending} />}
+          {hasTaxLine && (
+            <TaxLineField type={account.type as "INCOME" | "EXPENSE"} form={taxForm} value={taxLine} onChange={setTaxLine} disabled={pending} />
+          )}
           {reserved && (
             <p id={`${id}-reserved`} className="text-xs text-muted-foreground">
               The bank feeds and the categoriser book to {account.code}, so its code stays and it can&rsquo;t be

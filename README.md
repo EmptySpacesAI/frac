@@ -35,7 +35,7 @@ it to find out.
 - **It's free.** Every feature, every bank feed and every report. No card, no seats, no
   trial that runs out.
 - **It keeps itself.** Transactions arrive twice a day and get filed for you.
-- **It speaks startup.** SAFEs, founder pay, burn and runway are built in.
+- **It fits your business.** Say whether you are a sole proprietor, an LLC, a partnership, an S corp or a C corp, and what you do, and Frac sets up the right accounts with a tax line on each.
 - **Your AI can do the work.** Claude, ChatGPT and Cursor can read your books and help keep
   them.
 - **It's open source.** Read the code, run your own copy, make it yours.
@@ -47,7 +47,7 @@ else? Connect it through **SimpleFIN Bridge** (you pay SimpleFIN about $15 a yea
 charges nothing), or import the file your bank lets you download: QuickBooks (.qbo),
 Quicken (.qfx), OFX or CSV.
 
-It already knows the vendors startups pay, so AWS, Gusto, GitHub and the rest are filed
+It already knows the vendors businesses pay, so AWS, Gusto, GitHub and the rest are filed
 the moment they land. Someone new waits for you. Pick a category once, and Frac remembers
 it.
 
@@ -99,7 +99,7 @@ all here:
 - **A year-end package** for your tax preparer, with the receipts, in one download.
 - **Real double-entry books** underneath, so the numbers add up and stay that way once you
   close the year.
-- **Room for your team.** Bring in a co-founder, or give your accountant view-only access.
+- **Room for your team.** Bring in a partner or a bookkeeper, or give your accountant view-only access.
 
 Frac is cash basis and in US dollars. It doesn't send invoices, run payroll, pay bills or
 file taxes.

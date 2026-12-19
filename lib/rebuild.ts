@@ -13,6 +13,7 @@ import {
   pendingCardLinesFor,
   type BrexCtx,
 } from "@/lib/sync";
+import type { Categorizer } from "@/lib/categorize";
 import { meowCtxFrom, meowLinesFor, type MeowCtx } from "@/lib/syncMeow";
 import { wiseCtxFrom, wiseLinesFor, type WiseCtx } from "@/lib/syncWise";
 import { rampCtxFrom, rampLinesFor, type RampCtx, type RampPayload } from "@/lib/syncRamp";
@@ -29,7 +30,7 @@ import { formatDate } from "@/lib/period";
 // that does it to a whole workspace. Shared with lib/transfers.ts, which
 // re-books the two halves of a transfer when it is unmatched.
 
-export type FeedCtx = { brex: BrexCtx; meow: MeowCtx; wise: WiseCtx; ramp: RampCtx; mercury: MercuryCtx };
+export type FeedCtx = { categorizer: Categorizer; brex: BrexCtx; meow: MeowCtx; wise: WiseCtx; ramp: RampCtx; mercury: MercuryCtx };
 
 /**
  * Every provider's booking context from one read of the chart.
@@ -41,14 +42,38 @@ export async function loadFeedContext(db: WorkspaceDb, opts: { owedToFoundersCen
   // moment its whole history booked (lib/syncMercury.ts) — as in a sync.
   const mercuryCardBooked = !!(await db.workspaceSettings.findFirst({ select: { mercuryCardSince: true } }))?.mercuryCardSince;
   const { accounts, categorizer } = await loadAccountsAndCategorizer(db, opts);
+  // Each bank's context is made when a row of that bank's first asks for it:
+  // Brex's, Meow's and Wise's throw without their own accounts, which a
+  // company that never connected them doesn't have (lib/workspaces.ts →
+  // chartFor), and its statement rows replay without any of them.
+  const once = <T>(make: () => T): (() => T) => {
+    let made: { value: T } | undefined;
+    return () => (made ??= { value: make() }).value;
+  };
+  const brex = once(() => brexCtxFrom(accounts, categorizer));
+  const meow = once(() => meowCtxFrom(accounts, categorizer));
+  // Wise per-currency accounts are allocated during sync, so a rebuild reads
+  // whatever exists rather than creating anything.
+  const wise = once(() => wiseCtxFrom(accounts, categorizer));
+  const ramp = once(() => rampCtxFrom(accounts, categorizer));
+  const mercury = once(() => mercuryCtxFrom(accounts, categorizer, { cardBooked: mercuryCardBooked }));
   return {
-    brex: brexCtxFrom(accounts, categorizer),
-    meow: meowCtxFrom(accounts, categorizer),
-    // Wise per-currency accounts are allocated during sync, so a rebuild reads
-    // whatever exists rather than creating anything.
-    wise: wiseCtxFrom(accounts, categorizer),
-    ramp: rampCtxFrom(accounts, categorizer),
-    mercury: mercuryCtxFrom(accounts, categorizer, { cardBooked: mercuryCardBooked }),
+    categorizer,
+    get brex() {
+      return brex();
+    },
+    get meow() {
+      return meow();
+    },
+    get wise() {
+      return wise();
+    },
+    get ramp() {
+      return ramp();
+    },
+    get mercury() {
+      return mercury();
+    },
   };
 }
 
@@ -98,7 +123,7 @@ function csvLinesForStored(raw: { accountId?: unknown; description?: unknown; am
   if (typeof raw.accountId !== "string" || typeof raw.description !== "string" || typeof raw.amountCents !== "number") {
     throw new Error("A statement row without its account, words or amount.");
   }
-  return statementLines({ description: raw.description, amountCents: raw.amountCents }, raw.accountId, ctx.brex.categorizer);
+  return statementLines({ description: raw.description, amountCents: raw.amountCents }, raw.accountId, ctx.categorizer);
 }
 
 /**
@@ -322,7 +347,7 @@ export async function rebuildJournalEntries(db: WorkspaceDb): Promise<RebuildRes
   // What the categoriser has counted as owed to the founders moves as lines
   // are worked out; a rolled-back chunk or row puts it back before the retry,
   // or its loans and repayments would count twice (re-sweep #2).
-  const categorizer = ctx.brex.categorizer;
+  const categorizer = ctx.categorizer;
   for (let i = 0; i < units.length; i += CHUNK) {
     const chunk = units.slice(i, i + CHUNK);
     const beforeChunk = categorizer.checkpoint();

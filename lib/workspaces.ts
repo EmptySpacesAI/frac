@@ -3,13 +3,24 @@ import { Prisma } from "@prisma/client";
 import { assertRlsInForce, systemDb, scopeTo, type TxClient, type WorkspaceDb } from "@/lib/db";
 import { CASH_ON_HAND_CODE, MERCURY_CHECKING_CODE, NORMAL_BALANCE, TREASURY_CODE, isFeedCashCode, isReservedCode } from "@/lib/accounts";
 import { ensureWorkspaceSettings } from "@/lib/settings";
-import type { AccountType } from "@/lib/types";
 import { BRAND } from "@/lib/brand";
+import { Refused } from "@/lib/result";
+import {
+  ENTITY_TYPES,
+  INDUSTRIES,
+  SMALL_BUSINESS_ACCOUNTS,
+  isEntityType,
+  isIndustry,
+  type ChartAccount,
+  type CompanyProfile,
+} from "@/lib/companyProfile";
+import { DEFAULT_TAX_CATEGORY } from "@/lib/taxForms";
 
-// The chart of accounts every new workspace starts with: a Delaware C-corp
-// running a SaaS business, cash basis — which is every customer, so it is
-// opinionated rather than configurable. No AR/AP (nothing is invoiced from
-// here), no owner's draw (that's an LLC), equity split the way a cap table is.
+// The chart of accounts a company with no business type has: a Delaware C-corp
+// running a SaaS business, cash basis, which is what every company was before
+// 2026-12-19. A company that says what it is gets chartFor() below instead:
+// this chart less the banks it hasn't connected and the cap-table equity, plus
+// what its business type and industry add (lib/companyProfile.ts).
 //
 // The sync code looks several of these up by code (1010, 1020, 1030, 1070,
 // 1090, 1095, 1200, 2000, 2010, 2020, 4100, 4900, 4990, 5900, 6900), the transfer matcher books differences
@@ -26,14 +37,7 @@ import { BRAND } from "@/lib/brand";
 // Bump CHART_VERSION with each addition.
 export const CHART_VERSION = 5;
 
-export const DEFAULT_ACCOUNTS: Array<{
-  code: string;
-  name: string;
-  type: AccountType;
-  description?: string;
-  currency?: string;
-  since?: number;
-}> = [
+export const DEFAULT_ACCOUNTS: ChartAccount[] = [
   { code: "1010", name: "Brex Checking", type: "ASSET", description: "Brex business checking account" },
   { code: "1020", name: "Meow Checking", type: "ASSET", description: "Meow business checking account" },
   // Wise holds one balance per currency. 1030 is the USD balance; other
@@ -82,8 +86,45 @@ export const DEFAULT_ACCOUNTS: Array<{
   { code: "6900", name: "Uncategorized Expense", type: "EXPENSE", description: "Default bucket for unmapped txns" },
 ];
 
+// A bank's own accounts. A company with a business type gets them when it
+// connects that bank (lib/syncWorkspace.ts → FEED_ACCOUNT_CODES), not before:
+// a restaurant's chart doesn't open with five banks it has never heard of.
+const FEED_ONLY_CODES = new Set(["1010", "1020", "1030", "1070", "1090", "1095", "2000", "2010", "2020"]);
+// The cap table and the founders' pay: each business type brings its own.
+const OWNER_CODES = new Set(["3000", "3100", "3200", "5210"]);
+
+/** The stored profile, or null for a company that hasn't said what it is. */
+export function profileOf(s: { entityType: string | null; industry: string | null } | null | undefined): CompanyProfile | null {
+  if (!s || !isEntityType(s.entityType)) return null;
+  return { entityType: s.entityType, industry: isIndustry(s.industry) ? s.industry : "OTHER" };
+}
+
+/**
+ * The chart a company starts with. Later layers replace earlier ones by code:
+ * the accounts every company has, what any small business adds, its
+ * industry's, then its business type's (a nonprofit is its own industry).
+ */
+export function chartFor(profile: CompanyProfile | null): ChartAccount[] {
+  const withTaxLine = (a: ChartAccount): ChartAccount =>
+    a.taxLine || !DEFAULT_TAX_CATEGORY[a.code] ? a : { ...a, taxLine: DEFAULT_TAX_CATEGORY[a.code] };
+  if (!profile) return DEFAULT_ACCOUNTS.map(withTaxLine);
+  const byCode = new Map<string, ChartAccount>();
+  const layers = [
+    DEFAULT_ACCOUNTS.filter((a) => !FEED_ONLY_CODES.has(a.code) && !OWNER_CODES.has(a.code)),
+    SMALL_BUSINESS_ACCOUNTS,
+    profile.entityType === "NONPROFIT" ? [] : INDUSTRIES[profile.industry].accounts,
+    ENTITY_TYPES[profile.entityType].accounts,
+  ];
+  for (const layer of layers) {
+    // A replaced account keeps the version that first added its code, so the
+    // top-up below treats it as the same account.
+    for (const a of layer) byCode.set(a.code, { since: byCode.get(a.code)?.since, ...a });
+  }
+  return [...byCode.values()].map(withTaxLine).sort((a, b) => a.code.localeCompare(b.code));
+}
+
 // Rows for createMany. No workspaceId: the column defaults to the scoped one.
-function defaultAccountRows(accounts = DEFAULT_ACCOUNTS) {
+function defaultAccountRows(accounts: ChartAccount[]) {
   return accounts.map((a) => ({
     code: a.code,
     name: a.name,
@@ -91,6 +132,7 @@ function defaultAccountRows(accounts = DEFAULT_ACCOUNTS) {
     normalBalance: NORMAL_BALANCE[a.type],
     description: a.description,
     currency: a.currency ?? "USD",
+    taxLine: a.taxLine ?? null,
     isCash:
       a.type === "ASSET" &&
       (isFeedCashCode(a.code) || a.code === TREASURY_CODE || a.code === MERCURY_CHECKING_CODE || a.code === CASH_ON_HAND_CODE),
@@ -107,8 +149,8 @@ function defaultAccountRows(accounts = DEFAULT_ACCOUNTS) {
  */
 export async function ensureDefaultAccounts(db: WorkspaceDb): Promise<void> {
   await ensureWorkspaceSettings(db);
-  const settings = await db.workspaceSettings.findFirstOrThrow({ select: { chartVersion: true } });
-  const due = DEFAULT_ACCOUNTS.filter((a) => isReservedCode(a.code) || (a.since ?? 0) > settings.chartVersion);
+  const settings = await db.workspaceSettings.findFirstOrThrow({ select: { chartVersion: true, entityType: true, industry: true } });
+  const due = chartFor(profileOf(settings)).filter((a) => isReservedCode(a.code) || (a.since ?? 0) > settings.chartVersion);
   await db.account.createMany({ data: defaultAccountRows(due), skipDuplicates: true });
   if (settings.chartVersion < CHART_VERSION) {
     await db.workspaceSettings.updateMany({ data: { chartVersion: CHART_VERSION } });
@@ -121,7 +163,7 @@ export async function ensureDefaultAccounts(db: WorkspaceDb): Promise<void> {
  * only when the seed next runs on deploy.
  */
 export async function ensureDefaultAccountCodes(db: WorkspaceDb, codes: string[]): Promise<void> {
-  const data = defaultAccountRows().filter((a) => codes.includes(a.code));
+  const data = defaultAccountRows(chartFor(null)).filter((a) => codes.includes(a.code));
   await db.account.createMany({ data, skipDuplicates: true });
 }
 
@@ -284,6 +326,8 @@ export async function createWorkspace(input: {
   slug?: string;
   ownerEmail: string;
   ownerUserId?: string;
+  /** What the company is; without it, the chart every company had before business types. */
+  profile?: CompanyProfile;
 }): Promise<{ id: string; slug: string; owner: "member" | "invited" }> {
   const name = input.name.trim();
   const badName = companyNameError(name);
@@ -312,7 +356,7 @@ export async function createWorkspace(input: {
 }
 
 async function createWorkspaceOnce(
-  input: { slug?: string; ownerEmail: string; ownerUserId?: string },
+  input: { slug?: string; ownerEmail: string; ownerUserId?: string; profile?: CompanyProfile },
   name: string,
   randomSlug: boolean
 ): Promise<{ id: string; slug: string; owner: "member" | "invited" }> {
@@ -341,9 +385,88 @@ async function createWorkspaceOnce(
       owner = "invited";
     }
     await scopeTo(tx, workspace.id);
-    await tx.account.createMany({ data: defaultAccountRows(), skipDuplicates: true });
-    await tx.workspaceSettings.create({ data: { workspaceId: workspace.id, chartVersion: CHART_VERSION } });
+    await tx.account.createMany({ data: defaultAccountRows(chartFor(input.profile ?? null)), skipDuplicates: true });
+    await tx.workspaceSettings.create({
+      data: {
+        workspaceId: workspace.id,
+        chartVersion: CHART_VERSION,
+        entityType: input.profile?.entityType ?? null,
+        industry: input.profile?.industry ?? null,
+      },
+    });
     return { id: workspace.id, slug: workspace.slug, owner };
+  });
+}
+
+// Codes that mean the same thing on every chart, under a different name: what
+// an owner is owed, what they put in and take out, prior years' profit, sales,
+// owner pay, business taxes. Changing what a company is renames these even
+// with history in them. Any other code a new chart wants that is already
+// taken with history is left as it is.
+const SAME_ROLE_CODES = new Set(["2600", "3000", "3050", "3900", "4000", "5210", "5850"]);
+
+/** Every name a chart of ours gives each code: an account still wearing one was never renamed by a person. */
+function ourNamesByCode(): Map<string, Set<string>> {
+  const names = new Map<string, Set<string>>();
+  const add = (a: ChartAccount) => names.set(a.code, (names.get(a.code) ?? new Set()).add(a.name));
+  [DEFAULT_ACCOUNTS, SMALL_BUSINESS_ACCOUNTS, ...Object.values(INDUSTRIES).map((i) => i.accounts), ...Object.values(ENTITY_TYPES).map((e) => e.accounts)]
+    .flat()
+    .forEach(add);
+  return names;
+}
+
+/**
+ * Says what a company is, or changes it: saves the profile and brings the
+ * chart up to it. Adds the accounts the new chart has and this one lacks, and
+ * renames an account of ours to its new name when a person never renamed it
+ * and it is either unused (no line, and no rule filing to it) or one of
+ * SAME_ROLE_CODES, which keeps the tax line it has. Never removes an
+ * account, never touches one a person named, never moves a transaction.
+ */
+export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile): Promise<{ added: number; renamed: number }> {
+  return db.$tx(async (tx) => {
+    await tx.workspaceSettings.updateMany({ data: { entityType: profile.entityType, industry: profile.industry } });
+    const chart = chartFor(profile);
+    const existing = new Map(
+      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, _count: { select: { lines: true, rules: true } } } })).map((a) => [a.code, a])
+    );
+    const ours = ourNamesByCode();
+    // An owner's transfers book to this type's owner accounts by code. One of
+    // the company's own already there (its "3050 Preferred Stock") would take
+    // them, so the change waits until that account has another code.
+    const { ownerIn, ownerOut } = ENTITY_TYPES[profile.entityType];
+    for (const code of new Set([ownerIn, ownerOut])) {
+      const have = existing.get(code);
+      const want = chart.find((a) => a.code === code);
+      if (have && want && (have.type !== want.type || !ours.get(code)?.has(have.name))) {
+        throw new Refused(
+          `${code} is “${have.name}”, an account of your own, and ${ENTITY_TYPES[profile.entityType].label.toLowerCase()} books ${ENTITY_TYPES[profile.entityType].owner}'s money to ${code} ${want.name}. Give yours another code on the Chart of accounts, then set the business type.`
+        );
+      }
+    }
+    let renamed = 0;
+    for (const a of chart) {
+      const have = existing.get(a.code);
+      if (!have || have.name === a.name || have.type !== a.type || !ours.get(a.code)?.has(have.name)) continue;
+      const sameRole = SAME_ROLE_CODES.has(a.code);
+      // A rule that files to it is use, as a line is: renamed to another
+      // account, it would take that counterparty's next charge with it.
+      if (have._count.lines + have._count.rules > 0 && !sameRole) continue;
+      await tx.account.update({
+        where: { id: have.id },
+        data: {
+          name: a.name,
+          description: a.description ?? null,
+          // Every chart gives a same-role account the same tax line, so one
+          // that differs, or is cleared, is a person's and stays.
+          taxLine: sameRole ? have.taxLine : (a.taxLine ?? have.taxLine),
+        },
+      });
+      renamed++;
+    }
+    const missing = chart.filter((a) => !existing.has(a.code));
+    const { count: added } = await tx.account.createMany({ data: defaultAccountRows(missing), skipDuplicates: true });
+    return { added, renamed };
   });
 }
 

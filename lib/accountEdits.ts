@@ -19,6 +19,7 @@ import { mercuryIsLive } from "@/lib/settings";
 import { RAMP_SOURCES } from "@/lib/feedSigns";
 import type { Result } from "@/lib/result";
 import { BRAND } from "@/lib/brand";
+import { TAX_CATEGORIES, TAX_CATEGORY_KEYS, type TaxCategory } from "@/lib/taxForms";
 
 // Edits to the chart of accounts: add one, rename or re-code one, remove one.
 // Shared by the Accounts page's server actions and the MCP tools, so the
@@ -36,12 +37,33 @@ const BankAccount = z
       "counts as cash — cash on hand, runway, the cash-flow statement — and money can be paid from it by hand."
   );
 
+const TaxLine = z
+  .enum(TAX_CATEGORY_KEYS)
+  .nullable()
+  .optional()
+  .describe(
+    "For an income or expense account: its tax category, which the company's tax form puts a line to. One of: " +
+      TAX_CATEGORY_KEYS.map((k) => `${k} (${TAX_CATEGORIES[k].label}, ${TAX_CATEGORIES[k].kind.toLowerCase()})`).join("; ") +
+      ". null for none."
+  );
+
+/** Why this account can't carry this tax category, or null when it can. */
+function taxLineProblem(type: string, taxLine: TaxCategory | null | undefined): string | null {
+  if (!taxLine) return null;
+  if (type !== "INCOME" && type !== "EXPENSE") return "Only income and expense accounts have a tax line.";
+  if (TAX_CATEGORIES[taxLine].kind !== type) {
+    return `“${TAX_CATEGORIES[taxLine].label}” is ${TAX_CATEGORIES[taxLine].kind === "INCOME" ? "an income" : "an expense"} line, and this is ${type === "INCOME" ? "an income" : "an expense"} account.`;
+  }
+  return null;
+}
+
 export const CreateAccountInput = z.object({
   code: AccountCode,
   name: z.string().trim().min(1).max(80),
   type: z.enum(ACCOUNT_TYPES),
   description: z.string().trim().max(200).optional(),
   bank_account: BankAccount,
+  tax_line: TaxLine,
 });
 
 export const UpdateAccountInput = z.object({
@@ -50,6 +72,7 @@ export const UpdateAccountInput = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(200).optional().nullable(),
   bank_account: BankAccount,
+  tax_line: TaxLine,
 });
 
 // The chart's ranges, by first digit. 7000s–9000s are left free.
@@ -106,6 +129,8 @@ export async function createAccount(db: WorkspaceDb, input: z.infer<typeof Creat
   if (input.bank_account && type !== "ASSET") {
     return { ok: false, error: "Only an asset can be a bank account. A card is a liability." };
   }
+  const taxProblem = taxLineProblem(type, input.tax_line);
+  if (taxProblem) return { ok: false, error: taxProblem };
 
   try {
     await db.account.create({
@@ -116,6 +141,7 @@ export async function createAccount(db: WorkspaceDb, input: z.infer<typeof Creat
         normalBalance: NORMAL_BALANCE[type],
         description: description || null,
         isCash: type === "ASSET" && input.bank_account === true,
+        taxLine: input.tax_line ?? null,
       },
     });
   } catch (e) {
@@ -176,6 +202,9 @@ export async function updateAccount(db: WorkspaceDb, input: z.infer<typeof Updat
     }
   }
 
+  const taxProblem = taxLineProblem(existing.type, input.tax_line);
+  if (taxProblem) return { ok: false, error: taxProblem };
+
   try {
     await db.account.update({
       where: { id: input.id },
@@ -184,6 +213,8 @@ export async function updateAccount(db: WorkspaceDb, input: z.infer<typeof Updat
         name: input.name,
         description: input.description || null,
         ...(input.bank_account !== undefined && existing.type === "ASSET" ? { isCash: input.bank_account } : {}),
+        // Left out, it stays as it is; null clears it.
+        ...(input.tax_line !== undefined ? { taxLine: input.tax_line } : {}),
       },
     });
   } catch (e) {

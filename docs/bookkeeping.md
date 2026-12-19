@@ -77,15 +77,63 @@ learned is on Rules, where a wrong click can be forgotten
 
 ## The books, beyond the feeds
 
-Cash basis, calendar fiscal year, one reporting currency — every customer is a
-Delaware C-corp running a SaaS business, so none of that is configurable. What
-the bank feeds cannot carry is written by hand, and the year is closed once it
-is filed.
+Cash basis, calendar fiscal year, one reporting currency. What the bank feeds
+cannot carry is written by hand, and the year is closed once it is filed.
+
+### What kind of business it is
+
+A company says how it is taxed (its **business type**) and what it does (its
+**industry**) when it is created, and an owner can change either under Settings.
+The data is `lib/companyProfile.ts`; `lib/workspaces.ts → chartFor` builds the
+chart from it; `pnpm run verify:company` holds all of it.
+
+| Business type | Tax form | An owner's money in | An owner's money out |
+|---|---|---|---|
+| Sole proprietor; LLC, one owner | Schedule C | `3000` contributions | `3050` draws |
+| LLC, several owners; Partnership | Form 1065 | `3000` contributions | `3050` distributions |
+| S corporation | Form 1120-S | `2600` a loan to the company | repays `2600`, then `3050` distributions |
+| C corporation | Form 1120 | `2600` a loan to the company | repays `2600`, then `5210` officer pay |
+| Nonprofit | Form 990 (no tax lines) | `2600` | `5210` |
+
+- **The chart.** The accounts every company has, what any small business adds
+  (rent, utilities, vehicles, loans), the industry's (a restaurant's food cost and
+  tips payable, a shop's inventory, a landlord's deposits held), then the business
+  type's owner accounts. Industries: professional services, trades and
+  construction, restaurants, retail, clinics, cannabis, real estate, or a general
+  chart. A bank's own accounts (Brex, Meow, Wise, Ramp, Mercury) arrive when that
+  bank is connected, not before.
+- **An owner's money.** The owners are the company's Owner members, matched by the
+  name on a bank transfer. Only a corporation pays an owner a salary from a plain
+  transfer; anywhere else money out is a draw or a distribution, which is equity
+  and never an expense. A partner's guaranteed payment, or an S corporation
+  officer's pay outside payroll, is filed to `5210` by hand. That teaches no
+  rule: the next transfer to them is still a draw until someone says otherwise.
+- **A vendor before the owner's name.** Where an owner's money is equity (every
+  type but a C corporation and a nonprofit), a row the vendor table knows is that
+  vendor's even when it carries the owner's name: a sole proprietor's Stripe
+  payout names them, and is a sale.
+- **The 1099 list** (Year-end) reads `5300`, `5800` and every account on the
+  contract-labor or professional-services tax line, so a trade's `6010
+  Subcontractors` is on it.
+- **Tax lines.** Each income and expense account carries a tax category
+  (`Account.taxLine`, "advertising"), not a line number: `lib/taxForms.ts` puts
+  the line of the company's own form to it, read off the IRS forms themselves
+  (Schedule C, 1065 and 1120-S for 2026, 1120 for 2025). Edit it on the Chart of
+  accounts. A sole-proprietor landlord files Schedule E, which isn't covered: the
+  lines shown are Schedule C's.
+- **Changing it** adds the accounts the new chart has and renames ours where a
+  person never renamed them: always for the accounts that mean the same on every
+  chart (`2600`, `3000`, `3050`, `3900`, `4000`, `5210`, `5850`), which keep the
+  tax line they have, otherwise only when the account is unused: no entry on it,
+  and no rule filing to it. Nothing is removed and no transaction moves.
+- **A company from before business types** (2026-12-19) has none until an owner
+  sets one. It keeps the chart and the rules it had: a Delaware C-corp startup's,
+  with an owner's money in as `2600` and out as `5210`.
 
 - **Add transaction** (Transactions) — money out or in, how much, what for, and
-  whether the company or a founder paid. A founder paying personally
-  (incorporation, the registered agent, the domain, before a bank existed) lands
-  in `2600 Due to Founders` until the company pays it back. Creates a `MANUAL`
+  whether the company or an owner paid. An owner paying personally
+  (a filing fee, supplies, the domain, before a bank existed) lands
+  in `2600` (Due to Owner, Due to Shareholders… by business type) until the company pays it back. Creates a `MANUAL`
   transaction with its entry (`lib/manual.ts → addTransaction`; the server
   action is a thin caller), so it shows up in the list like everything else and
   can be deleted outright (no feed to keep it out of, so no tombstone).

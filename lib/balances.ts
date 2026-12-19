@@ -14,6 +14,8 @@ export type AccountBalance = {
   /** A bank account (lib/accounts.ts → isCashAccount). */
   isCash: boolean;
   isArchived: boolean;
+  /** Its tax category (lib/taxForms.ts), for an income or expense account that has one. */
+  taxLine: string | null;
   debitCents: number;
   creditCents: number;
   // Signed using normal-balance convention.
@@ -183,6 +185,7 @@ export async function windowedBalances(
         currency: a.currency,
         isCash: a.isCash,
         isArchived: a.isArchived,
+        taxLine: a.taxLine,
         debitCents,
         creditCents,
         signedCents: signedBalanceCents(t, debitCents, creditCents),

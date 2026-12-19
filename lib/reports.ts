@@ -157,8 +157,20 @@ export async function paymentsByPayee(
   db: TenantDb,
   from: Date,
   to: Date,
-  codes: string[] = PAYEE_ACCOUNT_CODES
+  given?: string[]
 ): Promise<PayeeTotal[]> {
+  // The default chart's two, and any account a chart or a person put on the
+  // contract-labor or professional-services tax line (a trade's 6010
+  // Subcontractors): its code alone says nothing, 6010 being Beverage Cost
+  // on a restaurant's chart.
+  const codes =
+    given ??
+    [
+      ...new Set([
+        ...PAYEE_ACCOUNT_CODES,
+        ...(await db.account.findMany({ where: { taxLine: { in: ["contract_labor", "legal_professional"] } }, select: { code: true } })).map((a) => a.code),
+      ]),
+    ];
   // A reclassification's correcting entry (and a reversal of one) is dated
   // the day it was booked, and has no transaction of its own: it belongs to the
   // payment it moves — that payee, and that payment's year. Counted by its own
@@ -428,6 +440,7 @@ export async function trialBalance(db: TenantDb, asOf: Date): Promise<TrialBalan
         currency: "USD",
         isCash: false,
         isArchived: false,
+        taxLine: null,
         debitCents: priorPnlNet > 0 ? priorPnlNet : 0,
         creditCents: priorPnlNet < 0 ? -priorPnlNet : 0,
         signedCents: -priorPnlNet,

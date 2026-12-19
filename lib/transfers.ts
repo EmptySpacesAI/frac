@@ -444,7 +444,7 @@ export async function unpairTransfer(db: WorkspaceDb, txnId: string): Promise<Pa
         // categoriser's pick, never the bank itself.
         const lines: JournalLineInput[] =
           h.source === "MANUAL"
-            ? statementLines(h, (h.amountCents > 0 ? debitBank : creditBank).accountId, ctx.brex.categorizer)
+            ? statementLines(h, (h.amountCents > 0 ? debitBank : creditBank).accountId, ctx.categorizer)
             : feedLinesFor(h, ctx);
         const je = await createJournalEntry({ date: h.date, memo: h.description, lines }, tx);
         const r = await tx.transaction.updateMany({

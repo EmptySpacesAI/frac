@@ -972,8 +972,8 @@ async function main() {
   check("books that begin after the window cover none of it", coveredMonths(q3, new Date(2026, 9, 2)) === 0);
   // The card balance is spending burn already counted (S5).
   const owed = cardOwedCents([
-    { id: "c", code: "2000", name: "Brex Card", description: null, type: "LIABILITY", currency: "USD", isCash: false, isArchived: false, debitCents: 0, creditCents: 4_000_000, signedCents: 4_000_000 },
-    { id: "d", code: "2600", name: "Due to Founders", description: null, type: "LIABILITY", currency: "USD", isCash: false, isArchived: false, debitCents: 0, creditCents: 50_000, signedCents: 50_000 },
+    { id: "c", code: "2000", name: "Brex Card", description: null, type: "LIABILITY", currency: "USD", isCash: false, isArchived: false, taxLine: null, debitCents: 0, creditCents: 4_000_000, signedCents: 4_000_000 },
+    { id: "d", code: "2600", name: "Due to Founders", description: null, type: "LIABILITY", currency: "USD", isCash: false, isArchived: false, taxLine: null, debitCents: 0, creditCents: 50_000, signedCents: 50_000 },
   ]);
   check("what's owed on the cards counts, a founder loan doesn't", owed === 4_000_000, String(owed));
   check("$100k cash, $40k on the card, $20k/mo burn is 3 months, not 5", formatRunway(runwayFor(10_000_000 - owed, 2_000_000)) === "3.0 mo");

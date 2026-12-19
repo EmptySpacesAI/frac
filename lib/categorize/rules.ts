@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { TenantDb } from "@/lib/db";
 import { MERCURY_CHECKING_CODE, RAMP_CARD_CODE, UNCATEGORIZED_CODES, isFeedBank } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
-import { DUE_TO_FOUNDERS_CODE, FOUNDER_COMPENSATION_CODE, namesAFounder, type Direction } from "./decide";
-import { loadFounders } from "./index";
+import { namesAFounder, ownerDecidedCodes, type Direction } from "./decide";
+import { loadFounders, ownerCodesOf } from "./index";
 import { GENERIC_WORDS, merchantKey, normalizeText } from "./normalize";
 import { directionOf } from "@/lib/feedSigns";
 import { lockFreeLines } from "@/lib/journal";
@@ -100,7 +100,7 @@ export async function learnFromRecategorization(
   }
 
   if (
-    (target.code === DUE_TO_FOUNDERS_CODE || target.code === FOUNDER_COMPENSATION_CODE) &&
+    ownerDecidedCodes(ownerCodesOf((await tx.workspaceSettings.findFirst({ select: { entityType: true } }))?.entityType)).includes(target.code) &&
     namesAFounder(transaction.description, await loadFounders(workspaceId))
   ) {
     return {

@@ -4,7 +4,10 @@ import { createContext, useContext, useId, useMemo, useRef, useState, useTransit
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
-import { deleteCompany, renameCompany, setTimeZone } from "@/app/(app)/workspaceActions";
+import { deleteCompany, renameCompany, setBusinessType, setTimeZone } from "@/app/(app)/workspaceActions";
+import CompanyKindFields from "@/components/CompanyKindFields";
+import { FieldGroup } from "@/components/ui/field";
+import { profileLabel, type CompanyProfile } from "@/lib/companyProfile";
 import { TIME_ZONES } from "@/lib/period";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import ThemeToggle from "@/components/ThemeToggle";
@@ -40,10 +43,13 @@ export function SettingsDialogProvider({
   workspace,
   isOwner,
   timeZone,
+  profile,
   children,
 }: {
   workspace: { id: string; name: string };
   isOwner: boolean;
+  /** What the company is (lib/workspaces.ts → profileOf); null when it hasn't said. */
+  profile: CompanyProfile | null;
   /** The company's IANA zone (lib/settings.ts → companyTimeZone). */
   timeZone: string;
   children: React.ReactNode;
@@ -81,6 +87,8 @@ export function SettingsDialogProvider({
           <Separator />
           {/* Mounted per open, so the field starts from the saved name. */}
           <CompanyName workspaceId={workspace.id} name={workspace.name} isOwner={isOwner} />
+          <Separator />
+          <CompanyKind workspaceId={workspace.id} profile={profile} isOwner={isOwner} />
           <Separator />
           <CompanyTimeZone workspaceId={workspace.id} timeZone={timeZone} isOwner={isOwner} />
           <Separator />
@@ -183,6 +191,54 @@ function CompanyName({ workspaceId, name, isOwner }: { workspaceId: string; name
  * Deletes the company for good (S64). Behind a typed name, with the export
  * pointed out first: nothing can bring the books back.
  */
+/**
+ * What the company is. Saved with a button, not on change: it adds accounts
+ * to the chart and changes where an owner's money books.
+ */
+function CompanyKind({ workspaceId, profile, isOwner }: { workspaceId: string; profile: CompanyProfile | null; isOwner: boolean }) {
+  const [entityType, setEntityType] = useState(profile?.entityType ?? null);
+  const [industry, setIndustry] = useState(profile?.industry ?? null);
+  const [pending, start] = useTransition();
+  const ready = !!entityType && (entityType === "NONPROFIT" || !!industry);
+  const changed = entityType !== (profile?.entityType ?? null) || (entityType !== "NONPROFIT" && industry !== (profile?.industry ?? null));
+
+  function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (pending || !ready || !changed) return;
+    start(async () => {
+      const r = await runAction(() => setBusinessType(workspaceId, { entityType, industry: industry ?? "OTHER" }));
+      if (r.ok) toast.success(r.message);
+    });
+  }
+
+  if (!isOwner) {
+    return (
+      <Row label="Business type" hint="Sets the owner's accounts and the tax form. An owner can change it.">
+        <span className="text-sm text-muted-foreground">{profile ? profileLabel(profile) : "Not set"}</span>
+      </Row>
+    );
+  }
+  return (
+    <form onSubmit={save} className="space-y-4 px-6 py-5">
+      <div>
+        <div className="text-sm font-medium">Business type</div>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {profile
+            ? "Changing it adds the accounts the new kind of business uses and renames the owner's accounts. Nothing is removed and no transaction moves."
+            : "Not set yet. Setting it adds the owner's accounts and your industry's, and lines the books up with your tax form."}
+        </p>
+      </div>
+      <FieldGroup className="gap-4">
+        <CompanyKindFields entityType={entityType} industry={industry} onEntityType={setEntityType} onIndustry={setIndustry} />
+      </FieldGroup>
+      <Button type="submit" size="sm" disabled={!ready || !changed} aria-disabled={pending}>
+        {pending && <Spinner />}
+        Save
+      </Button>
+    </form>
+  );
+}
+
 function DeleteCompany({ workspaceId, name }: { workspaceId: string; name: string }) {
   const id = useId();
   const [confirming, setConfirming] = useState(false);

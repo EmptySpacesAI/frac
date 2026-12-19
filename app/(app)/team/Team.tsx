@@ -274,7 +274,7 @@ export default function TeamCard({
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="cofounder@company.com"
+                placeholder="name@company.com"
                 autoComplete="off"
                 required
               />

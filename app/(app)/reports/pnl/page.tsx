@@ -49,8 +49,8 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
 
       <ReportIntro>
         What the company earned against what it spent over the period. Cash
-        basis. Money raised — SAFEs, founder top-ups — is on the balance
-        sheet, not here.
+        basis. Money an owner or an investor puts in, and what an owner draws
+        out, is on the balance sheet, not here.
       </ReportIntro>
 
       {byMonth ? (
