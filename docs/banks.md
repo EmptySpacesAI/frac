@@ -99,7 +99,7 @@ paying bank — Ramp books its own card in full from three of its feeds:
   every feed's. Declines are left out.
 - **payments** — `/transfers`, source `RAMP_PAYMENT`: DR `2010` / CR `1095 Ramp Payments
   Clearing`, described as from the bank Ramp names. They are transfer halves (charges are
-  not), so once the paying bank is connected — or its CSV statement imported — its
+  not), so once the paying bank is connected — or its statement imported — its
   outflow pairs with them after the sync and the clearing line goes: same amount, within
   a week (Ramp dates the ACH pull, the bank its posting), and only an outflow whose
   description names Ramp, so a same-amount wire to anyone else is never taken for one.
@@ -202,7 +202,7 @@ Mercury token gone, to be made and pasted again.
 (connected, or its rows booked) it is a bank like any other — Mercury statements import
 onto it, and when the feed connects it books from the day after the last one. A company's
 own account at 1070, an opening balance or journal entry on it, or Mercury history on
-another bank account (a CSV import) stops the connection with a sentence saying so
+another bank account (a statement import) stops the connection with a sentence saying so
 (`mercuryAccountsProblem`); a token from another Mercury organization than the one
 already booked is refused, at the paste and at every sync. Once Mercury has booked,
 1070 keeps its code and "Mercury" in its name. `docs/mercury/` has the

@@ -106,17 +106,29 @@ is filed.
   transaction, a deleted feed entry, and anything dated inside the closed period —
   exactly as it is. Each entry is replaced atomically, keeping its `createdAt`.
 - **A bank without a feed** (SVB, Chase): add it on the Chart of accounts as
-  an asset marked as a bank, then **Import statement** on its page — a CSV with a header
-  row naming a date, a description and an amount (or debit and credit) column
-  (`lib/csvImport.ts`, `/api/statements`, `import_bank_statement`). Rows book like feed
-  rows (`source: "CSV"`): categorised by the rules and the vendor table, paired with
-  transfers, replayed by a rebuild. Each row's id is the account, day, amount and words
-  plus its repeat count in the file, so overlapping statements add nothing twice;
-  failed, cancelled and pending rows are left out, and so is the closed period.
+  an asset marked as a bank, then **Import statement** on its page — the bank's own
+  download (OFX, Quicken's .qfx, QuickBooks Web Connect's .qbo; `lib/ofx.ts`), or a CSV
+  with a header row naming a date, a description and an amount (or debit and credit)
+  column (`lib/csvImport.ts`, `/api/statements`, `import_bank_statement`). The file is
+  told by what it holds, not its name. Rows book like feed rows (`source: "CSV"`, for
+  either kind): categorised by the rules and the vendor table, paired with transfers,
+  replayed by a rebuild. A CSV row's id is the account, day, amount and words plus its
+  repeat count in the file; an OFX row's is the bank's own id for it (FITID) with the
+  day and amount. Overlapping statements add nothing twice, and neither does the same
+  month imported once as a CSV and once as a QBO: a new row is taken as already there
+  while the other kind of file has an unclaimed row of that day and amount on the
+  account. A bank that renumbers its rows in every download is covered the same way:
+  a new OFX row is there already when the account has an OFX row of that day, amount
+  and words that the file doesn't name by id. Failed, cancelled and pending rows are left out, and so is the closed
+  period. One account per file; a credit card's file and a non-USD one are refused, and
+  a row in a currency of its own in a USD file is counted unreadable, not booked.
   Slashed dates read the way the whole file says: a first number over 12 makes every
   date day first, a second over 12 month first, a file that says both is refused, and
   one that never says reads the US way. An import holds the sync lease, so it never runs
   beside a sync or another import, and past 40 s it carries on in the background.
+- **Cash.** `1080 Cash on Hand` is the till and petty cash: add a cash sale or a petty
+  cash purchase by hand with it as the account the money moved through, and file a
+  cash withdrawal from the bank to it.
 - **Added by hand, then imported.** A transaction typed in on a bank that has a feed,
   which the feed later imports too (same bank, amount and direction, within three
   days, one candidate each way), is flagged "The bank has this too" and counted on the

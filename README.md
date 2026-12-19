@@ -43,7 +43,8 @@ it to find out.
 ## Connect your bank. Frac files the rest.
 
 Frac pulls in transactions from **Mercury, Brex, Ramp, Meow and Wise**. Bank somewhere
-else? Import its CSV statements.
+else? Import the file your bank lets you download: QuickBooks (.qbo), Quicken (.qfx), OFX or
+CSV.
 
 It already knows the vendors startups pay, so AWS, Gusto, GitHub and the rest are filed
 the moment they land. Someone new waits for you. Pick a category once, and Frac remembers

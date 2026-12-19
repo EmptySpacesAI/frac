@@ -60,6 +60,12 @@ export const WISE_CLEARING_CODE = "1090";
 // account (isCash) so a sweep into T-bills is neither burn nor investing (S12).
 export const TREASURY_CODE = "1200";
 
+// Notes and coins: the till, the petty cash box. A cash sale or a petty cash
+// purchase is added by hand with this as where the money moved; taking cash
+// out of the bank is that bank row filed here. Seeded as cash (isCash), since
+// it is, and not reserved: a company that never holds cash may delete it.
+export const CASH_ON_HAND_CODE = "1080";
+
 // The Ramp card, and where Ramp's own record of each payment onto it lands.
 // Ramp is paid from a bank outside Ramp — for most of our companies one Frac
 // doesn't see yet — so the card side books every payment DR 2010 / CR 1095,
