@@ -15,11 +15,14 @@ export default function AsOfPicker({
   date,
   activePreset,
   today,
+  fiscalStart,
 }: {
   date: Date;
   activePreset: AsOfPresetId;
   /** The company's today, "YYYY-MM-DD" (lib/companyClock.ts → companyNow): what the presets count from. */
   today: string;
+  /** The month the fiscal year starts in (lib/settings.ts → fiscalStartMonth): where "Year end" falls. */
+  fiscalStart: number;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -43,7 +46,7 @@ export default function AsOfPicker({
         // midnight, put each a day off and left none pressed. Through a local
         // midnight and back, so the browser's zone can't move the day.
         onValueChange={(v) =>
-          v && go(calendarDay(asOfPresetDate(v as Exclude<AsOfPresetId, null>, parseInputDate(today) ?? new Date())))
+          v && go(calendarDay(asOfPresetDate(v as Exclude<AsOfPresetId, null>, parseInputDate(today) ?? new Date(), fiscalStart)))
         }
         aria-label="As of"
         className="flex-wrap"

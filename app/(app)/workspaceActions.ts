@@ -1,5 +1,6 @@
 "use server";
 
+import { FISCAL_MONTHS } from "@/lib/fiscalYear";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -12,7 +13,7 @@ import {
 } from "@/lib/auth/workspace";
 import { requireSession } from "@/lib/auth/session";
 import { safeNextPath } from "@/lib/auth/constants";
-import { companyNameError, deleteUserAccount, deleteWorkspace, renameWorkspace, setCompanyProfile } from "@/lib/workspaces";
+import { companyNameError, deleteUserAccount, deleteWorkspace, renameWorkspace, setCompanyProfile, setFiscalYearStart } from "@/lib/workspaces";
 import { CompanyProfileInput, profileLabel } from "@/lib/companyProfile";
 import { revalidateBooks } from "@/lib/cache";
 import { Refused } from "@/lib/result";
@@ -102,6 +103,33 @@ export async function setTimeZone(
   await noteWeb(ws.ctx, "Changed the time zone", raw);
   revalidatePath("/", "layout");
   return { ok: true, message: `Time zone set to ${raw.replace(/_/g, " ")}.` };
+}
+
+/**
+ * The month the company's fiscal year starts in (Settings). Owners only. No
+ * entry changes: the statements close the books at each year end themselves
+ * (lib/reports.ts), so they close them at the new one from the next load.
+ */
+export async function setFiscalYear(
+  workspaceId: string,
+  raw: unknown
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, "Only an owner can change the fiscal year.");
+  if (!ws.ok) return ws;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 12) {
+    return { ok: false, error: "Pick a month from the list." };
+  }
+  try {
+    await setFiscalYearStart(ws.ctx.db, raw);
+  } catch (e) {
+    if (e instanceof Refused) return { ok: false, error: e.message };
+    throw e;
+  }
+  const month = FISCAL_MONTHS[raw - 1].name;
+  await noteWeb(ws.ctx, "Changed the fiscal year", `Starts in ${month}`);
+  revalidateBooks();
+  revalidatePath("/", "layout");
+  return { ok: true, message: `The fiscal year now starts on ${month} 1.` };
 }
 
 /**

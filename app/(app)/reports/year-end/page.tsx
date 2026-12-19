@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { fiscalYearDays, fiscalYearLabel, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
+import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { Download } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
@@ -33,15 +35,17 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const { db, workspace, role } = await requireWorkspace();
   const sp = single(await searchParams);
   // The company's clock: which year is this one, and its today (R-M17).
-  // Calendar fiscal years — every customer. The years the books cover, from
-  // the first entry's to this one (to date), most recent six; default to the
-  // last full one, or this year for a company that began in it (A6-27).
-  const [now, first] = await Promise.all([
+  // The company's fiscal years, each named for the calendar year it ends in
+  // (lib/fiscalYear.ts). The years the books cover, from the first entry's to
+  // this one (to date), most recent six; default to the last full one, or
+  // this year for a company that began in it (A6-27).
+  const [now, fiscalStart, first] = await Promise.all([
     companyNow(db),
+    fiscalStartMonth(db),
     db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),
   ]);
-  const current = now.getFullYear();
-  const firstYear = Math.min(Math.max(first?.date.getFullYear() ?? current - 1, 2000), current);
+  const current = fiscalYearOf(now, fiscalStart);
+  const firstYear = Math.min(Math.max(first ? fiscalYearOf(first.date, fiscalStart) : current - 1, 2000), current);
   const latest = Math.max(current - 1, firstYear);
   // A whole year the books cover, or the default: "2025.5" from the address
   // bar was a year of its own, with dates no calendar has.
@@ -51,14 +55,18 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const toDate = year === current;
 
   // This year's checklist and its residuals run through the company's today,
-  // not a Dec 31 still to come (R-H9).
-  const closeThrough = toDate ? startOfDay(now) : new Date(year, 11, 31);
+  // not a year end still to come (R-H9).
+  const days = fiscalYearDays(year, fiscalStart);
+  const closeThrough = toDate ? startOfDay(now) : days.last;
+  // 1099s go by calendar year whatever the fiscal year (lib/fiscalYear.ts → form1099Year).
+  const payeeYear = form1099Year(year, fiscalStart);
+  const yearName = fiscalYearLabel(year, fiscalStart);
   const [lock, ye, buckets, payees, checks] = await Promise.all([
     booksLock(db),
     yearEnd(db, year),
     db.account.findMany({ where: { code: { in: ["6900", "4990"] } }, select: { id: true, code: true } }),
-    paymentsByPayee(db, new Date(year, 0, 1), new Date(year, 11, 31, 23, 59, 59, 999)),
-    closeChecks(db, new Date(year, 0, 1), closeThrough),
+    paymentsByPayee(db, new Date(payeeYear, 0, 1), new Date(payeeYear, 11, 31, 23, 59, 59, 999)),
+    closeChecks(db, days.first, closeThrough),
   ]);
   const over1099 = payees.filter((p) => p.totalCents >= FORM_1099_THRESHOLD_CENTS);
   const { from, to, pnl, totalAssets, fxNote, uncategorized } = ye;
@@ -71,19 +79,23 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const asOf = `asOf=${toInputDate(filesTo)}`;
   const ws = `ws=${workspace.id}`;
   const files: Array<{ report: ExportReport; query: string; detail: string }> = [
-    { report: "pnl", query: `${range}&${ws}`, detail: toDate ? `Jan 1, ${year} to today` : `Jan 1 – Dec 31, ${year}` },
-    { report: "pnl-by-month", query: `${range}&${ws}`, detail: `A column per month, ${year}` },
-    { report: "balance-sheet", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of Dec 31, ${year}` },
-    { report: "trial-balance", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of Dec 31, ${year}` },
-    { report: "general-ledger", query: `${range}&${ws}`, detail: `Every line, ${year}` },
-    { report: "payees", query: `${range}&${ws}`, detail: `Contractors and professional fees, ${year}` },
+    { report: "pnl", query: `${range}&${ws}`, detail: toDate ? `${formatDate(from)} to today` : `${formatDate(from)} – ${formatDate(to)}` },
+    { report: "pnl-by-month", query: `${range}&${ws}`, detail: `A column per month, ${yearName}` },
+    { report: "balance-sheet", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of ${formatDate(to)}` },
+    { report: "trial-balance", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of ${formatDate(to)}` },
+    { report: "general-ledger", query: `${range}&${ws}`, detail: `Every line, ${yearName}` },
+    {
+      report: "payees",
+      query: `from=${payeeYear}-01-01&to=${payeeYear}-12-31&${ws}`,
+      detail: `Contractors and professional fees, calendar ${payeeYear}`,
+    },
   ];
 
   return (
     <div>
       <PageHeader
         title="Year-end"
-        subtitle={`${workspace.name} · ${year}`}
+        subtitle={`${workspace.name} · ${yearName}${fiscalStart === 1 ? "" : ` · ${formatDate(from)} – ${formatDate(to)}`}`}
         actions={
           <nav aria-label="Year" className="inline-flex rounded-md border">
             {years.map((y) => (
@@ -100,7 +112,8 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
                 }
               >
                 <Link href={`/reports/year-end?year=${y}`} aria-current={y === year ? "page" : undefined}>
-                  {y === current ? `${y} to date` : y}
+                  {fiscalYearLabel(y, fiscalStart)}
+                  {y === current ? " to date" : ""}
                 </Link>
               </Button>
             ))}
@@ -156,7 +169,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
                 ))}
             </ul>
             <div className="flex items-center justify-between gap-4">
-              <span>Uncategorised in {year}</span>
+              <span>Uncategorised in {yearName}</span>
               {uncategorizedTotal === 0 ? (
                 <Badge variant="positive">None</Badge>
               ) : (
@@ -181,12 +194,12 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
               )}
             </div>
             <div className="flex items-center justify-between">
-              <span>Net income, {year}{toDate ? " to date" : ""}</span>
+              <span>Net income, {yearName}{toDate ? " to date" : ""}</span>
               <span><Money cents={pnl.netIncome} /></span>
             </div>
             <div className="flex items-center justify-between">
               <span>
-                Total gross assets, Dec 31
+                Total gross assets, {toDate ? "today" : formatDate(to)}
                 <span className="block text-xs text-muted-foreground">
                   The number Delaware asks for under the assumed par value method
                 </span>
@@ -207,7 +220,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
             <Button asChild className="mb-2 w-full">
               <a href={`/api/export/year-end?year=${year}&${ws}`}>
                 <Download />
-                Download all of {year}, with receipts (.zip)
+                Download all of {yearName}, with receipts (.zip)
               </a>
             </Button>
             <a href={`/api/export/year-end?year=all&${ws}`} className="block pb-2 text-center text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
@@ -233,17 +246,18 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
         {/* The 1099-NEC list (S85): due Jan 31 for US contractors paid $600+. */}
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle as="h2">Paid $600 or more · {year}</CardTitle>
+            <CardTitle as="h2">Paid $600 or more · {payeeYear}</CardTitle>
             <CardDescription>
               From 5300 Contractors and 5800 Professional Fees, by payee. A US contractor or firm paid
               $600 or more by bank transfer usually gets a 1099-NEC by January 31 — not a corporation,
               and not one paid by card. Your CPA decides; this is the list to start from.
+              {fiscalStart !== 1 && ` 1099s go by calendar year whatever the fiscal year: this is calendar ${payeeYear}.`}
             </CardDescription>
           </CardHeader>
           <CardContent>
             {over1099.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Nobody was paid $600 or more on those accounts in {year}
+                Nobody was paid $600 or more on those accounts in {payeeYear}
                 {payees.length > 0 ? ` (${payees.length} paid less)` : ""}.
               </p>
             ) : (
@@ -266,13 +280,15 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
 
         <div className="lg:col-span-2">
           <LockCard
-            key={year}
+            // Its close date starts from the year's last day: a new one when
+            // the year changes, or when Settings moves where the year ends.
+            key={`${year}:${fiscalStart}`}
             workspaceId={workspace.id}
             isOwner={role === "OWNER"}
             lock={lock}
-            // The year in progress can't be closed through Dec 31; the last
-            // month-end before today can.
-            suggestedThrough={toDate ? new Date(current, now.getMonth(), 0) : to}
+            // The year in progress can't be closed through its last day; the
+            // last month-end before today can.
+            suggestedThrough={toDate ? new Date(now.getFullYear(), now.getMonth(), 0) : to}
           />
         </div>
       </div>

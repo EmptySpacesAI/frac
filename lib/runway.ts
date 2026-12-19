@@ -1,4 +1,6 @@
 import type { TenantDb } from "@/lib/db";
+import { fiscalYearStart } from "@/lib/fiscalYear";
+import { fiscalStartMonth } from "@/lib/settings";
 import { windowedBalances, type AccountBalance } from "@/lib/balances";
 import { isCashAccount } from "@/lib/accounts";
 import { isRevenueCode } from "@/lib/reports";
@@ -13,22 +15,23 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The window of complete calendar months ending with the most recent complete
- * month, and how many months it spans. YTD is Jan 1 through the end of last
- * month; in January that is empty, so it falls back to all of last year rather
- * than dividing nothing by nothing (M6).
+ * month, and how many months it spans. YTD is the fiscal year's first day
+ * through the end of last month; in the year's first month that is empty, so
+ * it falls back to all of last year rather than dividing nothing by nothing (M6).
  */
 export function baselineWindow(
   id: BaselineId,
-  now = new Date()
+  now = new Date(),
+  fiscalStart = 1
 ): { from: Date; to: Date; months: number } {
   const startOfThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
   const endOfLastMonth = new Date(startOfThisMonth.getTime() - 1);
 
   if (id === "ytd") {
-    const year = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
-    const jan1 = new Date(year, 0, 1);
-    const months = endOfLastMonth.getMonth() - jan1.getMonth() + 1;
-    return { from: jan1, to: endOfLastMonth, months: Math.max(1, months) };
+    // Last month's fiscal year: this one, or in its first month the one before.
+    const first = fiscalYearStart(endOfLastMonth, fiscalStart);
+    const months = (endOfLastMonth.getFullYear() - first.getFullYear()) * 12 + endOfLastMonth.getMonth() - first.getMonth() + 1;
+    return { from: first, to: endOfLastMonth, months: Math.max(1, months) };
   }
 
   const monthsBack = id === "lastMonth" ? 1 : id === "3mo" ? 3 : id === "6mo" ? 6 : 12;
@@ -163,7 +166,8 @@ export type RunwayScenarios = {
  * place for whoever forgot to pass it.
  */
 export async function runwayScenarios(db: TenantDb, now: Date): Promise<RunwayScenarios> {
-  const windows = BASELINES.map((id) => ({ key: id, ...baselineWindow(id, now) }));
+  const fiscalStart = await fiscalStartMonth(db);
+  const windows = BASELINES.map((id) => ({ key: id, ...baselineWindow(id, now, fiscalStart) }));
   const [byKey, first] = await Promise.all([
     windowedBalances(db, [{ key: "all" }, ...windows.map((w) => ({ key: w.key, from: w.from, to: w.to }))]),
     db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),

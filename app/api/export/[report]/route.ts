@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { fiscalStartMonth } from "@/lib/settings";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { BOM, claimExport, ExportRefused, exportReport, isAsOfReport, isExportReport, streamedReport } from "@/lib/exports";
 import { resolveAsOf, resolvePeriod } from "@/lib/period";
@@ -31,7 +32,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ report: 
   let handedOff = false;
   try {
     // Presets and "today" on the company's clock, as the page that linked here (R-M17).
-    const now = await companyNow(db);
+    const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);
     const range = isAsOfReport(report)
       ? { from: new Date(0), to: resolveAsOf(sp.get("asOf") ?? undefined, now).date }
       : (() => {
@@ -40,7 +41,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ report: 
             sp.get("to") ?? undefined,
             sp.get("period") ?? undefined,
             "all",
-            now
+            now,
+            fiscalStart
           );
           return { from: p.from, to: p.to };
         })();

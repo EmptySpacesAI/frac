@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { formatDate } from "@/lib/period";
+import { closingEntryIds } from "@/lib/balances";
 import { Prisma } from "@prisma/client";
 import { assertRlsInForce, systemDb, scopeTo, type TxClient, type WorkspaceDb } from "@/lib/db";
 import { CASH_ON_HAND_CODE, MERCURY_CHECKING_CODE, NORMAL_BALANCE, TREASURY_CODE, isFeedCashCode, isReservedCode } from "@/lib/accounts";
@@ -467,6 +469,34 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
     const missing = chart.filter((a) => !existing.has(a.code));
     const { count: added } = await tx.account.createMany({ data: defaultAccountRows(missing), skipDuplicates: true });
     return { added, renamed };
+  });
+}
+
+/**
+ * Moves the fiscal year's first month (Settings). No entry changes. Refused
+ * while a closing entry booked by hand sits on the old year's edge: the
+ * statements leave it out only there (lib/balances.ts → CLOSING_ENTRIES), so
+ * on the new year it would count, zeroing that year's profit and loss and
+ * doubling it in retained earnings without a word.
+ */
+export async function setFiscalYearStart(db: WorkspaceDb, month: number): Promise<void> {
+  await db.$tx(async (tx) => {
+    const before = await closingEntryIds(tx);
+    await tx.workspaceSettings.updateMany({ data: { fiscalYearStartMonth: month } });
+    if (before.size === 0) return;
+    const after = await closingEntryIds(tx);
+    // One that was reversed comes back with its reversal, and the two cancel.
+    const stranded = await tx.journalEntry.findMany({
+      where: { id: { in: [...before].filter((id) => !after.has(id)) }, reversesId: null, reversedBy: null },
+      select: { date: true },
+      orderBy: { date: "asc" },
+    });
+    if (stranded.length === 0) return;
+    const dates = stranded.slice(0, 3);
+    const n = stranded.length;
+    throw new Refused(
+      `The Journal has ${n === 1 ? "a closing entry" : `${n} closing entries`} booked by hand on the current year end (${dates.map((d) => formatDate(d.date)).join(", ")}${n > dates.length ? ", …" : ""}). With another fiscal year ${n === 1 ? "it" : "they"} would count in the reports and close that year twice. Reverse ${n === 1 ? "it" : "them"} in the Journal, then change the fiscal year.`
+    );
   });
 }
 

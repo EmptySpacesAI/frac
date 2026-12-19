@@ -1,4 +1,5 @@
 import PageHeader from "@/components/PageHeader";
+import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import ReportIntro from "@/components/ReportIntro";
@@ -24,7 +25,7 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
   const sp = single(await searchParams);
   // Presets on the company's clock: "this month" at 9 pm in New York on Oct 31 is October (R-M17).
-  const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db));
+  const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db), await fiscalStartMonth(db));
   // A column per month — the investor update and the board deck (S84).
   const byMonth = sp.view === "month";
 

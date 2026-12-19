@@ -1,4 +1,6 @@
 import { BRAND } from "@/lib/brand";
+import { FISCAL_MONTHS, fiscalYearOf, fiscalYearStart, form1099Year } from "@/lib/fiscalYear";
+import { fiscalStartMonth } from "@/lib/settings";
 import { ENTITY_TYPES, INDUSTRIES, taxFormOf } from "@/lib/companyProfile";
 import { TAX_FORMS, isTaxCategory, taxCategoryLabel } from "@/lib/taxForms";
 import { profileOf } from "@/lib/workspaces";
@@ -26,7 +28,6 @@ import {
   accountLedger,
   balanceSheet,
   cashFlow,
-  fiscalYearStart,
   FORM_1099_THRESHOLD_CENTS,
   paymentsByPayee,
   profitAndLoss,
@@ -164,6 +165,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       ]);
       const recon = await reconciliation(db);
       const profile = profileOf(await db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }));
+      const fiscalStart = await fiscalStartMonth(db);
       // The bucket's balance is already in overviewFigures' all-time window.
       const uncategorized = (code: string) => ({
         lines: (code === UNCATEGORIZED_CODE ? buckets.expense : buckets.income)?.lines ?? 0,
@@ -190,6 +192,8 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
                 ...(taxFormOf(profile.entityType) ? { tax_form: TAX_FORMS[taxFormOf(profile.entityType)!].name } : {}),
               }
             : {}),
+          // The month the fiscal year starts in: where ytd, qtd and the year-end close fall.
+          fiscal_year_starts: FISCAL_MONTHS[fiscalStart - 1].name,
         },
         you: { email: ctx.email, role: ctx.role.toLowerCase(), access: ctx.access === "WRITE" ? "read_and_write" : "read_only" },
         today: toInputDate(today),
@@ -304,7 +308,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       // year's net income besides what's booked to it.
       const { all: balances, prior } = await windowedBalances(db, [
         { key: "all", to: asOf },
-        { key: "prior", to: new Date(fiscalYearStart(asOf).getTime() - 1) },
+        { key: "prior", to: new Date(fiscalYearStart(asOf, await fiscalStartMonth(db)).getTime() - 1) },
       ]);
       const pnl = (b: { type: string }) => b.type === "INCOME" || b.type === "EXPENSE";
       const priorById = new Map(prior.map((b) => [b.id, b]));
@@ -373,7 +377,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       kind: "read",
     },
     async (args) => {
-      const period = periodOf(args, "all", await companyNow(db));
+      const period = periodOf(args, "all", await companyNow(db), await fiscalStartMonth(db));
       const lockedThrough = await booksLockedThrough(db, { view: true });
       const and: Prisma.TransactionWhereInput[] = [
         VISIBLE_TRANSACTIONS,
@@ -455,7 +459,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       kind: "read",
     },
     async (args) => {
-      const period = periodOf(args, "all", await companyNow(db));
+      const period = periodOf(args, "all", await companyNow(db), await fiscalStartMonth(db));
       const where: Prisma.JournalEntryWhereInput = {
         date: { gte: period.from, lte: period.to },
         ...(args.search ? { memo: { contains: likeText(args.search), mode: "insensitive" } } : {}),
@@ -522,7 +526,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     },
     async (args) => {
       const account = await accountByCode(db, args.account_code);
-      const period = periodOf(args, "ytd", await companyNow(db));
+      const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       const limit = args.limit ?? 100;
       const ledger = await accountLedger(db, account, period.from, period.to, { take: limit });
       const { total } = ledger;
@@ -571,7 +575,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       kind: "read",
     },
     async (args) => {
-      const period = periodOf(args, "ytd", await companyNow(db));
+      const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       if (args.by_month) {
         const m = await profitAndLossByMonth(db, period.from, period.to);
         const months = m.months.map((d) => toInputDate(d).slice(0, 7));
@@ -608,25 +612,32 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       title: "Year-end summary",
       status: ["Preparing the year-end summary…", "Year-end summary"],
       description:
-        "What a tax preparer asks for, for one calendar year: net income, total gross assets on Dec 31 (the " +
+        "What a tax preparer asks for, for one fiscal year (named for the calendar year it ends in; " +
+        "get_company_overview says which month it starts): net income, total gross assets on its last day (the " +
         "figure Delaware's franchise tax asks for), how many of the year's transactions still wait for a " +
         "category (still_uncategorized: counts, not dollars — money out and money in), who was paid $600 or " +
-        "more on contractors and professional fees, and whether the books are closed. Defaults to last year. The " +
-        "statements themselves are get_profit_and_loss and get_balance_sheet.",
+        "more on contractors and professional fees (1099s go by calendar year whatever the fiscal year: " +
+        "paid_600_or_more_in says which), and whether the books are closed. Defaults to the last year that " +
+        "has ended. The statements themselves are get_profit_and_loss and get_balance_sheet.",
       input: { year: z.number().int().min(2000).max(2100).optional() },
       kind: "read",
     },
     async ({ year }) => {
-      const y = year ?? (await companyNow(db)).getFullYear() - 1;
+      const fiscalStart = await fiscalStartMonth(db);
+      const y = year ?? fiscalYearOf(await companyNow(db), fiscalStart) - 1;
+      const payeeYear = form1099Year(y, fiscalStart);
       const [ye, lock, payees] = await Promise.all([
         yearEnd(db, y),
         booksLock(db),
-        paymentsByPayee(db, new Date(y, 0, 1), endOfDay(new Date(y, 11, 31))),
+        paymentsByPayee(db, new Date(payeeYear, 0, 1), endOfDay(new Date(payeeYear, 11, 31))),
       ]);
       return {
         year: y,
+        from: toInputDate(ye.from),
+        to: toInputDate(ye.to),
         net_income: usd(ye.pnl.netIncome),
-        total_gross_assets_dec_31: usd(ye.totalAssets),
+        total_gross_assets_at_year_end: usd(ye.totalAssets),
+        paid_600_or_more_in: payeeYear,
         // Counts of transactions, so not named like the dollar fields.
         still_uncategorized: { transactions_out: ye.uncategorized.out, transactions_in: ye.uncategorized.in },
         paid_600_or_more: payees
@@ -762,7 +773,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       const lastYear = (await companyNow(db)).getFullYear() - 1;
       const period =
         args.from || args.to || args.period
-          ? periodOf(args, "ytd", await companyNow(db))
+          ? periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db))
           : { from: new Date(lastYear, 0, 1), to: endOfDay(new Date(lastYear, 11, 31)), presetId: null, label: String(lastYear) };
       const r = await paymentsByPayee(db, period.from, period.to, args.account_codes);
       return {
@@ -823,7 +834,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       kind: "read",
     },
     async (args) => {
-      const period = periodOf(args, "ytd", await companyNow(db));
+      const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       const r = await cashFlow(db, period.from, period.to);
       return {
         period: periodOut(period),

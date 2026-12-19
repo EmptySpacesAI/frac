@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { fiscalStartMonth } from "@/lib/settings";
 import { redirect } from "next/navigation";
 import { ArrowLeftRight, BookOpen, SearchX } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
@@ -72,7 +73,7 @@ export default async function AccountLedgerPage({ params, searchParams }: { para
   // Default to "all", like /transactions: for a bank that makes the closing
   // balance the balance today.
   // The presets on the company's calendar, not the server's (R-M17).
-  const period = resolvePeriod(sp.from, sp.to, sp.period, "all", now);
+  const period = resolvePeriod(sp.from, sp.to, sp.period, "all", now, await fiscalStartMonth(db));
   // Not in this company: switching company from here lands on the same URL,
   // and the account is the old company's (RLS hides it).
   if (!account) redirect("/accounts");

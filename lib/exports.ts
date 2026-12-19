@@ -1,4 +1,6 @@
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
+import { fiscalYearLabel, fiscalYearOf } from "@/lib/fiscalYear";
+import { fiscalStartMonth } from "@/lib/settings";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
 import { ACCOUNT_TYPES } from "@/lib/types";
 import { FAR_PAST, toInputDate } from "@/lib/period";
@@ -195,7 +197,8 @@ async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): P
 }
 
 async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
-  const r = await balanceSheet(db, asOf);
+  const [r, fiscalStart] = await Promise.all([balanceSheet(db, asOf), fiscalStartMonth(db)]);
+  const year = fiscalYearOf(asOf, fiscalStart);
   const rows: Cell[][] = [["Section", "Code", "Account", "Amount"]];
   for (const b of r.assets) rows.push(["Assets", b.code, b.name, dollars(b.amountCents)]);
   rows.push(["Assets", "", "Total assets", dollars(r.totalAssets)]);
@@ -204,9 +207,9 @@ async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date): Promi
   rows.push(["Liabilities", "", "Total liabilities", dollars(r.totalLiabilities)]);
   for (const b of r.equity) rows.push(["Equity", b.code, b.name, dollars(b.amountCents)]);
   if (r.retainedEarningsCents !== 0) {
-    rows.push(["Equity", RETAINED_EARNINGS_CODE, `Retained Earnings (through ${asOf.getFullYear() - 1})`, dollars(r.retainedEarningsCents)]);
+    rows.push(["Equity", RETAINED_EARNINGS_CODE, `Retained Earnings (through ${fiscalYearLabel(year - 1, fiscalStart)})`, dollars(r.retainedEarningsCents)]);
   }
-  rows.push(["Equity", "", `Current year earnings (${asOf.getFullYear()})`, dollars(r.currentYearEarningsCents)]);
+  rows.push(["Equity", "", `Current year earnings (${fiscalYearLabel(year, fiscalStart)})`, dollars(r.currentYearEarningsCents)]);
   rows.push(["Equity", "", "Total equity", dollars(r.totalEquity)]);
   rows.push(["", "", "Total liabilities and equity", dollars(r.totalLiabilitiesAndEquity)]);
   if (r.fxNote) rows.push(["Note", "", r.fxNote, ""]);

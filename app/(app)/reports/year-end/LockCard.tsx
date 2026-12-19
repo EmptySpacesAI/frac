@@ -34,7 +34,7 @@ export default function LockCard({
   workspaceId: string;
   isOwner: boolean;
   lock: { through: Date; since: Date | null; landedSince: number } | null;
-  // Dec 31 of the year the page is showing.
+  // The last day of the fiscal year the page is showing.
   suggestedThrough: Date;
 }) {
   const [pending, start] = useTransition();

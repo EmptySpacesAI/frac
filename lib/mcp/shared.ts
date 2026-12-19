@@ -241,7 +241,7 @@ export const PeriodInput = {
     .enum(["month", "lastMonth", "qtd", "ytd", "all"])
     .optional()
     .describe(
-      "Preset range: month (this month to date), lastMonth, qtd (quarter to date), ytd (year to date), all. Ignored when from/to are given."
+      "Preset range: month (this month to date), lastMonth, qtd (fiscal quarter to date), ytd (fiscal year to date), all. Ignored when from/to are given."
     ),
   from: Day().optional().describe("First day, YYYY-MM-DD. Defaults to the beginning when only `to` is given."),
   to: Day().optional().describe("Last day, YYYY-MM-DD, inclusive. Defaults to today when only `from` is given."),
@@ -252,12 +252,18 @@ export const PeriodInput = {
  * the company's wall clock (lib/companyClock.ts → companyNow), so "this
  * month" and "today" are the company's (R-M17).
  */
-export function periodOf(args: { period?: string; from?: string; to?: string }, fallback: PresetId, now = new Date()): Period {
-  if (!args.from && !args.to) return resolvePeriod(undefined, undefined, args.period, fallback, now);
+export function periodOf(
+  args: { period?: string; from?: string; to?: string },
+  fallback: PresetId,
+  now = new Date(),
+  /** The month the fiscal year starts in (lib/settings.ts → fiscalStartMonth), for qtd and ytd. */
+  fiscalStart = 1
+): Period {
+  if (!args.from && !args.to) return resolvePeriod(undefined, undefined, args.period, fallback, now, fiscalStart);
   const from = args.from ? parseDay(args.from) : FAR_PAST;
   const to = args.to ? parseDay(args.to) : now;
   if (from.getTime() > to.getTime()) throw new Refused("`from` is after `to`.");
-  return resolvePeriod(toInputDate(from), toInputDate(to), undefined, fallback, now);
+  return resolvePeriod(toInputDate(from), toInputDate(to), undefined, fallback, now, fiscalStart);
 }
 
 export const periodOut = (p: { from: Date; to: Date }) => ({ from: toInputDate(p.from), to: toInputDate(p.to) });

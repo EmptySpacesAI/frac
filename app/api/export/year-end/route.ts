@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { fiscalYearDays, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
+import { fiscalStartMonth } from "@/lib/settings";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { BOM, claimExport, exportReport, snapshotParts, streamedReport, type ExportReport } from "@/lib/exports";
 import { endOfDay, FAR_PAST, toInputDate } from "@/lib/period";
@@ -39,14 +41,22 @@ export async function GET(req: Request) {
   // files in one go, for leaving or for an acquirer's diligence (S64).
   const all = sp.get("year") === "all";
   const year = Number(sp.get("year"));
-  if (!all && (!Number.isInteger(year) || year < 2000 || year > new Date().getUTCFullYear())) {
+  // The company's fiscal year of that name (lib/fiscalYear.ts), as the Year-end page links it.
+  const fiscalStart = await fiscalStartMonth(db);
+  const now = new Date();
+  if (!all && (!Number.isInteger(year) || year < 2000 || year > fiscalYearOf(now, fiscalStart))) {
     return new NextResponse("Pick a year.", { status: 400 });
   }
-  const now = new Date();
-  const from = all ? FAR_PAST : new Date(Date.UTC(year, 0, 1));
-  const to = all
-    ? endOfDay(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)))
-    : endOfDay(new Date(Date.UTC(year, 11, 31)));
+  const days = all ? null : fiscalYearDays(year, fiscalStart);
+  const from = days ? days.first : FAR_PAST;
+  const to = days
+    ? endOfDay(days.last)
+    : endOfDay(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)));
+  // The payees file is the 1099 list, and 1099s go by calendar year whatever
+  // the fiscal year: the same calendar year the Year-end page lists and links
+  // (lib/fiscalYear.ts → form1099Year). The fiscal year itself on a calendar one.
+  const payeeYear = all ? null : form1099Year(year, fiscalStart);
+  const payeeRange = payeeYear === null ? { from, to } : { from: new Date(payeeYear, 0, 1), to: endOfDay(new Date(payeeYear, 11, 31)) };
   // One export per company at a time, and a few in all (lib/exports.ts).
   const slot = claimExport(workspace.id);
   if (!slot.ok) return new NextResponse(slot.error, { status: 429 });
@@ -79,7 +89,7 @@ export async function GET(req: Request) {
       db,
       async (tx, emit) => {
         for (const { report, asOf } of REPORTS) {
-          const range = asOf ? { from: new Date(0), to } : { from, to };
+          const range = asOf ? { from: new Date(0), to } : report === "payees" ? payeeRange : { from, to };
           const long = streamedReport(tx, workspace.slug, report, range);
           if (long) {
             const data = [enc.encode(BOM)];

@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { fiscalMonth } from "@/lib/fiscalYear";
 import type { Prisma } from "@prisma/client";
 import { systemDb, type TenantDb, type WorkspaceDb } from "@/lib/db";
 import { Refused } from "@/lib/result";
@@ -115,6 +116,11 @@ export async function ensureWorkspaceSettings(db: TenantDb): Promise<void> {
 export const companyTimeZone = cache(async (db: TenantDb): Promise<string> => {
   const row = await db.workspaceSettings.findFirst({ select: { timeZone: true } });
   return row && isTimeZone(row.timeZone) ? row.timeZone : DEFAULT_TIME_ZONE;
+});
+
+/** The month the company's fiscal year starts in, 1 to 12 (Settings; lib/fiscalYear.ts). Read once per render, as the zone is. */
+export const fiscalStartMonth = cache(async (db: TenantDb): Promise<number> => {
+  return fiscalMonth((await db.workspaceSettings.findFirst({ select: { fiscalYearStartMonth: true } }))?.fiscalYearStartMonth);
 });
 
 type SettingsPatch = Omit<Prisma.WorkspaceSettingsUncheckedCreateInput, "workspaceId">;

@@ -1,4 +1,5 @@
 import PageHeader from "@/components/PageHeader";
+import { fiscalStartMonth } from "@/lib/settings";
 import ReportIntro from "@/components/ReportIntro";
 import PeriodPicker from "@/components/PeriodPicker";
 import { requireWorkspace } from "@/lib/auth/workspace";
@@ -68,8 +69,8 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
     // The statements' own rule (lib/balances.ts → closingEntryIds), so the
     // badge can't disagree with what they leave out.
     closingEntryIds(db),
-    companyNow(db).then((now) => {
-      const period = resolvePeriod(sp.from, sp.to, sp.period, "all", now);
+    Promise.all([companyNow(db), fiscalStartMonth(db)]).then(([now, fiscalStart]) => {
+      const period = resolvePeriod(sp.from, sp.to, sp.period, "all", now, fiscalStart);
       const where = {
         date: { gte: period.from, lte: period.to },
         // The memo, or the bank's words for an entry booked from a feed (A5-19).
@@ -113,6 +114,8 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
       ]);
     }),
   ]);
+  // Already read for the period above: once per render (lib/settings.ts).
+  const fiscalStart = await fiscalStartMonth(db);
   const hasMore = rows.length > PAGE_SIZE;
   const entries = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
   const debitTotal = Number(sums._sum.debitCents ?? 0);
@@ -202,7 +205,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
               // A closing entry booked by hand (or its reversal): the statements
               // close each year themselves and leave it out.
               const isClosing = closing.has(e.id);
-              const closesTwice = !isClosing && closesTheYearAgain(e);
+              const closesTwice = !isClosing && closesTheYearAgain(e, fiscalStart);
               const locked = isLocked(e.date, lockedThrough);
               // Pending charges are replaced when they settle; edits to them
               // are refused server-side too (H5).
@@ -292,15 +295,21 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
  * that move, so it counts — and closes the year a second time. Said on the
  * row rather than guessed at (lib/balances.ts, re-sweep #6).
  */
-function closesTheYearAgain(e: {
-  date: Date;
-  reversesId: string | null;
-  clientReference: string | null;
-  transaction: unknown;
-  lines: Array<{ debitCents: number; creditCents: number; account: { code: string; type: string } }>;
-}): boolean {
-  const d = e.date;
-  const onEdge = (d.getUTCMonth() === 11 && d.getUTCDate() === 31) || (d.getUTCMonth() === 0 && d.getUTCDate() === 1);
+function closesTheYearAgain(
+  e: {
+    date: Date;
+    reversesId: string | null;
+    clientReference: string | null;
+    transaction: unknown;
+    lines: Array<{ debitCents: number; creditCents: number; account: { code: string; type: string } }>;
+  },
+  /** The month the fiscal year starts in (lib/settings.ts → fiscalStartMonth). */
+  fiscalStart: number
+): boolean {
+  // The fiscal year's edge, as lib/balances.ts → CLOSING_ENTRIES reads it: the
+  // year's first day, or the day before it (Jan 1 or Dec 31 on a calendar year).
+  const startsYear = (d: Date) => d.getUTCDate() === 1 && d.getUTCMonth() === fiscalStart - 1;
+  const onEdge = startsYear(e.date) || startsYear(new Date(e.date.getTime() + 86_400_000));
   const pnl = (t: string) => t === "INCOME" || t === "EXPENSE";
   const moved = e.lines.filter((l) => l.debitCents > 0 || l.creditCents > 0);
   return (

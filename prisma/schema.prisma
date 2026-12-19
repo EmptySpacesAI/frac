@@ -629,6 +629,8 @@ model WorkspaceSettings {
   // made before business types, which keeps the chart and the rules it had.
   entityType String?
   industry   String?
+  // The month the fiscal year starts in, 1 (January) to 12 (lib/fiscalYear.ts).
+  fiscalYearStartMonth Int @default(1)
 
   syncingSince       DateTime?
   // What each bank last reported as its balance, by ledger account id:

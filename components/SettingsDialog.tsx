@@ -1,10 +1,11 @@
 "use client";
 
+import { FISCAL_MONTHS } from "@/lib/fiscalYear";
 import { createContext, useContext, useId, useMemo, useRef, useState, useTransition } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
-import { deleteCompany, renameCompany, setBusinessType, setTimeZone } from "@/app/(app)/workspaceActions";
+import { deleteCompany, renameCompany, setBusinessType, setFiscalYear, setTimeZone } from "@/app/(app)/workspaceActions";
 import CompanyKindFields from "@/components/CompanyKindFields";
 import { FieldGroup } from "@/components/ui/field";
 import { profileLabel, type CompanyProfile } from "@/lib/companyProfile";
@@ -43,6 +44,7 @@ export function SettingsDialogProvider({
   workspace,
   isOwner,
   timeZone,
+  fiscalStart,
   profile,
   children,
 }: {
@@ -52,6 +54,8 @@ export function SettingsDialogProvider({
   profile: CompanyProfile | null;
   /** The company's IANA zone (lib/settings.ts → companyTimeZone). */
   timeZone: string;
+  /** The month the fiscal year starts in, 1 to 12 (lib/settings.ts → fiscalStartMonth). */
+  fiscalStart: number;
   children: React.ReactNode;
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -91,6 +95,8 @@ export function SettingsDialogProvider({
           <CompanyKind workspaceId={workspace.id} profile={profile} isOwner={isOwner} />
           <Separator />
           <CompanyTimeZone workspaceId={workspace.id} timeZone={timeZone} isOwner={isOwner} />
+          <Separator />
+          <FiscalYear workspaceId={workspace.id} fiscalStart={fiscalStart} isOwner={isOwner} />
           <Separator />
           <Row label="Theme" hint="For this browser. System follows your device.">
             <ThemeToggle />
@@ -236,6 +242,50 @@ function CompanyKind({ workspaceId, profile, isOwner }: { workspaceId: string; p
         Save
       </Button>
     </form>
+  );
+}
+
+/**
+ * The month the fiscal year starts in: where YTD and QTD start, and where the
+ * statements close a year into retained earnings (lib/fiscalYear.ts).
+ */
+function FiscalYear({ workspaceId, fiscalStart, isOwner }: { workspaceId: string; fiscalStart: number; isOwner: boolean }) {
+  const hintId = useId();
+  const [pending, start] = useTransition();
+
+  function change(next: string) {
+    const month = Number(next);
+    if (month === fiscalStart || pending) return;
+    start(async () => {
+      const r = await runAction(() => setFiscalYear(workspaceId, month));
+      if (r.ok) toast.success(r.message);
+    });
+  }
+
+  return (
+    <Row
+      label="Fiscal year starts"
+      hint={
+        isOwner
+          ? "The first month of your tax year: January for most businesses. Reports, YTD and the year-end close follow it. No transaction changes."
+          : "The first month of the tax year. An owner can change it."
+      }
+      hintId={hintId}
+    >
+      {/* Not disabled while it saves, as the time zone isn't (R-M60). */}
+      <Select value={String(fiscalStart)} onValueChange={change} disabled={!isOwner}>
+        <SelectTrigger className="w-56" aria-label="Fiscal year starts" aria-describedby={hintId}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {FISCAL_MONTHS.map((m) => (
+            <SelectItem key={m.value} value={String(m.value)}>
+              {m.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Row>
   );
 }
 
