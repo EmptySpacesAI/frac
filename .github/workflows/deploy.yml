@@ -63,6 +63,7 @@ jobs:
       - run: pnpm run verify:company
       - run: pnpm run verify:fiscal
       - run: pnpm run verify:quickbooks
+      - run: pnpm run verify:demo
       # The ChatGPT plugin's skills and test prompts name the server's tools:
       # one renamed or removed here must not leave them pointing at nothing
       # (R-L107). The packager checks that before it zips; the zip is left in
@@ -200,11 +201,17 @@ jobs:
       # Before the service is touched: a failed migration stops the deploy here and
       # the running tasks go on serving. On-demand Fargate, not Spot — a migration
       # should not be interrupted halfway.
+      # DEMO_COMPANY=1: the hosted app keeps the demo company anyone can open
+      # at /demo (lib/demoCompany.ts); the seed builds it, and rebuilds it once
+      # its last day is a week old.
       - name: Migrate
         run: |
+          CONTAINER=$(aws ecs describe-task-definition --task-definition "$MIGRATE_TD" \
+            --query 'taskDefinition.containerDefinitions[0].name' --output text)
           TASK=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$MIGRATE_TD" \
             --capacity-provider-strategy capacityProvider=FARGATE,weight=1 \
             --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$TASK_SG],assignPublicIp=ENABLED}" \
+            --overrides "{\"containerOverrides\":[{\"name\":\"$CONTAINER\",\"environment\":[{\"name\":\"DEMO_COMPANY\",\"value\":\"1\"}]}]}" \
             --query 'tasks[0].taskArn' --output text)
           echo "migrate task $TASK"
           aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$TASK"

@@ -77,6 +77,26 @@ pointing at the wrong role, or a migration added a table that step 4 below misse
 4. Add it to `TENANT_TABLES` in `lib/db.ts` and to `TenantDb`, and extend
    `scripts/verifyRls.ts`.
 
+## The demo company
+
+`/demo` opens a made-up café's books to anyone, with no account: the hosted app links
+to it from `/login`. It is one workspace flagged `Workspace.isDemo` (a partial unique
+index allows one), built by the seed when `DEMO_COMPANY=1` (`lib/demoCompany.ts`: twelve
+months ending yesterday, rebuilt once its last day is a week old, so a deploy keeps it
+current). A copy you host yourself has none unless you set that variable for the seed.
+`/login` is also the health check, so it looks for the company only on a browser's page
+load and remembers a yes: a health check never keeps a pausing database awake.
+
+A visitor has no session and no user. `/demo` sets a cookie that says only "show me the
+demo", and `requireWorkspace()` answers it, for someone not signed in, with that one
+company as a viewer whose context says `demo`. `requireEditor()` and the
+`requireRendered*` helpers refuse a demo visitor everything, including what a real
+viewer may still do (an API token, leaving); the exports refuse too, since one runs per
+company at a time. Whatever asks for a signed-in person (a new company, an account, an
+invitation, connecting an assistant) sends them to `/login`, and a real session always
+wins over the cookie. The company's owner is a disabled placeholder at an address nobody
+has. `verify:demo` covers the data, and `verify:auth` what a visitor can and can't reach.
+
 ## Managing workspaces
 
 Self-serve, in the UI ("company" there; "workspace" in the code): a new sign-in

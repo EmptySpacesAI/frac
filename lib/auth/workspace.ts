@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
 import type { Role } from "@/lib/workspaces";
 import { getSession, type SessionClaims } from "./session";
-import { devAuthBypassEnabled, DEV_BYPASS_CLAIMS } from "./constants";
+import { DEMO_COOKIE, devAuthBypassEnabled, DEV_BYPASS_CLAIMS } from "./constants";
 
 // Which workspace this request is operating on. Not a security boundary on its
 // own — membership is re-checked against the database on every request, so a
@@ -22,7 +22,74 @@ export type WorkspaceContext = {
   // Every workspace the user can switch to, oldest membership first.
   workspaces: WorkspaceSummary[];
   db: WorkspaceDb;
+  /**
+   * A visitor in the demo company with no account (/demo). They read it as a
+   * viewer does and change nothing — not the books and not anything a signed-in
+   * viewer still may (tokens, leaving, exports): every guard below refuses.
+   */
+  demo: boolean;
 };
+
+/** What a demo visitor is told when they try to change something. */
+export const DEMO_ONLY = "This is the demo company: look around, nothing here can be changed. Create an account to keep your own books.";
+
+/**
+ * The demo company for a visitor who asked for it (the /demo cookie) and has no
+ * session, or null. There is no session and no login behind it: getSession()
+ * stays null, so everything that asks for a signed-in person (a new company,
+ * an account, an invitation, an assistant's consent) still sends them to
+ * /login. The company is the one flagged in the database, and the identity is
+ * its own placeholder owner, who is disabled and can't sign in.
+ */
+async function demoVisit(): Promise<WorkspaceContext | null> {
+  if ((await cookies()).get(DEMO_COOKIE)?.value !== "1") return null;
+  const demo = await demoCompany();
+  if (!demo?.createdByUserId) return null;
+  const workspace = { id: demo.id, name: demo.name, slug: demo.slug };
+  return {
+    session: { userId: demo.createdByUserId, email: DEMO_VISITOR.email, name: DEMO_VISITOR.name },
+    userId: demo.createdByUserId,
+    workspace,
+    role: "VIEWER",
+    workspaces: [workspace],
+    db: workspaceDb(demo.id),
+    demo: true,
+  };
+}
+
+/** The company flagged as the demo, if this database has one (lib/demoCompany.ts builds it). */
+export function demoCompany() {
+  return systemDb.workspace.findFirst({
+    where: { isDemo: true },
+    select: { id: true, name: true, slug: true, createdByUserId: true },
+  });
+}
+
+let demoSeen = false;
+
+/**
+ * Whether /login offers the demo company. /login is also the health check
+ * (docs/deploying.md) and the page a crawler reaches, and it renders while a
+ * sleeping database wakes: asked on every render, the database never paused
+ * (lib/db.ts lets go of its connections so that it can) and the sign-in page
+ * went down with it. So a yes is remembered for the life of the process, and
+ * until there is one only a browser asks — its page load wakes the database
+ * anyway (app/login/WarmUp.tsx) — and waits no longer than it does for the
+ * session. A late answer still counts for the next render.
+ */
+export async function demoOffered(fromBrowser: boolean): Promise<boolean> {
+  if (demoSeen || !fromBrowser) return demoSeen;
+  return Promise.race([
+    demoCompany().then(
+      (demo) => (demoSeen = demo !== null),
+      () => false
+    ),
+    new Promise<boolean>((r) => setTimeout(() => r(false), 1500)),
+  ]);
+}
+
+/** How the demo visitor is shown in the sidebar. Not an address anyone has. */
+export const DEMO_VISITOR = { email: "demo@frac.invalid", name: "Demo visitor" };
 
 /**
  * Call first in every server page and every exported server action that
@@ -36,7 +103,12 @@ export const requireWorkspace = cache(async (): Promise<WorkspaceContext> => {
   // getSession, not requireSession: the user lookup below re-reads isDisabled
   // itself, so requireSession's own check would be a second query per request.
   const session = await getSession();
-  if (!session) redirect("/login");
+  if (!session) {
+    // A real session always wins: the demo is only for someone with none.
+    const visit = await demoVisit();
+    if (visit) return visit;
+    redirect("/login");
+  }
   const userId = await resolveUserId(session);
 
   const user = await systemDb.user.findUnique({
@@ -72,6 +144,7 @@ export const requireWorkspace = cache(async (): Promise<WorkspaceContext> => {
     role: active.role as Role,
     workspaces: user.memberships.map((m) => summary(m.workspace)),
     db: workspaceDb(active.workspace.id),
+    demo: false,
   };
 });
 
@@ -90,6 +163,8 @@ export async function requireRenderedWorkspace(
   opts: { allowViewer?: boolean } = {}
 ): Promise<{ ok: true; ctx: WorkspaceContext } | { ok: false; error: string }> {
   const ctx = await requireWorkspace();
+  // Before allowViewer: what a viewer may still do, a demo visitor may not.
+  if (ctx.demo) return { ok: false, error: DEMO_ONLY };
   if (renderedWorkspaceId !== ctx.workspace.id) {
     // Not a switch if the page's company is no longer one of theirs: an owner
     // removed them while it was open (A1-23).
@@ -115,6 +190,7 @@ export const VIEW_ONLY = "You can view these books but not change them. An owner
  */
 export async function requireEditor(): Promise<{ ok: true; ctx: WorkspaceContext } | { ok: false; error: string }> {
   const ctx = await requireWorkspace();
+  if (ctx.demo) return { ok: false, error: DEMO_ONLY };
   return ctx.role === "VIEWER" ? { ok: false, error: VIEW_ONLY } : { ok: true, ctx };
 }
 

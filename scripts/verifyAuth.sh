@@ -140,7 +140,8 @@ goes() {
     loc=$(grep -i '^location:' "$h" | tr -d '\r' | awk '{print $2}')
     echo "-> ${loc#$B}"
   else
-    echo "-> $(printf '%s' "$body" | grep -o 'NEXT_REDIRECT;replace;[^;]*' | head -1 | sed 's/NEXT_REDIRECT;replace;//')"
+    # The stream may break the path across two script chunks: joined first.
+    echo "-> $(printf '%s' "$body" | sed 's/"\])<\/script><script>self\.__next_f\.push(\[1,"//g' | grep -o 'NEXT_REDIRECT;replace;[^;]*' | head -1 | sed 's/NEXT_REDIRECT;replace;//')"
   fi
 }
 # accept <cookie jar> <workspaceId> — the Join button: a form POST from the app's own origin.
@@ -409,6 +410,36 @@ check "callback with an unknown state refused" "$(curl -s -o /dev/null -w '%{red
 check "/login offers both providers" "$(curl -s "$B/login" | grep -o 'Continue with [A-Za-z]*' | sort -u | tr '\n' ',')" "Continue with GitHub,Continue with Google,"
 check "/login explains an error code" "$(curl -s "$B/login?error=unable_to_create_session" | grep -o 'Your account is disabled' | head -1)" "Your account is disabled"
 check "/login survives a hostile error code" "$(curl -s -o /dev/null -w '%{http_code}' "$B/login?error=__proto__") $(curl -s "$B/login?error=__proto__" | grep -o 'Sign-in failed (__proto__)' | head -1)" "200 Sign-in failed (__proto__)"
+
+echo "9. The demo company: read by anyone, changed by no one"
+demo() { curl -s -o /dev/null -w '%{http_code}' -H 'cookie: rbk_demo=1' "$@"; }
+check "no demo company yet: /demo goes to sign-in" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$B/demo")" "303 $B/login"
+check "…and the cookie alone opens nothing" "$(goes -H 'cookie: rbk_demo=1' "$B/")" "-> /login"
+DEMO_COMPANY=1 DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL pnpm -s exec tsx prisma/seed.ts >/dev/null || exit 1
+check "/demo sets the cookie and opens the app" "$(curl -s -o /dev/null -c "$TMP/demo" -w '%{http_code} %{redirect_url}' "$B/demo") $(grep -c 'rbk_demo' "$TMP/demo")" "303 $B/ 1"
+check "…with no session behind it" "$(grep -c 'session_token' "$TMP/demo")" "0"
+# /login is the health check: that must not be what asks the database. Every browser sends Sec-Fetch-Site.
+check "/login doesn't look for the demo for a health check" "$(curl -s "$B/login" | grep -o 'Look around a demo company' | head -1)" ""
+check "…and offers it to a browser" "$(curl -s -H 'sec-fetch-site: none' "$B/login" | grep -o 'Look around a demo company' | head -1)" "Look around a demo company"
+home=$(curl -s -b "$TMP/demo" "$B/")
+check "the visitor sees the demo company, and is told it is one" "$(printf '%s' "$home" | grep -c 'Harbor Street Coffee') $(printf '%s' "$home" | grep -c 'This is a demo company')" "1 1"
+check "…and none of the real companies" "$(printf '%s' "$home" | grep -c 'Acme Test')" "0"
+# All time, not year to date: in a year's first days that has no sale in it yet, and the P&L leaves an idle account out.
+check "the reports are theirs to read" "$(curl -s -b "$TMP/demo" "$B/reports/pnl?period=all" | grep -c 'Beverage Sales')" "1"
+check "search reads" "$(demo "$B/api/search?q=sysco&ws=$(Q "SELECT id FROM \"Workspace\" WHERE \"isDemo\"")")" "200"
+check "an export is refused: one runs per company at a time" "$(demo "$B/api/export/pnl")" "403"
+check "the year-end package is refused" "$(demo "$B/api/export/year-end?year=all")" "403"
+# The upload routes ask for a session before anything else: a visitor has none.
+check "a statement upload is refused" "$(demo -H "origin: $B" -X POST -F accountId=x -F "file=@/dev/null;filename=a.csv" "$B/api/statements")" "401"
+check "a receipt upload is refused" "$(demo -H "origin: $B" -X POST -F transactionId=x -F "file=@/dev/null;filename=a.pdf" "$B/api/documents")" "401"
+check "a QuickBooks import is refused" "$(demo -H "origin: $B" -X POST -F "journal=@/dev/null;filename=j.xlsx" "$B/api/quickbooks")" "401"
+check "a new company needs an account: out of the demo" "$(goes -H 'cookie: rbk_demo=1' "$B/companies/new")" "-> /demo?exit"
+check "…and so does everything else that asks who you are" "$(goes -H 'cookie: rbk_demo=1' "$B/welcome")" "-> /login"
+check "leaving clears the cookie" "$(curl -s -o /dev/null -b "$TMP/demo" -c "$TMP/demo" -w '%{http_code} %{redirect_url}' "$B/demo?exit") $(grep -c 'rbk_demo' "$TMP/demo")" "303 $B/login 0"
+# `deep` signed in as existing@acme.test in step 8 and owns Acme Test.
+cp "$TMP/deep" "$TMP/both"; printf 'localhost\tFALSE\t/\tFALSE\t0\trbk_demo\t1\n' >> "$TMP/both"
+both=$(curl -s -b "$TMP/both" "$B/")
+check "someone signed in keeps their own company, cookie or not" "$(printf '%s' "$both" | grep -c 'Acme Test') $(printf '%s' "$both" | grep -c 'This is a demo company')" "1 0"
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -9,6 +9,13 @@ export const SESSION_COOKIE_NAMES = [
   `${SESSION_COOKIE_PREFIX}.session_token`,
 ];
 
+/**
+ * Set by /demo for a visitor looking at the demo company without an account
+ * (lib/auth/workspace.ts → requireWorkspace). It says only "show me the demo":
+ * anyone may set it, and all it ever opens is that one company, read-only.
+ */
+export const DEMO_COOKIE = "rbk_demo";
+
 /** Password sign-in's rules, shared by lib/auth/ and the /login forms. */
 export const PASSWORD_MIN_LENGTH = 10;
 export const PASSWORD_MAX_LENGTH = 128;

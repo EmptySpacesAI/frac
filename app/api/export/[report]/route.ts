@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { fiscalStartMonth } from "@/lib/settings";
-import { requireWorkspace } from "@/lib/auth/workspace";
+import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
 import { BOM, claimExport, ExportRefused, exportReport, isAsOfReport, isExportReport, streamedReport } from "@/lib/exports";
 import { resolveAsOf, resolvePeriod } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
@@ -16,7 +16,9 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request, { params }: { params: Promise<{ report: string }> }) {
   const { report } = await params;
   if (!isExportReport(report)) return new NextResponse("Unknown report", { status: 404 });
-  const { db, workspace } = await requireWorkspace();
+  const { db, workspace, demo } = await requireWorkspace();
+  // One export runs per company at a time (lib/exports.ts): a demo visitor's would hold everyone else's up.
+  if (demo) return new NextResponse(DEMO_ONLY, { status: 403 });
 
   const sp = new URL(req.url).searchParams;
   const rendered = sp.get("ws");

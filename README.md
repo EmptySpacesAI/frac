@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://my.usefrac.app/login?mode=sign-up"><b>Start free →</b></a>
+  &nbsp;·&nbsp; <a href="https://my.usefrac.app/demo">See a demo company</a>
   &nbsp;·&nbsp; <a href="https://emptyspaces.ai/frac">Website</a>
   &nbsp;·&nbsp; <a href="docs/quickstart.md">Run it yourself</a>
   &nbsp;·&nbsp; <a href="docs/README.md">Docs</a>

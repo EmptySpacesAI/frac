@@ -293,6 +293,9 @@ model Workspace {
   // stranger can never be where a founder lands first (M32). Null for
   // workspaces made by the CLI for someone who had not signed in yet.
   createdByUserId String?
+  // The one company anyone may read without signing in (lib/auth/workspace.ts).
+  // Set only by lib/demoCompany.ts; at most one (a partial unique index).
+  isDemo          Boolean  @default(false)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

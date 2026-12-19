@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE_NAMES, appOrigin, devAuthBypassEnabled } from "@/lib/auth/constants";
+import { DEMO_COOKIE, SESSION_COOKIE_NAMES, appOrigin, devAuthBypassEnabled } from "@/lib/auth/constants";
 import { REFERRAL_COOKIE, referralPage } from "@/lib/auth/referral";
 
 // /api/auth/* is Better Auth's (sign-in, OAuth callbacks) plus our logout.
@@ -19,6 +19,7 @@ import { REFERRAL_COOKIE, referralPage } from "@/lib/auth/referral";
 // public token, served under /.well-known/ by a rewrite (next.config.ts).
 const PUBLIC_PREFIXES = [
   "/login",
+  "/demo",
   "/api/auth/",
   "/api/cron/",
   "/api/mcp",
@@ -61,6 +62,10 @@ export async function middleware(req: NextRequest) {
   if (devAuthBypassEnabled()) return NextResponse.next();
 
   if (SESSION_COOKIE_NAMES.some((name) => req.cookies.has(name))) return NextResponse.next();
+
+  // A visitor in the demo company (/demo): no session, and requireWorkspace
+  // gives them that one company to read, or sends them to /login.
+  if (req.cookies.get(DEMO_COOKIE)?.value === "1") return NextResponse.next();
 
   // A server action or an API call isn't a page to bounce to /login: the
   // fetch would follow the redirect to the login page's HTML, which no
