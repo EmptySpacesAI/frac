@@ -119,7 +119,7 @@ export default function SetupView({
                 <Link href="/accounts" className="underline underline-offset-2 hover:text-foreground">
                   Add the account as a bank
                 </Link>{" "}
-                (an asset, marked as a bank account), then import its CSV statement from the account&rsquo;s page — or{" "}
+                (an asset, marked as a bank account), then import the file its bank lets you download (QBO, QFX, OFX or CSV) from the account&rsquo;s page — or{" "}
                 <Link href="/transactions" className="underline underline-offset-2 hover:text-foreground">
                   add its transactions by hand
                 </Link>

@@ -33,7 +33,8 @@ import { mayEmail } from "@/lib/auth/email";
 import { InvalidJournalLineError } from "@/lib/journal";
 import { BUSY_MESSAGE, Refused, UNEXPECTED_MESSAGE, fail as failOf } from "@/lib/result";
 import type { JournalLineInput } from "@/lib/journal";
-import { detectColumns, parseCsv, parseStatementAmount, parseStatementDate, readStatement, statementIds } from "@/lib/csvImport";
+import { decodeStatement, detectColumns, parseCsv, parseStatementAmount, parseStatementDate, readStatement, readStatementFile, statementIds, statementIdsAsReadBefore } from "@/lib/csvImport";
+import { looksLikeOfx, parseOfxAmount, parseOfxDate, readOfx } from "@/lib/ofx";
 import { statementLines } from "@/lib/statementLines";
 import { crc32, ZIP_MAX_ENTRIES, ZipTooLarge, ZipWriter } from "@/lib/zip";
 
@@ -220,6 +221,94 @@ check("…while thousands groups still read", parseStatementAmount("1,234,567.89
   check("…and a statement past it is refused as too long", !long.ok && /over 20,000 rows/.test(long.error), JSON.stringify(long).slice(0, 200));
   const justFits = readStatement("Date,Description,Amount\n" + "2026-03-01,AWS,-1.00\n".repeat(20_000));
   check("…while one at it reads", justFits.ok && justFits.rows.length === 20_000);
+}
+
+console.log("\n— reading an OFX, QFX or QBO file —");
+{
+  // Version 1 (SGML): no closing tags on values, as banks' QBO downloads are.
+  const sgml = [
+    "OFXHEADER:100", "DATA:OFXSGML", "VERSION:102", "ENCODING:USASCII", "CHARSET:1252", "",
+    "<OFX><SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>20260401120000<LANGUAGE>ENG<INTU.BID>3000</SONRS></SIGNONMSGSRSV1>",
+    "<BANKMSGSRSV1><STMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><STMTRS><CURDEF>USD",
+    "<BANKACCTFROM><BANKID>121000248<ACCTID>000123<ACCTTYPE>CHECKING</BANKACCTFROM>",
+    "<BANKTRANLIST><DTSTART>20260301<DTEND>20260331",
+    "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260305120000.000[-5:EST]<TRNAMT>-310.00<FITID>20260305001<NAME>AMAZON WEB SERVICES<MEMO>AMAZON WEB SERVICES AWS.AMAZON.CO WA</STMTTRN>",
+    "<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20260302<TRNAMT>1200.00<FITID>20260302001<NAME>STRIPE<MEMO>TRANSFER ST-A1B2C3</STMTTRN>",
+    "<STMTTRN><TRNTYPE>CHECK<DTPOSTED>20260310<TRNAMT>-500.00<FITID>20260310001<CHECKNUM>1042</STMTTRN>",
+    "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260311<TRNAMT>-8.25<FITID>20260311001<NAME>JOE&amp;S CAF&#233;</STMTTRN>",
+    "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261340<TRNAMT>-1.00<FITID>bad-date<NAME>NOPE</STMTTRN>",
+    "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260312<TRNAMT>1,234.56<FITID>bad-amount<NAME>NOPE</STMTTRN>",
+    "</BANKTRANLIST><LEDGERBAL><BALAMT>9999.99<DTASOF>20260331</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>",
+  ].join("\r\n");
+  check("an OFX file is known by what it holds", looksLikeOfx(sgml) && !looksLikeOfx("Date,Description,Amount\n2026-03-01,OFX REFUND,-1\n"));
+  const r = readOfx(sgml, 20_000);
+  check("version 1 (SGML) rows read, oldest first", r.ok && r.rows.map((x) => `${x.date.toISOString().slice(0, 10)} ${x.amountCents}`).join() === "2026-03-02 120000,2026-03-05 -31000,2026-03-10 -50000,2026-03-11 -825", JSON.stringify(r));
+  check("…a row with an impossible date or a grouped amount is counted, not guessed", r.ok && r.unreadable === 2);
+  check("…a memo that repeats the name in full is the description", r.ok && r.rows[1].description === "AMAZON WEB SERVICES AWS.AMAZON.CO WA");
+  check("…one that adds to the name follows it", r.ok && r.rows[0].description === "STRIPE TRANSFER ST-A1B2C3");
+  check("…a check with no payee is named by its number", r.ok && r.rows[2].description === "Check 1042");
+  check("…entities are decoded", r.ok && r.rows[3].description === "JOE&S CAFé");
+  check("…and the bank's id for each row is kept", r.ok && r.rows[1].fitId === "20260305001");
+  check("the posting day is the day the bank wrote, whatever the zone after it", parseOfxDate("20260305000000.000[0:GMT]")?.toISOString() === "2026-03-05T00:00:00.000Z" && parseOfxDate("2026035") === null);
+  check("amounts: a period or a comma as the decimal mark, no grouping", parseOfxAmount("-12.5") === -1250 && parseOfxAmount("+12,50") === 1250 && parseOfxAmount("1200") === 120000 && parseOfxAmount("1,234.56") === null && parseOfxAmount("1.234") === null);
+  check("…an amount under a dollar with its zero left off reads; a bare sign or mark doesn't", parseOfxAmount("-.50") === -50 && parseOfxAmount(".5") === 50 && parseOfxAmount("-") === null && parseOfxAmount(".") === null && parseOfxAmount("") === null);
+
+  // Version 2 (XML).
+  const xml =
+    '<?xml version="1.0" encoding="UTF-8"?>\n<?OFX OFXHEADER="200" VERSION="220" SECURITY="NONE" OLDFILEUID="NONE" NEWFILEUID="NONE"?>\n' +
+    "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD</CURDEF><BANKTRANLIST>\n" +
+    "<STMTTRN>\n  <TRNTYPE>DEBIT</TRNTYPE>\n  <DTPOSTED>20260305</DTPOSTED>\n  <TRNAMT>-42.00</TRNAMT>\n  <FITID>x1</FITID>\n  <PAYEE><NAME>Gusto</NAME><CITY>SF</CITY></PAYEE>\n</STMTTRN>\n" +
+    "<STMTTRN><TRNTYPE>CREDIT</TRNTYPE><DTPOSTED>20260306</DTPOSTED><TRNAMT>10.00</TRNAMT><FITID>x2</FITID><NAME><![CDATA[A & B <Co>]]></NAME></STMTTRN>\n" +
+    "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>";
+  const x = readOfx(xml, 20_000);
+  check("version 2 (XML) reads the same, a payee block and CDATA included", x.ok && x.rows.length === 2 && x.rows[0].description === "Gusto" && x.rows[0].amountCents === -4200 && x.rows[1].description === "A & B <Co>", JSON.stringify(x));
+
+  const one = (fitid: string, day: string, amt: string, name = "COFFEE") => `<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>${day}<TRNAMT>${amt}<FITID>${fitid}<NAME>${name}</STMTTRN>`;
+  const file = (body: string, open = "<STMTRS><CURDEF>USD") => `OFXHEADER:100\n<OFX><BANKMSGSRSV1><STMTTRNRS>${open}<BANKTRANLIST>${body}</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
+  const two = readOfx(file(one("1", "20260301", "-1")) + file(one("2", "20260301", "-2")).replace("OFXHEADER:100\n", ""), 20_000);
+  check("a file holding two accounts is refused, not booked onto one", !two.ok && /2 accounts/.test(two.error), JSON.stringify(two));
+  const eur = readOfx(file(one("1", "20260301", "-1"), "<STMTRS><CURDEF>EUR"), 20_000);
+  check("a statement in another currency is refused", !eur.ok && /EUR/.test(eur.error));
+  const card = readStatementFile(`OFXHEADER:100\n<OFX><CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS><CURDEF>USD<BANKTRANLIST>${one("1", "20260301", "-1")}</BANKTRANLIST></CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>`);
+  check("a credit card's file is refused onto a bank account", !card.ok && /credit card/.test(card.error), JSON.stringify(card));
+  check("a file with no transactions says so", !readOfx(file(""), 20_000).ok);
+  check("more rows than the limit is refused", !readOfx(file(one("1", "20260301", "-1").repeat(4)), 3).ok && readOfx(file(one("1", "20260301", "-1").repeat(3)), 3).ok);
+  // A row in a currency of its own isn't dollars; one converted from another is.
+  const euroRow = readOfx(
+    file(
+      one("1", "20260301", "-100.00", "HOTEL PARIS").replace("</STMTTRN>", "<CURRENCY><CURRATE>1.1<CURSYM>EUR</CURRENCY></STMTTRN>") +
+        one("2", "20260302", "-110.00", "HOTEL LYON").replace("</STMTTRN>", "<ORIGCURRENCY><CURRATE>1.1<CURSYM>EUR</ORIGCURRENCY></STMTTRN>")
+    ),
+    20_000
+  );
+  check("a row in another currency is counted, not booked as dollars; one converted from it books", euroRow.ok && euroRow.unreadable === 1 && euroRow.rows.length === 1 && euroRow.rows[0].description === "HOTEL LYON", JSON.stringify(euroRow));
+  const wordless = readOfx(file("<STMTTRN><TRNTYPE>OTHER<DTPOSTED>20260301<TRNAMT>-5.00<FITID>1</STMTTRN><STMTTRN><TRNTYPE>REPEATPMT<DTPOSTED>20260302<TRNAMT>-6.00<FITID>2</STMTTRN>"), 20_000);
+  check("a row with no words is named by its type, whichever the format allows", wordless.ok && wordless.unreadable === 0 && wordless.rows.map((x) => x.description).join() === "Other,Repeating payment", JSON.stringify(wordless));
+
+  // Ids: the bank's own, with the day and amount.
+  const march = readStatementFile(file(one("1", "20260301", "-4.50") + one("2", "20260301", "-4.50") + one("3", "20260302", "-9.00")));
+  const april = readStatementFile(file(one("1", "20260401", "-4.50")));
+  const renamed = readStatementFile(file(one("1", "20260301", "-4.50", "COFFEE SHOP #12")));
+  if (march.ok && april.ok && renamed.ok) {
+    const ids = statementIds("acct", march.rows);
+    check("two rows alike but for the bank's id stay two", new Set(ids).size === 3);
+    check("…a row keeps its id when the bank rewords it", statementIds("acct", renamed.rows)[0] === ids[0]);
+    check("…a bank that numbers each file from 1 doesn't lose April's row 1 to March's", statementIds("acct", april.rows)[0] !== ids[0]);
+    check("…and an id made from the bank's is told from a CSV row's", ids.every((id) => id.startsWith("csv_acct_ofx")) && !statementIds("acct", [{ date: new Date("2026-03-01"), description: "COFFEE", amountCents: -450, cells: [] }])[0].startsWith("csv_acct_ofx"));
+  } else check("the id files read", false, JSON.stringify([march, april, renamed]));
+  check("a CSV still reads as a CSV", readStatementFile("Date,Description,Amount\n2026-03-01,AWS,-5.00\n").ok);
+
+  const cp1252 = new Uint8Array([...Buffer.from("CAF"), 0xe9]);
+  check("a Windows-1252 file keeps its accents, and UTF-8 its own", decodeStatement(cp1252) === "CAFé" && decodeStatement(new TextEncoder().encode("CAFé ✓")) === "CAFé ✓");
+  // Before decodeStatement the same bytes were read as UTF-8, é lost: a row
+  // imported then must still be known, or the next statement books it twice.
+  const accented = new Uint8Array([...Buffer.from("Date,Description,Amount\n2026-03-01,CAF"), 0xc9, ...Buffer.from(" MILANO,-4.50\n2026-03-02,AWS,-5.00\n")]);
+  const readBefore = readStatement(new TextDecoder().decode(accented));
+  const readNow = readStatement(decodeStatement(accented));
+  if (readBefore.ok && readNow.ok) {
+    const [before, now, nowAsBefore] = [statementIds("acct", readBefore.rows), statementIds("acct", readNow.rows), statementIdsAsReadBefore("acct", readNow.rows)];
+    check("a Windows-1252 row imported before its accents were kept is known by the id it had", now[0] !== before[0] && nowAsBefore[0] === before[0] && nowAsBefore[1] === now[1] && now[1] === before[1], JSON.stringify([before, now, nowAsBefore]));
+  } else check("the accented statement reads", false, JSON.stringify([readBefore, readNow]));
 }
 
 console.log("\n— the year-end ZIP (S26) —");

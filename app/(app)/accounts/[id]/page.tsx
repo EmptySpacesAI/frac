@@ -118,7 +118,7 @@ export default async function AccountLedgerPage({ params, searchParams }: { para
                 mercuryNotYetConnected={account.code === MERCURY_CHECKING_CODE && !mercuryLive}
               />
             )}
-            {/* A bank with no feed (SVB, Chase…): its CSV statement (S28). */}
+            {/* A bank with no feed (SVB, Chase…): its statement file (S28). */}
             {type === "ASSET" &&
               isCashAccount(account) &&
               account.currency === "USD" &&

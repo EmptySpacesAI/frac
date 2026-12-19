@@ -37,9 +37,10 @@ type StillImporting = { ok: true; background: true };
 const MAX_BYTES = 5 * 1024 * 1024;
 
 /**
- * Imports a CSV statement onto a bank account Frac has no feed for — SVB,
- * Chase, Mercury before its feed is connected (lib/csvImport.ts, sweep S28). Overlapping statements are fine:
- * a row already imported is skipped.
+ * Imports a statement file onto a bank account Frac has no feed for — SVB,
+ * Chase, Mercury before its feed is connected: a CSV, or the bank's OFX, QFX
+ * or QBO download (lib/csvImport.ts, sweep S28). Overlapping statements are
+ * fine: a row already imported is skipped.
  */
 export default function ImportStatementButton({ accountId, accountName }: { accountId: string; accountName: string }) {
   const [open, setOpen] = useState(false);
@@ -52,7 +53,7 @@ export default function ImportStatementButton({ accountId, accountName }: { acco
   function submit() {
     if (pending) return;
     const f = file.current?.files?.[0];
-    if (!f) return setError("Pick the statement's CSV file.");
+    if (!f) return setError("Pick the statement file.");
     if (f.size > MAX_BYTES) return setError("That file is over 5 MB — import it a year at a time.");
     setError(null);
     start(async () => {
@@ -109,25 +110,25 @@ export default function ImportStatementButton({ accountId, accountName }: { acco
         <DialogHeader>
           <DialogTitle>Import a statement</DialogTitle>
           <DialogDescription>
-            A CSV from {accountName}&rsquo;s bank. Each row is booked and categorised like a bank feed&rsquo;s, and
+            A file downloaded from {accountName}&rsquo;s bank. Each row is booked and categorised like a bank feed&rsquo;s, and
             matched with the other half of any transfer. Rows already imported are skipped, so statements can overlap.
           </DialogDescription>
         </DialogHeader>
         <Field>
-          <FieldLabel htmlFor={id}>Statement (.csv)</FieldLabel>
+          <FieldLabel htmlFor={id}>Statement file</FieldLabel>
           {/* The format it needs, and why a file was refused, read with the field (R-L90). */}
           <Input
             id={id}
             ref={file}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.ofx,.qfx,.qbo,text/csv,application/x-ofx,application/vnd.intu.qfx,application/vnd.intu.qbo"
             disabled={pending}
             aria-invalid={!!error || undefined}
             aria-describedby={error ? `${id}-hint ${id}-error` : `${id}-hint`}
           />
           <FieldDescription id={`${id}-hint`}>
-            Needs a header row with a date, a description, and an amount — or debit and credit — column. SVB,
-            Chase and Mercury exports work as they are.
+            A QuickBooks (.qbo), Quicken (.qfx) or OFX download works as it is. A CSV needs a header row with a
+            date, a description, and an amount — or debit and credit — column.
           </FieldDescription>
         </Field>
         {error && (

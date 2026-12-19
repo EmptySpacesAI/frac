@@ -689,19 +689,20 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
   tool(
     "import_bank_statement",
     {
-      title: "Import a bank statement (CSV)",
+      title: "Import a bank statement (CSV, OFX, QFX, QBO)",
       status: ["Importing the statement…", "Statement imported"],
       description:
-        `Books a CSV statement's rows onto a bank account ${BRAND.name} has no feed for (SVB, Chase — an asset ` +
+        `Books a statement file's rows onto a bank account ${BRAND.name} has no feed for (SVB, Chase — an asset ` +
         "marked as a bank account; create_account with bank_account makes one). Each row is categorised like a " +
         "feed row, by the company's rules and the vendor table, and paired with the other half of any transfer " +
         "— which re-books that half's entry already in the books. " +
-        "The CSV needs a header row with a date, a description, and an amount (or debit and credit) column. Rows " +
+        "The file is a CSV with a header row naming a date, a description, and an amount (or debit and credit) " +
+        "column, or the bank's own OFX, QFX or QBO (QuickBooks Web Connect) download, as it is. Rows " +
         "already imported are skipped, so overlapping statements are safe; failed, cancelled and pending rows are " +
         "left out.",
       input: {
         account_code: AccountCode.describe("The bank account, by code."),
-        csv: z.string().min(1).max(5 * 1024 * 1024).describe("The statement file's text, header row first."),
+        csv: z.string().min(1).max(5 * 1024 * 1024).describe("The statement file's text: a CSV, header row first, or a whole OFX, QFX or QBO file."),
       },
       kind: "write",
       // Pairing a row with a transfer re-books the entry already there on the

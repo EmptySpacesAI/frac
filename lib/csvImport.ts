@@ -10,17 +10,33 @@ import { existingExternalIds } from "@/lib/sync";
 import { autoMatchTransfers } from "@/lib/transfers";
 import { FAR_PAST } from "@/lib/period";
 import { statementLines } from "@/lib/statementLines";
+import { looksLikeOfx, readOfx } from "@/lib/ofx";
 import { withSyncLock } from "@/lib/syncWorkspace";
 
 // A bank Frac has no feed for — SVB, Chase, a second Brex entity —
-// still exports a CSV statement. Importing it books each row like a feed row
+// still exports a statement: a CSV, or the OFX, QFX or QBO file behind its
+// "Download transactions" button (lib/ofx.ts reads those; readStatementFile
+// tells them apart by what the file holds, not its name). Importing one books each row like a feed row
 // (sweep S28): through the categoriser and the company's rules, onto the bank
 // account the company added (an asset marked as a bank), deduplicated so the
 // next month's statement can overlap this one, and paired with the other half
 // of any transfer the feeds already have. Deterministic: column names decide
 // which column is which; nothing is guessed from the values.
 
-export const MAX_CSV_BYTES = 5 * 1024 * 1024;
+export const MAX_STATEMENT_BYTES = 5 * 1024 * 1024;
+
+/**
+ * A statement file's bytes as text. UTF-8 when they are valid UTF-8;
+ * otherwise Windows-1252, which is what an OFX version 1 file and an
+ * Excel-saved CSV are written in — read as UTF-8, "Café" lost its é.
+ */
+export function decodeStatement(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
 const MAX_ROWS = 20_000;
 
 /**
@@ -167,7 +183,15 @@ export function parseStatementAmount(raw: string): number | null {
   return sign * Math.round(Number(v.replace(/,/g, "")) * 100);
 }
 
-export type StatementRow = { date: Date; description: string; amountCents: number; cells: string[] };
+export type StatementRow = {
+  date: Date;
+  description: string;
+  amountCents: number;
+  /** A CSV row's cells, as read; none for an OFX row. */
+  cells: string[];
+  /** An OFX row's own id from the bank (FITID), when the file gives one. */
+  fitId?: string;
+};
 
 const SKIPPED_STATUSES = new Set(["failed", "cancelled", "canceled", "declined", "returned", "pending", "reversed"]);
 
@@ -253,25 +277,123 @@ export function readStatement(text: string): { ok: true; rows: StatementRow[]; u
   return { ok: true, rows, unreadable, skipped };
 }
 
+type StatementRead = { ok: true; rows: StatementRow[]; unreadable: number; skipped: number } | { ok: false; error: string };
+
+/** A statement file's rows, whichever format it is: OFX, QFX and QBO by what they hold, anything else as a CSV. */
+export function readStatementFile(text: string): StatementRead {
+  if (!looksLikeOfx(text)) return readStatement(text);
+  const read = readOfx(text, MAX_ROWS);
+  if (!read.ok) return read;
+  // A card's file reads from the cardholder's side: a purchase is money out.
+  // Booked onto a bank account it would take the card's spend out of the bank.
+  if (read.card) return { ok: false, error: "That's a credit card's file. Only bank account statements import for now." };
+  return {
+    ok: true,
+    rows: read.rows.map((r) => ({ date: r.date, description: r.description, amountCents: r.amountCents, cells: [], ...(r.fitId ? { fitId: r.fitId } : {}) })),
+    unreadable: read.unreadable,
+    skipped: read.skipped,
+  };
+}
+
+// What marks an id as made from the bank's own id for the row. Not hex, so it
+// can't be the start of a hash.
+const FITID_MARK = "ofx";
+
+const idPrefix = (accountId: string) => `csv_${accountId}_`;
+const fromFitId = (accountId: string, externalId: string) => externalId.startsWith(idPrefix(accountId) + FITID_MARK);
+const dayAndAmount = (date: Date, amountCents: number) => `${date.toISOString().slice(0, 10)}|${amountCents}`;
+
 /**
- * Each row's identity: the account, the day, the amount and the words — and
- * which repeat of them it is in this file, so two identical coffees on one
- * day stay two, and next month's statement overlapping this one adds nothing.
+ * Each row's identity, and which repeat of it this is in the file, so two
+ * identical coffees on one day stay two, and next month's statement
+ * overlapping this one adds nothing. A CSV row is the account, the day, the
+ * amount and the words. An OFX row is the bank's own id for it (FITID) with
+ * the day and the amount: some banks number each file's rows from 1, and the
+ * id alone would then drop April's row 1 as March's.
  */
 export function statementIds(accountId: string, rows: StatementRow[]): string[] {
   const seen = new Map<string, number>();
   return rows.map((r) => {
-    const key = `${r.date.toISOString().slice(0, 10)}|${r.amountCents}|${normalizeText(r.description)}`;
+    const day = dayAndAmount(r.date, r.amountCents);
+    const key = r.fitId ? `fitid|${r.fitId}|${day}` : `${day}|${normalizeText(r.description)}`;
     const n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
-    return `csv_${accountId}_${createHash("sha256").update(key).digest("hex").slice(0, 24)}_${n}`;
+    return `${idPrefix(accountId)}${r.fitId ? FITID_MARK : ""}${createHash("sha256").update(key).digest("hex").slice(0, 24)}_${n}`;
   });
+}
+
+/**
+ * The ids a CSV's rows had before decodeStatement: a Windows-1252 file was
+ * read as UTF-8 then, so each accented letter was U+FFFD and fell out of the
+ * row's words. A row imported then is stored under this id, not the one
+ * above — without it, the next overlapping statement booked "CAFÉ MILANO" a
+ * second time. The same as statementIds for a file with no such letters.
+ */
+export function statementIdsAsReadBefore(accountId: string, rows: StatementRow[]): string[] {
+  return statementIds(
+    accountId,
+    rows.map((r) => (r.fitId ? r : { ...r, description: r.description.replace(/[\u0080-\uffff]/g, "\uFFFD") }))
+  );
+}
+
+/**
+ * Which of a file's new rows the account already has from a file of the other
+ * kind: March imported as a CSV, then again as a QBO. The two name a row
+ * differently (a CSV has no FITID, and the words differ), so ids can't tell;
+ * the day and the amount do. Counted, so two coffees on one day stay two: a
+ * row is taken as there only while the other kind still has one of that day
+ * and amount unclaimed.
+ *
+ * And from a file of the same kind, for a bank whose FITIDs don't hold from
+ * one download to the next (it numbers each file's rows from 1): a new OFX
+ * row is there already when the account has an OFX row of that day, amount
+ * and words that this file doesn't name by id. A bank whose ids hold never
+ * gets here: its overlap is found by id, and what this file names is left out.
+ */
+async function alreadyThereFromOtherFormat(db: WorkspaceDb, accountId: string, rows: StatementRow[], ids: string[], known: Set<string>): Promise<Set<string>> {
+  const fresh = rows.map((r, i) => ({ r, id: ids[i] })).filter((x) => !known.has(x.id));
+  if (fresh.length === 0) return new Set();
+  const existing = await db.transaction.findMany({
+    where: {
+      source: "CSV",
+      externalId: { startsWith: idPrefix(accountId) },
+      date: { gte: fresh[0].r.date, lte: fresh[fresh.length - 1].r.date },
+    },
+    select: { externalId: true, date: true, amountCents: true, description: true },
+  });
+  const inThisFile = new Set(ids);
+  const worded = (date: Date, amountCents: number, description: string) => `${dayAndAmount(date, amountCents)}|${normalizeText(description)}`;
+  const unclaimed = { ofx: new Map<string, number>(), csv: new Map<string, number>(), renumbered: new Map<string, number>() };
+  const add = (to: Map<string, number>, key: string) => to.set(key, (to.get(key) ?? 0) + 1);
+  for (const t of existing) {
+    const externalId = t.externalId ?? "";
+    const amountCents = Number(t.amountCents);
+    const ofx = fromFitId(accountId, externalId);
+    add(ofx ? unclaimed.ofx : unclaimed.csv, dayAndAmount(t.date, amountCents));
+    if (ofx && !inThisFile.has(externalId)) add(unclaimed.renumbered, worded(t.date, amountCents, t.description));
+  }
+  const claim = (from: Map<string, number>, key: string) => {
+    const left = from.get(key) ?? 0;
+    if (left > 0) from.set(key, left - 1);
+    return left > 0;
+  };
+  const there = new Set<string>();
+  for (const { r, id } of fresh) {
+    const ofx = fromFitId(accountId, id);
+    if (
+      claim(ofx ? unclaimed.csv : unclaimed.ofx, dayAndAmount(r.date, r.amountCents)) ||
+      (ofx && claim(unclaimed.renumbered, worded(r.date, r.amountCents, r.description)))
+    ) {
+      there.add(id);
+    }
+  }
+  return there;
 }
 
 export type ImportResult = {
   ok: true;
   created: number;
-  /** Already imported — from an earlier, overlapping statement. */
+  /** Already imported — from an earlier, overlapping statement, of either kind of file. */
   alreadyThere: number;
   /** Dated in the closed period: left out. */
   closed: number;
@@ -284,7 +406,7 @@ export type ImportResult = {
 };
 
 /**
- * Imports a CSV statement onto `accountId`, a bank account the company added,
+ * Imports a statement file (CSV, OFX, QFX or QBO) onto `accountId`, a bank account the company added,
  * holding the company's sync lease (lib/syncWorkspace.ts): a retry of a slow
  * import, or a sync, running beside it booked and paired the same rows at
  * once (R-M33). Busy is said, not waited on.
@@ -303,7 +425,7 @@ async function importStatementNow(
   db: WorkspaceDb,
   input: { accountId: string; text: string }
 ): Promise<ImportResult | { ok: false; error: string }> {
-  if (Buffer.byteLength(input.text) > MAX_CSV_BYTES) return { ok: false, error: "That file is over 5 MB — import it a year at a time." };
+  if (Buffer.byteLength(input.text) > MAX_STATEMENT_BYTES) return { ok: false, error: "That file is over 5 MB — import it a year at a time." };
   const account = await db.account.findUnique({
     where: { id: input.accountId },
     select: { id: true, code: true, name: true, type: true, isCash: true, isArchived: true, currency: true },
@@ -327,14 +449,17 @@ async function importStatementNow(
   }
   if ((account.currency || "USD").toUpperCase() !== "USD") return { ok: false, error: "Statements import into USD accounts only." };
 
-  const read = readStatement(input.text);
+  const read = readStatementFile(input.text);
   if (!read.ok) return read;
   const ids = statementIds(account.id, read.rows);
-  const [known, lockedThrough, categorizer] = await Promise.all([
-    existingExternalIds(db, ids),
+  const idsBefore = statementIdsAsReadBefore(account.id, read.rows);
+  const [stored, lockedThrough, categorizer] = await Promise.all([
+    existingExternalIds(db, [...ids, ...idsBefore.filter((id, i) => id !== ids[i])]),
     booksLockedThrough(db),
     buildCategorizer(db),
   ]);
+  const byId = new Set(ids.filter((id, i) => stored.has(id) || stored.has(idsBefore[i])));
+  const known = new Set([...byId, ...(await alreadyThereFromOtherFormat(db, account.id, read.rows, ids, byId))]);
   let closed = 0;
   const bookings: FeedBooking[] = [];
   read.rows.forEach((r, i) => {
@@ -349,7 +474,13 @@ async function importStatementNow(
       date: r.date,
       description: r.description,
       amountCents: r.amountCents,
-      rawPayload: { accountId: account.id, date: r.date.toISOString().slice(0, 10), description: r.description, amountCents: r.amountCents, cells: r.cells },
+      rawPayload: {
+        accountId: account.id,
+        date: r.date.toISOString().slice(0, 10),
+        description: r.description,
+        amountCents: r.amountCents,
+        ...(r.fitId ? { fitId: r.fitId } : { cells: r.cells }),
+      },
       lines: statementLines(r, account.id, categorizer),
     });
   });

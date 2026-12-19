@@ -32,7 +32,7 @@ import { pairTransfer, transferCandidatesFor, unpairTransfer, autoMatchTransfers
 import { booksLock, booksLockedThrough, closeBooks, isLocked, lockError, setBooksLock } from "@/lib/lock";
 import { companyNow, companyToday } from "@/lib/companyClock";
 import { learnFromRecategorization, teachRule } from "@/lib/categorize/rules";
-import { categorySide, pickBankLine, signedBalanceCents } from "@/lib/accounts";
+import { CASH_ON_HAND_CODE, categorySide, isCashAccount, pickBankLine, signedBalanceCents } from "@/lib/accounts";
 import { asAccountType } from "@/lib/types";
 import { recategorizeUncategorized } from "@/lib/categorize/recategorize";
 import { bookReversal, deleteEntry, reclassifyLine, recategorizeLine, reverseEntry, splitTransaction, undoRecategorization } from "@/lib/journalEdits";
@@ -1516,6 +1516,53 @@ async function main() {
   // Not beside a sync or another import (R-M33).
   const besideSync = await withSyncLock(db, () => importStatement(db, { accountId: svbBank.id, text: csv }));
   check("an import while a sync holds the lease is refused, not run beside it", !besideSync.busy && !besideSync.value.ok && /running/.test(besideSync.value.ok ? "" : besideSync.value.error), JSON.stringify(besideSync));
+
+  console.log("\n— the bank's own download: OFX, QFX, QBO —");
+  const qboRow = (fitid: string, day: string, amount: string, name: string) => `<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>${day}<TRNAMT>${amount}<FITID>${fitid}<NAME>${name}</STMTTRN>`;
+  const qboFile = (rows: string) => `OFXHEADER:100\r\nDATA:OFXSGML\r\n\r\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKTRANLIST>${rows}</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
+  // August again, as the bank's QBO: the two rows the CSV above booked, worded
+  // the bank's other way, and one the CSV never had.
+  const augustQbo = qboFile(
+    qboRow("a1", "20260803", "-310.00", "AWS") + qboRow("a2", "20260804", "1200.00", "STRIPE TRANSFER") + qboRow("a3", "20260806", "-45.00", "GITHUB")
+  );
+  const crossed = await importStatement(db, { accountId: svbBank.id, text: augustQbo });
+  check("a QBO of a month already imported as a CSV adds only what the CSV didn't have", crossed.ok && crossed.created === 1 && crossed.alreadyThere === 2, JSON.stringify(crossed));
+  const crossedAgain = await importStatement(db, { accountId: svbBank.id, text: augustQbo });
+  check("…and the same QBO again adds nothing", crossedAgain.ok && crossedAgain.created === 0 && crossedAgain.alreadyThere === 3, JSON.stringify(crossedAgain));
+  const github = await db.transaction.findFirstOrThrow({ where: { source: "CSV", description: "GITHUB" }, select: { amountCents: true, externalId: true, rawPayload: true } });
+  check("…its row is a statement row, money out, carrying the bank's id", Number(github.amountCents) === -4_500 && JSON.parse(github.rawPayload!).fitId === "a3", JSON.stringify(github));
+  // The other order: a QBO first, then the CSV of the same days. Two coffees
+  // of one amount on one day are two rows in both.
+  const coffees = qboFile(qboRow("c1", "20260810", "-4.50", "BLUE BOTTLE") + qboRow("c2", "20260810", "-4.50", "BLUE BOTTLE"));
+  const coffeesIn = await importStatement(db, { accountId: svbBank.id, text: coffees });
+  check("two rows alike but for the bank's id both book", coffeesIn.ok && coffeesIn.created === 2, JSON.stringify(coffeesIn));
+  const coffeesCsv = await importStatement(db, {
+    accountId: svbBank.id,
+    text: "Date,Description,Amount\n2026-08-10,BLUE BOTTLE COFFEE OAKLAND,-4.50\n2026-08-10,BLUE BOTTLE COFFEE OAKLAND,-4.50\n2026-08-10,BLUE BOTTLE COFFEE OAKLAND,-4.50\n",
+  });
+  check("…and a CSV of that day with three of them adds the third only", coffeesCsv.ok && coffeesCsv.created === 1 && coffeesCsv.alreadyThere === 2, JSON.stringify(coffeesCsv));
+  const svbAfter = await db.journalLine.aggregate({ where: { accountId: svbBank.id }, _sum: { debitCents: true, creditCents: true } });
+  check("…the bank's balance is each real row once", Number(svbAfter._sum.debitCents) - Number(svbAfter._sum.creditCents) === 89_000 - 4_500 - 3 * 450);
+  // A bank that numbers each file's rows from 1: the overlap has other ids.
+  const firstHalf = await importStatement(db, { accountId: svbBank.id, text: qboFile(qboRow("1", "20260820", "-30.00", "LUNCH") + qboRow("2", "20260821", "-12.00", "PARKING")) });
+  const secondHalf = await importStatement(db, { accountId: svbBank.id, text: qboFile(qboRow("1", "20260821", "-12.00", "PARKING") + qboRow("2", "20260821", "-12.00", "PARKING") + qboRow("3", "20260822", "-7.00", "TOLL")) });
+  check(
+    "an overlapping download from a bank that renumbers its rows adds only the new ones",
+    firstHalf.ok && firstHalf.created === 2 && secondHalf.ok && secondHalf.created === 2 && secondHalf.alreadyThere === 1,
+    JSON.stringify([firstHalf, secondHalf])
+  );
+  check("a credit card's file is refused onto a bank account", !(await importStatement(db, { accountId: svbBank.id, text: augustQbo.replace(/STMTRS>/g, "CCSTMTRS>") })).ok);
+
+  console.log("\n— cash on hand —");
+  const till = await db.account.findFirst({ where: { code: CASH_ON_HAND_CODE } });
+  check("a company starts with a cash account, counted as cash", !!till && till.type === "ASSET" && till.isCash && isCashAccount(till), JSON.stringify(till));
+  if (till) {
+    const sale = await addTransaction(db, { direction: "IN", date: new Date("2026-08-12"), description: "Cash sale, farmers market", amountCents: 18_000, fundsAccountId: till.id, categoryAccountId: (await acct("4900")).id });
+    const supplies = await addTransaction(db, { direction: "OUT", date: new Date("2026-08-13"), description: "Stamps from petty cash", amountCents: 1_200, fundsAccountId: till.id, categoryAccountId: (await acct("5400")).id });
+    const held = await db.journalLine.aggregate({ where: { accountId: till.id }, _sum: { debitCents: true, creditCents: true } });
+    check("a cash sale and a petty cash purchase move it", sale.ok && supplies.ok && Number(held._sum.debitCents) - Number(held._sum.creditCents) === 16_800, JSON.stringify([sale, supplies]));
+  }
+
   const rebuiltCsv = await rebuildJournalEntries(db);
   check("a rebuild replays statement rows too", rebuiltCsv.errors.length === 0, rebuiltCsv.errors.join("; "));
   check("the trial balance proves out", await balanced(db));

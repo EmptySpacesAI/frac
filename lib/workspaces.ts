@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { assertRlsInForce, systemDb, scopeTo, type TxClient, type WorkspaceDb } from "@/lib/db";
-import { MERCURY_CHECKING_CODE, NORMAL_BALANCE, TREASURY_CODE, isFeedCashCode, isReservedCode } from "@/lib/accounts";
+import { CASH_ON_HAND_CODE, MERCURY_CHECKING_CODE, NORMAL_BALANCE, TREASURY_CODE, isFeedCashCode, isReservedCode } from "@/lib/accounts";
 import { ensureWorkspaceSettings } from "@/lib/settings";
 import type { AccountType } from "@/lib/types";
 import { BRAND } from "@/lib/brand";
@@ -24,7 +24,7 @@ import { BRAND } from "@/lib/brand";
 // `since` is the CHART_VERSION that added an account. Existing companies get a
 // new default once (the seed), and never again after they delete it (S60).
 // Bump CHART_VERSION with each addition.
-export const CHART_VERSION = 4;
+export const CHART_VERSION = 5;
 
 export const DEFAULT_ACCOUNTS: Array<{
   code: string;
@@ -41,6 +41,7 @@ export const DEFAULT_ACCOUNTS: Array<{
   { code: "1030", name: "Wise USD", type: "ASSET", description: "Wise Business USD balance", currency: "USD" },
   { code: "1070", name: "Mercury Checking", type: "ASSET", description: "Mercury checking and savings, one account for all of them. A move between two of them is matched as a transfer.", since: 3 },
   { code: "1200", name: "Treasury & Money Market", type: "ASSET", description: "Cash parked in T-bills, a treasury or money-market account (Meow Treasury, Brex Treasury, Mercury Treasury). A cash equivalent: it counts as cash, so a sweep there doesn't read as burn. Categorise a sweep to it once and the rule takes the rest.", since: 1 },
+  { code: CASH_ON_HAND_CODE, name: "Cash on Hand", type: "ASSET", description: "Notes and coins: the till and petty cash. Add a cash sale or a petty cash purchase by hand with this as the account the money moved through; file a cash withdrawal from the bank here.", since: 5 },
   { code: "1090", name: "Wise Transfers Clearing", type: "ASSET", description: "Both legs of a Wise balance-to-balance move book here and net to zero. A non-zero balance means a leg is unsynced or unmatched; on a cross-currency conversion the residual is the realized FX gain/loss. See docs/wise.md." },
   { code: "1095", name: "Ramp Payments Clearing", type: "ASSET", description: `Ramp card payments, as Ramp reports them. Once the bank that paid is connected, its side is matched against each one and this nets to zero. A negative balance is what has been paid from a bank ${BRAND.name} doesn't see yet. Not cash.`, since: 2 },
 
@@ -90,7 +91,9 @@ function defaultAccountRows(accounts = DEFAULT_ACCOUNTS) {
     normalBalance: NORMAL_BALANCE[a.type],
     description: a.description,
     currency: a.currency ?? "USD",
-    isCash: a.type === "ASSET" && (isFeedCashCode(a.code) || a.code === TREASURY_CODE || a.code === MERCURY_CHECKING_CODE),
+    isCash:
+      a.type === "ASSET" &&
+      (isFeedCashCode(a.code) || a.code === TREASURY_CODE || a.code === MERCURY_CHECKING_CODE || a.code === CASH_ON_HAND_CODE),
   }));
 }
 
