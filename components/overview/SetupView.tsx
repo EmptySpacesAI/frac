@@ -59,6 +59,10 @@ export default function SetupView({
           <Button variant="outline" size="sm" asChild className="mt-3">
             <Link href="/accounts">Review the chart of accounts</Link>
           </Button>
+          <p className="mt-3">
+            Moving from QuickBooks Online? The chart of accounts has <span className="font-medium">Import from QuickBooks</span>, which
+            brings your accounts and history over.
+          </p>
         </>
       ),
     },

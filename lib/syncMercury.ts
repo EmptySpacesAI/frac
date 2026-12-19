@@ -5,7 +5,7 @@ import type { JournalLineInput } from "@/lib/journal";
 import type { Categorizer } from "@/lib/categorize";
 import { bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
 import { loadAccountsAndCategorizer, type AccountRow, type ReportedBalance, type SyncOptions } from "@/lib/sync";
-import { MERCURY_CARD_CODE, MERCURY_CHECKING_CODE, TREASURY_CODE } from "@/lib/accounts";
+import { QBO_REFERENCE_PREFIX, MERCURY_CARD_CODE, MERCURY_CHECKING_CODE, TREASURY_CODE } from "@/lib/accounts";
 import { OPENING_BALANCE_CODE } from "@/lib/reconcile";
 import { paysBrexCard } from "@/lib/feedSigns";
 import { bankDay, formatDate } from "@/lib/period";
@@ -377,7 +377,13 @@ export async function mercuryAccountsProblem(db: WorkspaceDb): Promise<string | 
         // categorised onto it, one added by hand (lib/duplicates.ts merges
         // those), or a statement (the feed starts after it). Nor a reversal,
         // or what one undid: together they are nothing (R-L35).
-        journalEntry: { transaction: { is: null }, reversesId: null, reversedBy: { is: null } },
+        // Nor history moved in from QuickBooks: the feed starts after it, as after a statement.
+        journalEntry: {
+          transaction: { is: null },
+          reversesId: null,
+          reversedBy: { is: null },
+          OR: [{ clientReference: null }, { NOT: { clientReference: { startsWith: QBO_REFERENCE_PREFIX } } }],
+        },
       },
     });
     if (before > 0) {
@@ -1074,7 +1080,8 @@ export async function mercuryReturnBooked(db: WorkspaceDb, transferPairId: strin
 }
 
 /**
- * The last day a statement imported onto 1070 covers, or null when none was.
+ * The last day a statement imported onto 1070 covers — or history moved in
+ * from QuickBooks — or null when there is neither.
  * Imported onto 1070 itself — its rows' ids name the account (statementIds) —
  * not any statement row with a line there: another bank's "wire to Mercury"
  * filed to 1070 isn't Mercury's history, and taking its date skipped every
@@ -1082,12 +1089,23 @@ export async function mercuryReturnBooked(db: WorkspaceDb, transferPairId: strin
  */
 export async function statementsThrough(db: WorkspaceDb, checking: string | undefined): Promise<Date | null> {
   if (!checking) return null;
-  const last = await db.transaction.findFirst({
-    where: { source: "CSV", isIgnored: false, externalId: { startsWith: `csv_${checking}_` } },
-    orderBy: { date: "desc" },
-    select: { date: true },
-  });
-  return last?.date ?? null;
+  const [last, moved] = await Promise.all([
+    db.transaction.findFirst({
+      where: { source: "CSV", isIgnored: false, externalId: { startsWith: `csv_${checking}_` } },
+      orderBy: { date: "desc" },
+      select: { date: true },
+    }),
+    // History moved in from QuickBooks is the bank's too (lib/quickbooksImport.ts):
+    // its entries have no bank row, so the feed carries on after the last of them.
+    db.journalEntry.findFirst({
+      where: { clientReference: { startsWith: QBO_REFERENCE_PREFIX }, reversesId: null, reversedBy: { is: null }, lines: { some: { accountId: checking } } },
+      orderBy: { date: "desc" },
+      select: { date: true },
+    }),
+  ]);
+  const a = last?.date ?? null;
+  const b = moved?.date ?? null;
+  return a && b ? (a > b ? a : b) : (a ?? b);
 }
 
 /**
