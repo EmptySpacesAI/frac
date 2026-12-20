@@ -10,6 +10,7 @@ import { parseCsv } from "@/lib/csvImport";
 import { guessColumns, guessStatus, guessTreatment, toolOf, TOOLS, type ToolDef } from "@/lib/tools/formats";
 import { readPayrollFile } from "@/lib/tools/payroll";
 import { PRESETS } from "@/lib/tools/presets";
+import { xlsx } from "./xlsxFile";
 import { readSalesFile, toolCents, toolDay, type Choices, type Slot, type ToolFile } from "@/lib/tools/read";
 
 let pass = 0;
@@ -464,6 +465,13 @@ async function withDatabase() {
     };
 
     check("a tab-separated file with commas in it is read by its tabs", toolRows(hcp, input("Date\tCustomer\tAmount\nJul 1, 2026\tDoe, Jane\t1,200.00\n", "sales.tsv"))[1].join("|") === "Jul 1, 2026|Doe, Jane|1,200.00");
+
+    const register = (rows: string[][], name = "register.xlsx") => ({ name, bytes: xlsx(rows) });
+    const heads = ["Employee", "Pay Date", "Gross Pay", "Taxes", "Net Pay", "Employer Contributions"];
+    const narrow = await importToolFile(db, tool("onpay"), register([heads, ["A. Park", "07/02/2026", "1,000.00", "200.00", "800.00", "50.00"], ["B. Ortiz", "07/02/2026", "500.00", "100.00", "400.00", ""]]), false);
+    check("an Excel row whose last cell is empty isn't out of line", narrow.ok && narrow.problems.length === 0 && narrow.entries === 1, narrow);
+    const pushed = await importToolFile(db, hcp, register([["Date", "Customer", "Amount"], ["2026-07-01", "Smith", "120", "5.00"]], "sales.xlsx"), false);
+    check("…and one with a cell past the headings is", pushed.ok && pushed.problems.some((p) => /line up/.test(p)), pushed);
 
     console.log("\n— database: looking first —");
     const before = await db.account.count();

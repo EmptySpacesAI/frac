@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseStatementDate, type DateOrder } from "@/lib/csvImport";
+import { parseStatementDate, statementDateOrder, type DateOrder } from "@/lib/csvImport";
 import { excelSerialDay } from "@/lib/xlsx";
 import { formatUSD } from "@/lib/money";
 import {
@@ -119,7 +119,8 @@ export function toolCents(raw: string): number | null {
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-const SLASHED = /^(\d{1,2})[/-](\d{1,2})[/-](?:\d{4}|\d{2})(?:[T ,].*)?$/;
+/** A comma after the date ("12/01/2026, 9:14 AM") ends it, as a space does. */
+const withoutComma = (v: string) => v.trim().replace(/^([\d/-]+),/, "$1");
 
 /** The day in "2026-12-01 09:14:22 -0500", "12/01/2026", "July 30, 2026", "Dec 1, 2026 12:03:04 AM PST", "23-Aug-2026 09:34 PM EDT" or an Excel serial; as the file wrote it, with no time zone worked out. */
 export function toolDay(raw: string, order: DateOrder = "mdy"): Date | null {
@@ -132,22 +133,11 @@ export function toolDay(raw: string, order: DateOrder = "mdy"): Date | null {
     const date = new Date(Date.UTC(Number(year), m, Number(day)));
     return m >= 0 && date.getUTCMonth() === m ? date : null;
   }
-  // A comma after the date ("12/01/2026, 9:14 AM") ends it, as a space does.
-  return parseStatementDate(v.replace(/^([\d/-]+),/, "$1"), order) ?? excelSerialDay(v);
+  return parseStatementDate(withoutComma(v), order) ?? excelSerialDay(v);
 }
 
-/** Which way slashed dates read, judged on the whole file; null when it reads both ways. Nothing over 12 anywhere reads the US way. */
-export function dateOrder(values: string[]): DateOrder | null {
-  let first = false;
-  let second = false;
-  for (const v of values) {
-    const m = v.trim().match(SLASHED);
-    if (!m) continue;
-    if (Number(m[1]) > 12) first = true;
-    if (Number(m[2]) > 12) second = true;
-  }
-  return first && second ? null : first ? "dmy" : "mdy";
-}
+/** Which way slashed dates read, judged on the whole file; null when it reads both ways. */
+export const dateOrder = (values: string[]) => statementDateOrder(values.map(withoutComma));
 
 const filled = (row: string[]) => row.filter((c) => c.trim() !== "").length;
 

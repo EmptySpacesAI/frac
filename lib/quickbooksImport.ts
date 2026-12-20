@@ -9,13 +9,16 @@ import { looksLikeIif, readIif } from "@/lib/iif";
 import { planQboImport, qboReferences, readQboAccountList, readQboJournal, accountKey, type PlannedAccount, type QboAccount, type QboJournal } from "@/lib/quickbooks";
 import { fail, Refused } from "@/lib/result";
 import { withSyncLock } from "@/lib/syncWorkspace";
+import { readWave } from "@/lib/wave";
+import { readXeroChart, readXeroJournal } from "@/lib/xero";
 import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 
 // Writes a move from another ledger into the books: the accounts its
 // transactions need, then every transaction as a journal entry with the old
 // books' own lines. From QuickBooks Online or Desktop it is the Journal report
-// and an account list (lib/quickbooks.ts, lib/iif.ts); from GnuCash, the book
-// file itself (lib/gnucash.ts). All three are planned the same way
+// and an account list (lib/quickbooks.ts, lib/iif.ts); from Xero, the same two
+// (lib/xero.ts); from GnuCash, the book file itself (lib/gnucash.ts); from Wave,
+// its data export (lib/wave.ts). All are planned the same way
 // (lib/quickbooks.ts → planQboImport). No bank feed row stands behind
 // them — they are the history as the old books had it, receivables and
 // payables included — so connect a bank from the day after the Journal ends.
@@ -29,6 +32,8 @@ const BATCH = 100;
 /** Longer than Prisma's 2 s / 5 s defaults, as a chunk of feed rows has (lib/feedBooking.ts): a batch is hundreds of statements, and the database may be waking. */
 const WRITE_WAIT = { maxWait: 10_000, timeout: 30_000 };
 const MAX_SHEET_ROWS = 400_000;
+/** Far more than any report here has; a row of nothing but commas has millions. */
+const MAX_CSV_COLUMNS = 1000;
 
 export type QboFile = { name: string; bytes: Uint8Array };
 
@@ -37,12 +42,12 @@ function rowsOf(file: QboFile): string[][] {
     try {
       return readXlsx(file.bytes, MAX_SHEET_ROWS);
     } catch (e) {
-      if (e instanceof NotASpreadsheet) throw new Refused(`${file.name} couldn't be read as an Excel file. Export it from QuickBooks again, or as CSV.`);
+      if (e instanceof NotASpreadsheet) throw new Refused(`${file.name} couldn't be read as an Excel file. Export it again, or as CSV.`);
       throw e;
     }
   }
   if (/\.xls$/i.test(file.name)) throw new Refused(`${file.name} is an old-format .xls file. Open it and save it as .xlsx or CSV.`);
-  return parseCsv(decodeStatement(file.bytes), MAX_SHEET_ROWS);
+  return parseCsv(decodeStatement(file.bytes), MAX_SHEET_ROWS, MAX_CSV_COLUMNS);
 }
 
 export type QboImportSummary = {
@@ -91,6 +96,19 @@ const GNUCASH: Words = {
   untyped: "This book has accounts of a type this version doesn't know, so there is no telling what kind they are. Add each on the Chart of accounts under the same name first, then import again.",
 };
 
+const WAVE: Words = {
+  ledger: "The Wave export",
+  tooLong: "An export that long can't be imported yet.",
+  future: "Remove or re-date the later ones in Wave, ask for a fresh export, and import that.",
+  untyped: "This export has accounts of a type this version doesn't know, so there is no telling what kind they are. Add each on the Chart of accounts under the same name first, then import again.",
+};
+const XERO: Words = {
+  ledger: "The Journal Report",
+  tooLong: "Export it a year at a time and import each; they can overlap.",
+  future: "Set the report's dates to end today and export it again; import the later days once they come.",
+  untyped: "These accounts in the Journal Report aren't in the chart of accounts, or are of a type this version doesn't know, so there is no telling what kind they are. Export the chart of accounts from the same Xero organisation and add it. One Xero has archived may be left off it: add it on the Chart of accounts here under the same name first.",
+};
+
 /**
  * QuickBooks' two files as a ledger. Either may be QuickBooks Desktop's .iif:
  * its chart of accounts in place of the Account List, and, from a program
@@ -136,6 +154,27 @@ export function importQuickbooks(db: WorkspaceDb, files: QboFiles, write: boolea
 /** The same from a GnuCash book: one file holds the accounts and the transactions. */
 export function importGnucash(db: WorkspaceDb, book: QboFile, write: boolean): Promise<QboImportResult> {
   return importLedger(db, () => readGnucash(book.bytes), GNUCASH, write);
+}
+
+/** The same from Wave's data export: the .zip it emails, or the accounting.csv in it. */
+export function importWave(db: WorkspaceDb, file: QboFile, write: boolean): Promise<QboImportResult> {
+  return importLedger(db, () => readWave(file.bytes, MAX_SHEET_ROWS), WAVE, write);
+}
+
+/** The same from Xero: its Journal Report, and its chart of accounts unless every account is already here. */
+export function importXero(db: WorkspaceDb, files: QboFiles, write: boolean): Promise<QboImportResult> {
+  return importLedger(
+    db,
+    () => {
+      const journal = readXeroJournal(rowsOf(files.journal));
+      if (!journal.ok) return journal;
+      if (!files.accounts) return { ok: true, journal, accounts: [], unknownTypes: [] };
+      const chart = readXeroChart(rowsOf(files.accounts));
+      return chart.ok ? { ok: true, journal, accounts: chart.accounts, unknownTypes: chart.unknownTypes } : chart;
+    },
+    XERO,
+    write
+  );
 }
 
 async function importLedger(db: WorkspaceDb, read: () => Ledger, words: Words, write: boolean): Promise<QboImportResult> {

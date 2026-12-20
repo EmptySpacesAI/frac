@@ -64,7 +64,15 @@ account and still open to a new category, so not reversed or in a closed period;
 Overview's "To review" and the MCP tool count the same), `in`, `out` (`MONEY_OUT` in
 `lib/feedBooking.ts`, or for a matched transfer on a bank's list, that bank's own line) and
 `pending`, shown once there is any. Each view's count is what it would list with the
-period, account and search as they are.
+period, account and search as they are. Where AI is on ([AI](ai.md)), To review offers
+**Suggest categories**, and a row still in Uncategorized shows the account suggested as a
+button under its picker (`CategoryCell`'s `suggestion`), with the reason in small text.
+
+**Ask** (`app/(app)/ask/`) is the chat about the books, in the sidebar and ⌘K only where AI
+is on (`components/nav.ts → navFor`). Questions read as headings with the answer under
+them, plain text always, then "From" and the pages it came from. The box stays at the
+bottom of the screen; the page follows the answer down until someone scrolls up. A screen
+reader is told "Answered", not read the words as they arrive.
 
 Conventions: tables sit flush in `<Card className="gap-0 overflow-hidden py-0">`; money is
 right-aligned (the body sets tabular numbers); confirmations are `AlertDialog`, never

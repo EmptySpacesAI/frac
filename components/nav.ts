@@ -7,6 +7,7 @@ import {
   Hourglass,
   LayoutDashboard,
   ListTree,
+  MessageCircleQuestion,
   Scale,
   Settings,
   Sigma,
@@ -25,7 +26,7 @@ import {
 // never offer one the sidebar doesn't have.
 export type NavItem = { href: string; label: string; icon: LucideIcon; keywords?: string[] };
 
-export const NAV: Array<{ label?: string; items: NavItem[] }> = [
+const NAV: Array<{ label?: string; items: NavItem[] }> = [
   {
     // Where the work is done: what the banks sent, what was written by hand,
     // and the accounts both are booked to.
@@ -83,6 +84,22 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
   },
 ];
 
+// The chat about the books. Not in NAV: it is there only where the server has a
+// key and an owner has turned AI on (navFor).
+const ASK: NavItem = {
+  href: "/ask",
+  label: "Ask",
+  icon: MessageCircleQuestion,
+  keywords: ["ai", "chat", "question", "claude", "assistant"],
+};
+
+/** The groups above Settings, with Ask under Overview where there is a chat to ask. */
+export function navFor(asks: boolean): typeof NAV {
+  if (!asks) return NAV;
+  const [{ items: [overview, ...rest] }, ...reports] = NAV;
+  return [{ items: [overview, ASK, ...rest] }, ...reports];
+}
+
 // The Settings group, pinned to the bottom of the sidebar: what the books are
 // wired to, rather than the books themselves. General sits under these, but it
 // is a dialog opened in place (components/SettingsDialog.tsx), not a page.
@@ -129,7 +146,7 @@ const OTHER_PAGES: Array<{ href: string; label: string }> = [
   { href: "/companies/new", label: "New company" },
 ];
 
-const ALL_PAGES = [...NAV.flatMap((g) => g.items), ...NAV_FOOTER, ...OTHER_PAGES];
+const ALL_PAGES = [...NAV.flatMap((g) => g.items), ...NAV_FOOTER, ...OTHER_PAGES, ASK];
 
 function matches(href: string, pathname: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(href + "/");

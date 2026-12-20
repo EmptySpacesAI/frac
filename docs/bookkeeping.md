@@ -53,8 +53,13 @@ the workspace knows now):
    Mercury row its merchant category (`lib/categorize/mercuryCategories.ts`) — a
    hint from the card network, coarser than the table, so it only fills a gap.
 5. **Uncategorized** — `6900` out, `4990` in. What's left is for a person, and
-   one click on it teaches rule 1. Deterministic all the way down: no model,
-   no API, nothing that answers differently twice.
+   one click on it teaches rule 1.
+
+All five are deterministic: no model, no API, nothing that answers differently twice.
+Where the server has a key and an owner has turned AI on, **To review** can also ask
+a model about the payees step 5 left, and shows what it says beside each row. That is
+a sixth opinion, not a sixth step: nothing is booked until a person picks the account,
+and what the pick teaches is an ordinary rule ([AI](ai.md)).
 
 Every sync ends with `finishSync` (`lib/syncWorkspace.ts`): pair the obvious
 transfers between the company's own banks (`lib/transfers.ts` — same amount in the
