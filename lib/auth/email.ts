@@ -243,24 +243,25 @@ export function emailsInvitations(): boolean {
 // signed-in person, but accounts are free: hence the ceiling on all of them.
 const DAY_MS = 86_400_000;
 const INVITES_PER_INBOX_PER_DAY = 3;
-const INVITES_PER_INVITER_PER_DAY = 20;
-// Far below everyone's, so a few throwaway accounts can't spend it for all.
-const INVITES_PER_INVITER_PER_HOUR = 5;
-const ALL_INVITES_PER_HOUR = 100;
+const INVITES_PER_INVITER_PER_DAY = 10;
+// A day's, and low: counted apart or not, every email goes out on one Resend
+// account, whose own daily allowance the sign-in links need. Past it nobody is
+// stuck, since the owner is told to pass the invitation on.
+const ALL_INVITES_PER_DAY = 60;
 const invitesToInbox = slidingWindow(INVITES_PER_INBOX_PER_DAY, DAY_MS);
 const invitesByInviter = slidingWindow(INVITES_PER_INVITER_PER_DAY, DAY_MS);
-const invitesThisHour = slidingWindow(INVITES_PER_INVITER_PER_HOUR, 3_600_000);
-const allInvites = slidingWindow(ALL_INVITES_PER_HOUR, 3_600_000);
+const allInvites = slidingWindow(ALL_INVITES_PER_DAY, DAY_MS);
 
 /**
- * An inviter's address as the mail may print it, or null. Checked or not, an
- * address is words its owner picked, and me+your-account-is-locked@… or
- * me@call-us-on-555-0100.example is a sentence: its +tag is dropped, and one
- * that is long or strung together goes unnamed.
+ * Someone's address as a mail about them may print it, or null. Checked or not,
+ * an address is words its owner picked, and me+your-account-is-locked@…,
+ * account.is.locked@… or me@call-us.example is a sentence coming from us: its
+ * +tag is dropped, and one that is long, of more than two words, holds a number
+ * to call or has a hyphen in its domain goes unnamed.
  */
-function plainAddress(email: string): string | null {
-  const m = /^([a-z0-9]+(?:[._-][a-z0-9]+){0,2})(?:\+[^@]*)?@([a-z0-9]+(?:-[a-z0-9]+)?(?:\.[a-z0-9]+(?:-[a-z0-9]+)?){1,3})$/i.exec(email);
-  return m && m[1].length <= 30 && m[2].length <= 40 ? `${m[1]}@${m[2]}` : null;
+export function plainAddress(email: string): string | null {
+  const m = /^([a-z0-9]+(?:[._-][a-z0-9]+)?)(?:\+[^@]*)?@([a-z0-9]+(?:\.[a-z0-9]+){1,3})$/i.exec(email);
+  return m && m[1].length <= 30 && m[2].length <= 40 && !/\d{5}/.test(m[1] + m[2]) ? `${m[1]}@${m[2]}` : null;
 }
 
 /**
@@ -274,8 +275,7 @@ function plainAddress(email: string): string | null {
  * the inviter by the one thing about them that is checked, their address, if it
  * is a plain one, and never repeats the address it was sent to, whose +tag the
  * inviter typed. The company and the inviter's name are shown after sign-in
- * (InvitationList).
- * The link is Frac's own sign-in page and grants nothing.
+ * (InvitationList). The link is Frac's own sign-in page and grants nothing.
  */
 export async function sendInvitationEmail(input: {
   to: string;
@@ -293,7 +293,7 @@ export async function sendInvitationEmail(input: {
     return true;
   };
   const giveBack = () => taken.forEach((undo) => undo());
-  if (!take(invitesThisHour, inviter.userId) || !take(invitesByInviter, inviter.userId) || !take(invitesToInbox, inbox(to)) || !take(allInvites, ALL)) {
+  if (!take(invitesByInviter, inviter.userId) || !take(invitesToInbox, inbox(to)) || !take(allInvites, ALL)) {
     giveBack();
     console.error("[auth] invitation not emailed: a limit on invitations is spent.");
     return false;

@@ -101,6 +101,15 @@ invitation, connecting an assistant) sends them to `/login`, and a real session 
 wins over the cookie. The company's owner is a disabled placeholder at an address nobody
 has. `verify:demo` covers the data, and `verify:auth` what a visitor can and can't reach.
 
+## One person, several companies
+
+Someone in two or more companies gets a **Clients** page (`/clients`, first in the sidebar),
+for an accountant keeping the books of several: what each has to review, when its banks last
+synced or which one has a problem, and the date it is closed through, with one click into
+each. `clientCompanies` (`lib/clients.ts`) reads the person's own memberships and then asks
+each company through its own `workspaceDb`, three at a time, so no query spans two companies.
+`verify:team` covers it.
+
 ## Managing workspaces
 
 Self-serve, in the UI ("company" there; "workspace" in the code): a new sign-in

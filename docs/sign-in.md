@@ -68,8 +68,8 @@ expiry, which need a production build and a week):
   isn't, or the email is refused or held by a limit, the owner is told to pass it on. The
   mail goes from our domain to whatever address an owner typed, so it carries nothing they
   wrote: no company name and no inviter's name, only the inviter's verified address (without its +tag, and only a plain one) and a
-  plain link to `/login`, which grants nothing. Limits: 3 a day to one inbox, 5 an hour and
-  20 a day per inviter, 100 an hour in all, counted apart from the sign-in links so inviting can't spend
+  plain link to `/login`, which grants nothing. Limits: 3 a day to one inbox, 10 a day per
+  inviter, 60 a day in all, counted apart from the sign-in links so inviting can't spend
   those. `pnpm run verify:team` holds it.
 - **Offboarding is removing access, not closing a mailbox.** A provider's "verified"
   means the address was verified once. GitHub keeps vouching for it after the job is

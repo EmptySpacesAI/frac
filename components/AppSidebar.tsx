@@ -59,7 +59,7 @@ export default function AppSidebar({
           sit at the bottom, above the user. */}
       <SidebarContent>
         <nav aria-label="Main" className="flex flex-1 flex-col">
-          {navFor(asks).map((group, i) => (
+          {navFor({ asks, clients: workspaces.length > 1 }).map((group, i) => (
             <SidebarGroup key={group.label ?? i}>
               {group.label && <SidebarGroupLabel>{group.label}</SidebarGroupLabel>}
               <SidebarGroupContent>

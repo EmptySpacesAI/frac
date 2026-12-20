@@ -471,16 +471,19 @@ echo "10. What each role may do, asked of the actions themselves"
 # its page posts it. Prints ok, or its refusal. The page is opened first: that
 # is what compiles its actions.
 act() {
-  local id
+  curl -s -b "$TMP/$1" -H "origin: $B" -H 'accept: text/x-component' -H 'content-type: text/plain;charset=UTF-8' \
+    -H "next-action: $(action_id "$1" "$2" "$3")" -X POST "$B$2" -d "$4" | answer
+}
+action_id() {
   curl -s -o /dev/null -b "$TMP/$1" "$B$2"
-  id=$(python3 - "$DIST/server/server-reference-manifest.json" "$3" <<'PY'
+  python3 - "$DIST/server/server-reference-manifest.json" "$3" <<'PY'
 import sys,json
 for id,a in json.load(open(sys.argv[1]))["node"].items():
   if a.get("exportedName")==sys.argv[2]: print(id); break
 PY
-)
-  curl -s -b "$TMP/$1" -H "origin: $B" -H 'accept: text/x-component' -H 'content-type: text/plain;charset=UTF-8' \
-    -H "next-action: $id" -X POST "$B$2" -d "$4" | python3 -c '
+}
+answer() {
+  python3 -c '
 import sys,re,json
 m=re.search(r"^1:(\{.*\})$",sys.stdin.read(),re.M)
 r=json.loads(m.group(1)) if m else {}
@@ -504,6 +507,16 @@ check "…nor make themselves the owner" "$(act cpa /team changeRole "[\"ws_acme
 check "…nor rename the company" "$(act cpa / renameCompany '["ws_acme","Mine now"]')" "Only an owner can do that."
 check "…nor delete it" "$(act cpa / deleteCompany '["ws_acme","Acme Test"]')" "Only an owner can delete the company."
 check "…nor touch a bank connection" "$(act cpa /integrations disconnectMercury '["ws_acme"]')" "Only an owner can connect or disconnect a bank."
+check "someone in one company has no Clients page" "$(goes -b "$TMP/cpa" "$B/clients")" "-> /"
+Q "INSERT INTO \"Workspace\" (id, slug, name, \"updatedAt\") VALUES ('ws_second', 'second-client', 'Second Client', now()), ('ws_stranger', 'a-stranger', 'A Stranger Co', now())" >/dev/null
+Q "INSERT INTO \"Membership\" (id, \"userId\", \"workspaceId\", role) SELECT 'm_second', id, 'ws_second', 'ACCOUNTANT' FROM \"User\" WHERE email='books@cpa.test'" >/dev/null
+mine=$(curl -s -b "$TMP/cpa" "$B/clients")
+check "someone in two sees both, and no one else's" "$(printf '%s' "$mine" | grep -c 'Open Acme Test') $(printf '%s' "$mine" | grep -c 'Open Second Client') $(printf '%s' "$mine" | grep -c 'A Stranger Co')" "1 1 0"
+# The switcher's action takes a form, posted as React encodes one.
+switch_to() { curl -s -b "$TMP/$1" -c "$TMP/$1" -H "origin: $B" -H 'accept: text/x-component' -H "next-action: $(action_id "$1" /clients switchWorkspace)" -X POST "$B/clients" -F "_1_workspaceId=$2" -F '_1_next=/' -F '0=["$K1"]'; }
+check "opening a company they aren't in is refused, not shown as another" "$(switch_to cpa ws_stranger | answer)" "You no longer have access to that company. Reload the page to see the ones you do."
+switch_to cpa ws_second >/dev/null
+check "…and one they are in opens" "$(grep -o 'ws_second' "$TMP/cpa")" "ws_second"
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

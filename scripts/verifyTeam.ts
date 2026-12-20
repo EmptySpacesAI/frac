@@ -11,8 +11,11 @@
 // Run it after touching lib/invite.ts, lib/auth/email.ts, lib/roles.ts,
 // lib/clients.ts or the guards in lib/auth/workspace.ts.
 import { assertLocalDatabase } from "./localOnly";
-import { systemDb } from "@/lib/db";
+import { systemDb, workspaceDb } from "@/lib/db";
 import { createWorkspace, deleteWorkspace, pendingInvitations } from "@/lib/workspaces";
+import { clientCompanies } from "@/lib/clients";
+import { addTransaction } from "@/lib/manual";
+import { setBooksLock } from "@/lib/lock";
 import { inviteByEmail } from "@/lib/invite";
 
 let pass = 0;
@@ -37,6 +40,9 @@ async function cleanup() {
 const person = (who: string, name = "") =>
   systemDb.user.create({ data: { email: at(who), name, emailVerified: true }, select: { id: true, email: true } });
 
+/** Everything Resend was asked to send, the refused ones too. */
+let asked = 0;
+
 type Mail = { to: string[]; subject: string; text: string; html: string };
 
 /** Runs `fn` with Resend answering `status`, and returns what it was asked to send. */
@@ -47,6 +53,7 @@ async function withResend(status: number, fn: () => Promise<void>): Promise<Mail
   console.error = () => {};
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     if (String(url) !== "https://api.resend.com/emails") throw new Error(`unexpected request to ${String(url)}`);
+    asked++;
     sent.push(JSON.parse(String(init?.body)) as Mail);
     return new Response("{}", { status });
   }) as typeof fetch;
@@ -66,7 +73,7 @@ async function invitations() {
   const owner = await person("owner", "Call 555-0100 now");
   const ws = await createWorkspace({ name: "Account locked: see evil.example", slug: `${PREFIX}a`, ownerEmail: owner.email, ownerUserId: owner.id });
   const workspace = { id: ws.id, name: "Account locked: see evil.example" };
-  const inviter = { userId: owner.id, email: owner.email };
+  const inviter = { userId: owner.id, email: "olive.owner@example.invalid" };
   const invite = (email: string, from = inviter) => inviteByEmail({ workspace, email, role: "MEMBER", inviter: from, origin: ORIGIN });
 
   delete process.env.RESEND_API_KEY;
@@ -79,7 +86,7 @@ async function invitations() {
   });
   check("with one it is emailed, and the message says so", !!first?.ok && /We've emailed them/.test(first.message) && mail?.to[0] === at("first"), first);
   const everything = `${mail?.subject} ${mail?.text} ${mail?.html}`;
-  check("…naming the inviter by their verified address", everything.includes(owner.email));
+  check("…naming the inviter by their verified address", everything.includes(inviter.email));
   check("…and saying nothing they wrote: not the company, not their name", !/evil\.example|Account locked|555-0100/.test(everything), everything);
   const links = [...everything.matchAll(/https?:\/\/[^\s"<]+/g)].map((m) => m[0]);
   check("…its only link is the sign-in page", links.length > 0 && links.every((l) => l === `${ORIGIN}/login`), links);
@@ -92,6 +99,9 @@ async function invitations() {
     '"your account is locked"@example.invalid',
     "your-account-is-locked-call-1-800-555-0100@example.invalid",
     "me@your-account-is-locked.example",
+    "account.is.locked@example.invalid",
+    "locked.18005550100@example.invalid",
+    "me@account-locked.example",
   ];
   for (const [i, email] of wordy.entries()) {
     const m = await from(`wordy-${i}`, email, at(`second${i}`));
@@ -118,13 +128,18 @@ async function invitations() {
 
   const [busy, unlucky] = [await person("busy"), await person("unlucky")];
   const many = await withResend(200, async () => {
-    for (let i = 0; i < 12; i++) await invite(at(`many${i}`), { userId: busy.id, email: at("x") });
+    for (let i = 0; i < 14; i++) await invite(at(`many${i}`), { userId: busy.id, email: at("x") });
   });
-  check("five an hour from one inviter", many.length === 5, many.length);
+  check("ten a day from one inviter", many.length === 10, many.length);
   const refusedMany = await withResend(422, async () => {
-    for (let i = 0; i < 12; i++) await invite(at(`bad${i}`), { userId: unlucky.id, email: at("x") });
+    for (let i = 0; i < 14; i++) await invite(at(`bad${i}`), { userId: unlucky.id, email: at("x") });
   });
-  check("…refused ones counted, so they can't spend the sign-in links' sender", refusedMany.length === 5, refusedMany.length);
+  check("…refused ones counted, so they can't spend the sign-in links' sender", refusedMany.length === 10, refusedMany.length);
+
+  const crowd = await withResend(200, async () => {
+    for (let i = 0; i < 70; i++) await invite(at(`crowd${i}`), { userId: (await person(`crowd-${i}`)).id, email: at("x") });
+  });
+  check("sixty a day from everyone together, so the sign-in links keep theirs", crowd.length > 0 && asked === 60, asked);
 
   await systemDb.membership.create({ data: { userId: odd.id, workspaceId: ws.id, role: "VIEWER" } });
   const member = await withResend(200, async () => {
@@ -134,11 +149,52 @@ async function invitations() {
   check("…no mail", member.length === 0);
 }
 
+async function clients() {
+  console.log("\n— one accountant, many clients —");
+  const cpa = await person("cpa");
+  const boss = await person("boss");
+  const company = (slug: string, name: string) => createWorkspace({ name, slug: `${PREFIX}${slug}`, ownerEmail: boss.email, ownerUserId: boss.id });
+  const [quiet, busy, broken, theirs] = [await company("quiet", "Aspen Dental"), await company("busy", "Birch Bakery"), await company("broken", "Zephyr Cycles"), await company("theirs", "Not A Client")];
+  for (const w of [quiet, busy, broken]) await systemDb.membership.create({ data: { userId: cpa.id, workspaceId: w.id, role: w === busy ? "MEMBER" : "ACCOUNTANT" } });
+
+  // Two waiting in Birch Bakery, three in the company they have no part in.
+  const waiting = async (id: string, n: number) => {
+    const db = workspaceDb(id);
+    const account = async (code: string) => (await db.account.findFirstOrThrow({ where: { code } })).id;
+    const [categoryAccountId, fundsAccountId] = [await account("6900"), await account("1010")];
+    for (let i = 0; i < n; i++) {
+      const r = await addTransaction(db, { direction: "OUT", date: new Date("2026-03-02"), description: `Something ${i}`, amountCents: 1000 + i, categoryAccountId, fundsAccountId });
+      if (!r.ok) throw new Error(JSON.stringify(r));
+    }
+  };
+  await waiting(busy.id, 2);
+  await waiting(theirs.id, 3);
+  const [hour, day] = [new Date(Date.now() - 3_600_000), new Date(Date.now() - 86_400_000)];
+  // Only whether a credential is there is read, never what it says.
+  await workspaceDb(quiet.id).workspaceSettings.updateMany({ data: { brexUserToken: "x", brexLastSyncAt: hour, mercuryApiToken: "x", mercuryLastSyncAt: day } });
+  await workspaceDb(broken.id).workspaceSettings.updateMany({ data: { brexUserToken: "x", brexLastSyncAt: hour, brexLastError: "The bank refused the saved credentials" } });
+  await setBooksLock(workspaceDb(quiet.id), new Date("2025-12-31"));
+
+  const list = await clientCompanies(cpa.id);
+  check("lists the companies they belong to, those waiting on them first, and no other", list.map((c) => c.name).join() === "Birch Bakery,Zephyr Cycles,Aspen Dental", list.map((c) => c.name));
+  const of = (name: string) => list.find((c) => c.name === name)!;
+  check("each with its own count to review", list.map((c) => c.toReview).join() === "2,0,0", list.map((c) => c.toReview));
+  check("…its own close date", of("Aspen Dental").closedThrough?.toISOString().slice(0, 10) === "2025-12-31" && of("Birch Bakery").closedThrough === null, of("Aspen Dental"));
+  check("…the bank furthest behind", of("Aspen Dental").banks === 2 && of("Aspen Dental").syncedAt?.getTime() === day.getTime());
+  check("…the bank that has a problem", of("Zephyr Cycles").failing.join() === "brex" && of("Aspen Dental").failing.length === 0);
+  check("…and what they are there", of("Birch Bakery").role === "MEMBER" && of("Aspen Dental").role === "ACCOUNTANT");
+  check("no bank says none, not synced", of("Birch Bakery").banks === 0 && of("Birch Bakery").syncedAt === null);
+  await systemDb.membership.deleteMany({ where: { userId: cpa.id, workspaceId: busy.id } });
+  check("a company they are removed from is gone from it", !(await clientCompanies(cpa.id)).some((c) => c.name === "Birch Bakery"));
+  check("someone in none has an empty list", (await clientCompanies((await person("nobody")).id)).length === 0);
+}
+
 async function main() {
   await assertLocalDatabase("verify:team");
   await cleanup();
   try {
     await invitations();
+    await clients();
   } finally {
     await cleanup();
   }
