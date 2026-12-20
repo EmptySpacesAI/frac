@@ -288,6 +288,31 @@ async function main() {
   check("B can't remove A's document", !(await removeDocument(dbB, docId)).ok && (await dbA.document.count()) === 1);
   check("an HTML file is refused whatever it's called", !(await attachDocument(dbA, { transactionId: A.txn.id, filename: "r.pdf", bytes: new TextEncoder().encode("<html><script>"), uploadedByUserId: null })).ok);
 
+  console.log("\n— invoices: A's customers and what they owe stay A's —");
+  const bill = async (db: WorkspaceDb, name: string, accountId: string, transactionId: string) => {
+    const c = await db.customer.create({ data: { name } });
+    const i = await db.invoice.create({ data: { customerId: c.id, number: "INV-0001", status: "ISSUED", date: new Date("2026-01-15"), dueDate: new Date("2026-02-15"), subtotalCents: 1000, totalCents: 1000 } });
+    const l = await db.invoiceLine.create({ data: { invoiceId: i.id, position: 0, description: "x", quantityMilli: 1000, unitPriceCents: 1000, amountCents: 1000, accountId } });
+    const p = await db.invoicePayment.create({ data: { invoiceId: i.id, transactionId, amountCents: 1000 } });
+    await db.invoiceSettings.create({ data: {} });
+    return { c, i, l, p };
+  };
+  const billA = await bill(dbA, "Customer of A", A.expense.id, A.txn.id);
+  const billB = await bill(dbB, "Customer of B", B.expense.id, B.txn.id);
+  check("the same number exists in both, and each sees its own", (await dbA.invoice.findMany()).map((i) => i.id).join() === billA.i.id && (await dbB.invoice.findMany()).map((i) => i.id).join() === billB.i.id);
+  check(
+    "B's customer, lines, payments and settings don't exist from A",
+    (await dbA.customer.count({ where: { id: billB.c.id } })) + (await dbA.invoiceLine.count({ where: { id: billB.l.id } })) + (await dbA.invoicePayment.count({ where: { id: billB.p.id } })) === 0 &&
+      (await dbA.invoiceSettings.count()) === 1
+  );
+  const fk = /Foreign key constraint|violates foreign key/i;
+  await rejects("an invoice in A can't be for B's customer", () => dbA.invoice.update({ where: { id: billA.i.id }, data: { customerId: billB.c.id } }), fk);
+  await rejects("…nor owe its tax from B's account", () => dbA.invoice.update({ where: { id: billA.i.id }, data: { taxAccountId: B.expense.id } }), fk);
+  await rejects("…nor have a line on B's account", () => dbA.invoiceLine.update({ where: { id: billA.l.id }, data: { accountId: B.expense.id } }), fk);
+  await rejects("…nor put a line on B's invoice", () => dbA.invoiceLine.update({ where: { id: billA.l.id }, data: { invoiceId: billB.i.id } }), fk);
+  await rejects("…nor be paid by B's transaction", () => dbA.invoicePayment.update({ where: { id: billA.p.id }, data: { transactionId: B.txn.id } }), fk);
+  await rejects("…nor pay B's invoice", () => dbA.invoicePayment.update({ where: { id: billA.p.id }, data: { invoiceId: billB.i.id } }), fk);
+
   console.log("\n— forging or omitting the workspace —");
   await rejects(
     "A cannot insert a row stamped with B's workspaceId",
@@ -308,6 +333,10 @@ async function main() {
     systemDb.document.count(),
     systemDb.documentContent.count(),
   ]);
+  const billing =
+    (await systemDb.customer.count()) + (await systemDb.invoice.count()) + (await systemDb.invoiceLine.count()) +
+    (await systemDb.invoicePayment.count()) + (await systemDb.invoiceSettings.count());
+  check("nor any customer, invoice, line, payment or invoice setting", billing === 0, String(billing));
   check(
     "the unscoped client sees no ledger rows at all",
     acc + lines + txns + settings + rules + docs + files === 0,

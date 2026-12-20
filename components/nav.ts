@@ -4,6 +4,7 @@ import {
   BookText,
   Bot,
   CalendarCheck,
+  FileText,
   Hourglass,
   LayoutDashboard,
   ListTree,
@@ -43,6 +44,17 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["entries", "journal entry", "debits", "credits"],
       },
       { href: "/accounts", label: "Chart of accounts", icon: ListTree, keywords: ["coa", "accounts"] },
+    ],
+  },
+  {
+    label: "Sales & bills",
+    items: [
+      {
+        href: "/invoices",
+        label: "Invoices",
+        icon: FileText,
+        keywords: ["bill a customer", "customers", "receivable", "ar", "who owes you", "owed", "payment link"],
+      },
     ],
   },
   {

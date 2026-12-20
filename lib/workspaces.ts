@@ -421,7 +421,7 @@ function ourNamesByCode(): Map<string, Set<string>> {
  * Says what a company is, or changes it: saves the profile and brings the
  * chart up to it. Adds the accounts the new chart has and this one lacks, and
  * renames an account of ours to its new name when a person never renamed it
- * and it is either unused (no line, and no rule filing to it) or one of
+ * and it is either unused (no line, rule or invoice on it) or one of
  * SAME_ROLE_CODES, which keeps the tax line it has. Never removes an
  * account, never touches one a person named, never moves a transaction.
  */
@@ -430,7 +430,7 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
     await tx.workspaceSettings.updateMany({ data: { entityType: profile.entityType, industry: profile.industry } });
     const chart = chartFor(profile);
     const existing = new Map(
-      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, _count: { select: { lines: true, rules: true } } } })).map((a) => [a.code, a])
+      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, _count: { select: { lines: true, rules: true, invoiceLines: true, taxedInvoices: true } } } })).map((a) => [a.code, a])
     );
     const ours = ourNamesByCode();
     // An owner's transfers book to this type's owner accounts by code. One of
@@ -452,8 +452,9 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
       if (!have || have.name === a.name || have.type !== a.type || !ours.get(a.code)?.has(have.name)) continue;
       const sameRole = SAME_ROLE_CODES.has(a.code);
       // A rule that files to it is use, as a line is: renamed to another
-      // account, it would take that counterparty's next charge with it.
-      if (have._count.lines + have._count.rules > 0 && !sameRole) continue;
+      // account, it would take that counterparty's next charge with it. So is
+      // an invoice's line: its payment would be filed under the new name.
+      if (Object.values(have._count).some((n) => n > 0) && !sameRole) continue;
       await tx.account.update({
         where: { id: have.id },
         data: {

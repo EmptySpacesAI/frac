@@ -15,6 +15,8 @@ import { REFERRAL_COOKIE, referralPage } from "@/lib/auth/referral";
 // /api/version says which commit is serving, for the deploy's smoke test.
 // /upload/<token> is an upload link an assistant handed out: the signed
 // token is the authority (lib/uploadLinks.ts).
+// /i/<token> is an invoice's public page, for the customer it was sent to: its
+// random token is the authority (lib/invoiceLinks.ts).
 // /api/openai-apps-challenge is the ChatGPT plugin portal's domain check: a
 // public token, served under /.well-known/ by a rewrite (next.config.ts).
 const PUBLIC_PREFIXES = [
@@ -28,6 +30,7 @@ const PUBLIC_PREFIXES = [
   "/api/warm",
   "/api/version",
   "/upload/",
+  "/i/",
 ];
 
 function isPublic(pathname: string): boolean {

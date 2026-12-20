@@ -23,7 +23,7 @@ import { documentFile } from "@/lib/documents";
 import { booksLock, booksLockedThrough, isLocked } from "@/lib/lock";
 import { overviewFigures, transactionsToReview, uncategorizedBuckets } from "@/lib/overview";
 import { endOfDay, FAR_PAST, formatMonthYear, startOfDay, toInputDate } from "@/lib/period";
-import { companyNow } from "@/lib/companyClock";
+import { companyNow, companyToday } from "@/lib/companyClock";
 import {
   accountLedger,
   balanceSheet,
@@ -50,6 +50,8 @@ import { TXN_SOURCES, sourceLabel } from "@/lib/types";
 import { loadKnowledge } from "@/lib/categorize";
 import { closeChecks } from "@/lib/close";
 import { listActivity } from "@/lib/activity";
+import { AGE_BUCKETS, ageing } from "@/lib/documentMath";
+import { listInvoices } from "@/lib/invoices";
 import {
   Day,
   Dollars,
@@ -1046,6 +1048,48 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           // By code: a reserved account keeps its code but may be renamed.
           ...(c.differenceCents ? { difference: usd(c.differenceCents), difference_account_code: c.differenceCode } : {}),
         })),
+      };
+    }
+  );
+
+  tool(
+    "list_invoices",
+    {
+      title: "Invoices and who owes the company",
+      status: ["Reading the invoices…", "Invoices"],
+      description:
+        "What the company has billed its customers: each invoice's total, what has been paid and what is still owed, " +
+        "and what is owed by how late it is. Invoices sit beside the books: the cash reports count a sale when its " +
+        "deposit arrives, not when it is billed. Writing, issuing and sending invoices is done in the app.",
+      input: {
+        status: z.enum(["owed", "overdue", "paid", "draft", "void", "all"]).optional().describe("Which ones. Default owed: issued and not paid in full."),
+        customer: z.string().max(120).optional().describe("Only customers whose name contains this."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ status = "owed", customer, limit = 50, offset = 0 }) => {
+      const [all, today] = await Promise.all([
+        listInvoices(db, customer ? { customer: { name: { contains: likeText(customer), mode: "insensitive" } } } : {}),
+        companyToday(db),
+      ]);
+      const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
+      const aged = ageing(all.filter((r) => r.openCents > 0).map((r) => ({ party: r.customer, partyId: r.customerId, dueDate: r.dueDate, openCents: r.openCents })), today);
+      return {
+        total_owed: usd(aged.totalCents),
+        owed_by_age: Object.fromEntries(AGE_BUCKETS.map((b, i) => [b, usd(aged.buckets[i])])),
+        count: rows.length,
+        invoices: rows.slice(offset, offset + limit).map((r) => ({
+          number: r.number,
+          customer: r.customer,
+          date: day(r.date),
+          due: day(r.dueDate),
+          status: r.state,
+          total: usd(r.totalCents),
+          paid: usd(r.paidCents),
+          owed: usd(r.openCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
       };
     }
   );

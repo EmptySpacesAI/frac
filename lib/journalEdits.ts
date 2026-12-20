@@ -655,93 +655,96 @@ export async function splitTransaction(
   splits: SplitInput
 ): Promise<Result> {
   try {
-    await db.$tx(async (tx) => {
-      await lockForEdit(tx, { transactionIds: [transactionId] });
-      const txn = await tx.transaction.findUnique({
-        where: { id: transactionId },
-        select: {
-          source: true,
-          amountCents: true,
-          isPending: true,
-          transferPairId: true,
-          journalEntry: {
-            select: {
-              id: true,
-              date: true,
-              reversedBy: { select: { id: true } },
-              lines: {
-                select: { id: true, accountId: true, debitCents: true, creditCents: true, account: { select: { code: true, type: true, isCash: true } } },
-              },
-            },
-          },
-        },
-      });
-      if (!txn || !txn.journalEntry) throw new Refused("Transaction not found.");
-      if (txn.isPending) throw new Refused(PENDING);
-      if (txn.transferPairId) {
-        throw new Refused("This is a matched transfer — there is nothing to split. Unmatch it first.");
-      }
-      if (txn.journalEntry.reversedBy) throw new Refused("This entry has been reversed; delete the reversal first.");
-      const locked = await lockError(tx, txn.journalEntry.date);
-      if (locked) throw new Refused(locked);
-
-      // The parts' shape is checked here, not only by the callers' schemas (D5-3).
-      if (splits.length === 0) throw new Refused("Give at least one part.");
-      if (splits.some((p) => !Number.isInteger(p.amountCents) || p.amountCents <= 0)) {
-        throw new Refused("Each part needs an amount above zero, in whole cents.");
-      }
-      const bankLine = pickBankLine(txn.source, txn.journalEntry.lines, txn.amountCents);
-      const categoryLines = categorySide(txn.journalEntry.lines, bankLine);
-      if (categoryLines.length === 0) throw new Refused("There's no category line to split.");
-      const isDebitSide = categoryLines.some((l) => l.debitCents > 0);
-      // Every category line is replaced on one side; lines on both would lose
-      // the other side's amount (A4-17).
-      if (isDebitSide && categoryLines.some((l) => l.creditCents > 0)) {
-        throw new Refused("This entry has categories on both sides — reverse it and write it again instead.");
-      }
-      const originalAmount = categoryLines.reduce(
-        (s, l) => s + (isDebitSide ? l.debitCents : l.creditCents),
-        0
-      );
-      const splitTotal = splits.reduce((s, p) => s + p.amountCents, 0);
-      if (splitTotal !== originalAmount) {
-        throw new Refused(`Splits must total ${formatUSD(originalAmount)} — got ${formatUSD(splitTotal)}.`);
-      }
-      const ids = [...new Set(splits.map((s) => s.accountId))];
-      const accounts = await tx.account.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, code: true, name: true, type: true, isArchived: true },
-      });
-      if (accounts.length !== ids.length) throw new Refused("One or more split accounts not found.");
-      for (const a of accounts) {
-        const problem = await otherSideProblem(tx, a, bankLine?.accountId, txn.source);
-        if (problem) throw new Refused(`${a.code} ${a.name}: ${problem}`);
-      }
-
-      // One line per account: two parts on the same account are one amount,
-      // and a single part is the transaction back to one category (S53).
-      const byAccount = new Map<string, number>();
-      for (const p of splits) byAccount.set(p.accountId, (byAccount.get(p.accountId) ?? 0) + p.amountCents);
-      await tx.journalLine.deleteMany({ where: { id: { in: categoryLines.map((l) => l.id) } } });
-      await tx.journalLine.createMany({
-        data: [...byAccount].map(([accountId, amountCents]) => ({
-          journalEntryId: txn.journalEntry!.id,
-          accountId,
-          debitCents: isDebitSide ? amountCents : 0,
-          creditCents: isDebitSide ? 0 : amountCents,
-        })),
-      });
-      // The entry still balances, or nothing is written.
-      const after = await tx.journalLine.aggregate({
-        where: { journalEntryId: txn.journalEntry.id },
-        _sum: { debitCents: true, creditCents: true },
-      });
-      if (Number(after._sum.debitCents) !== Number(after._sum.creditCents)) {
-        throw new Error(`Split left entry ${txn.journalEntry.id} out of balance.`);
-      }
-    });
+    await db.$tx((tx) => splitTransactionIn(tx, transactionId, splits));
     return { ok: true };
   } catch (e) {
     return fail(e);
+  }
+}
+
+/** splitTransaction inside the caller's transaction; throws Refused for what it refuses. */
+export async function splitTransactionIn(tx: TenantDb, transactionId: string, splits: SplitInput): Promise<void> {
+  await lockForEdit(tx, { transactionIds: [transactionId] });
+  const txn = await tx.transaction.findUnique({
+    where: { id: transactionId },
+    select: {
+      source: true,
+      amountCents: true,
+      isPending: true,
+      transferPairId: true,
+      journalEntry: {
+        select: {
+          id: true,
+          date: true,
+          reversedBy: { select: { id: true } },
+          lines: {
+            select: { id: true, accountId: true, debitCents: true, creditCents: true, account: { select: { code: true, type: true, isCash: true } } },
+          },
+        },
+      },
+    },
+  });
+  if (!txn || !txn.journalEntry) throw new Refused("Transaction not found.");
+  if (txn.isPending) throw new Refused(PENDING);
+  if (txn.transferPairId) {
+    throw new Refused("This is a matched transfer — there is nothing to split. Unmatch it first.");
+  }
+  if (txn.journalEntry.reversedBy) throw new Refused("This entry has been reversed; delete the reversal first.");
+  const locked = await lockError(tx, txn.journalEntry.date);
+  if (locked) throw new Refused(locked);
+
+  // The parts' shape is checked here, not only by the callers' schemas (D5-3).
+  if (splits.length === 0) throw new Refused("Give at least one part.");
+  if (splits.some((p) => !Number.isInteger(p.amountCents) || p.amountCents <= 0)) {
+    throw new Refused("Each part needs an amount above zero, in whole cents.");
+  }
+  const bankLine = pickBankLine(txn.source, txn.journalEntry.lines, txn.amountCents);
+  const categoryLines = categorySide(txn.journalEntry.lines, bankLine);
+  if (categoryLines.length === 0) throw new Refused("There's no category line to split.");
+  const isDebitSide = categoryLines.some((l) => l.debitCents > 0);
+  // Every category line is replaced on one side; lines on both would lose
+  // the other side's amount (A4-17).
+  if (isDebitSide && categoryLines.some((l) => l.creditCents > 0)) {
+    throw new Refused("This entry has categories on both sides — reverse it and write it again instead.");
+  }
+  const originalAmount = categoryLines.reduce(
+    (s, l) => s + (isDebitSide ? l.debitCents : l.creditCents),
+    0
+  );
+  const splitTotal = splits.reduce((s, p) => s + p.amountCents, 0);
+  if (splitTotal !== originalAmount) {
+    throw new Refused(`Splits must total ${formatUSD(originalAmount)} — got ${formatUSD(splitTotal)}.`);
+  }
+  const ids = [...new Set(splits.map((s) => s.accountId))];
+  const accounts = await tx.account.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, code: true, name: true, type: true, isArchived: true },
+  });
+  if (accounts.length !== ids.length) throw new Refused("One or more split accounts not found.");
+  for (const a of accounts) {
+    const problem = await otherSideProblem(tx, a, bankLine?.accountId, txn.source);
+    if (problem) throw new Refused(`${a.code} ${a.name}: ${problem}`);
+  }
+
+  // One line per account: two parts on the same account are one amount,
+  // and a single part is the transaction back to one category (S53).
+  const byAccount = new Map<string, number>();
+  for (const p of splits) byAccount.set(p.accountId, (byAccount.get(p.accountId) ?? 0) + p.amountCents);
+  await tx.journalLine.deleteMany({ where: { id: { in: categoryLines.map((l) => l.id) } } });
+  await tx.journalLine.createMany({
+    data: [...byAccount].map(([accountId, amountCents]) => ({
+      journalEntryId: txn.journalEntry!.id,
+      accountId,
+      debitCents: isDebitSide ? amountCents : 0,
+      creditCents: isDebitSide ? 0 : amountCents,
+    })),
+  });
+  // The entry still balances, or nothing is written.
+  const after = await tx.journalLine.aggregate({
+    where: { journalEntryId: txn.journalEntry.id },
+    _sum: { debitCents: true, creditCents: true },
+  });
+  if (Number(after._sum.debitCents) !== Number(after._sum.creditCents)) {
+    throw new Error(`Split left entry ${txn.journalEntry.id} out of balance.`);
   }
 }

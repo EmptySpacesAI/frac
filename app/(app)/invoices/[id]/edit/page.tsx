@@ -1,0 +1,43 @@
+import { notFound, redirect } from "next/navigation";
+import PageHeader from "@/components/PageHeader";
+import { requireWorkspace } from "@/lib/auth/workspace";
+import { invoiceDefaults } from "@/lib/invoices";
+import { toInputDate } from "@/lib/period";
+import InvoiceForm from "../../InvoiceForm";
+import { invoiceFormChoices } from "../../formData";
+
+export const dynamic = "force-dynamic";
+export const metadata = { title: "Change an invoice" };
+
+export default async function EditInvoicePage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const { db, workspace, role } = await requireWorkspace();
+  const i = await db.invoice.findUnique({
+    where: { id },
+    include: {
+      lines: { orderBy: { position: "asc" }, select: { description: true, quantityMilli: true, unitPriceCents: true, accountId: true, taxable: true } },
+    },
+  });
+  if (!i) notFound();
+  if (role === "VIEWER" || i.status === "VOID") redirect(`/invoices/${id}`);
+  const [choices, defaults] = await Promise.all([invoiceFormChoices(db, i.customerId), invoiceDefaults(db)]);
+  const issued = i.status === "ISSUED";
+  return (
+    <div>
+      <PageHeader
+        title={issued ? `Change invoice ${i.number}` : "Change a draft"}
+        subtitle={issued ? "The customer's link shows the change at once. Tell them if they have already read it." : undefined}
+      />
+      <InvoiceForm
+        workspaceId={workspace.id}
+        {...choices}
+        termsDays={defaults.termsDays}
+        invoice={{
+          id, issued, customerId: i.customerId, date: toInputDate(i.date), dueDate: toInputDate(i.dueDate), notes: i.notes ?? "",
+          paymentUrl: i.paymentUrl ?? "", taxName: i.taxName ?? "", taxRateMilli: i.taxRateMilli,
+          lines: i.lines.map(({ description, quantityMilli, unitPriceCents, accountId, taxable }) => ({ description, quantityMilli, unitPriceCents, accountId, taxable })),
+        }}
+      />
+    </div>
+  );
+}

@@ -17,7 +17,7 @@ import { Prisma, PrismaClient } from "@prisma/client";
 // $21.4M per line, or ¥21M / ₩21M in native minor units). Prisma hands a
 // BIGINT back as a JavaScript bigint, which every reader would then have to
 // convert before adding, formatting or sending to a client component (bigint
-// does not serialise). This result extension converts the five cents columns
+// does not serialise). This result extension converts the cents columns
 // to number once, at the read edge, for every query on either client and
 // inside every transaction — a ledger line in number-safe range is
 // 9,007,199,254,740,991 cents, ninety trillion dollars. Writes accept plain
@@ -43,6 +43,18 @@ function makeClient() {
       },
       transaction: {
         amountCents: { needs: { amountCents: true }, compute: (t) => Number(t.amountCents) },
+      },
+      invoice: {
+        subtotalCents: { needs: { subtotalCents: true }, compute: (i) => Number(i.subtotalCents) },
+        taxCents: { needs: { taxCents: true }, compute: (i) => Number(i.taxCents) },
+        totalCents: { needs: { totalCents: true }, compute: (i) => Number(i.totalCents) },
+      },
+      invoiceLine: {
+        unitPriceCents: { needs: { unitPriceCents: true }, compute: (l) => Number(l.unitPriceCents) },
+        amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
+      },
+      invoicePayment: {
+        amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
       },
     },
   });
@@ -118,12 +130,17 @@ const TENANT_TABLES = [
   "Document",
   "DocumentContent",
   "ActivityEvent",
+  "Customer",
+  "InvoiceSettings",
+  "Invoice",
+  "InvoiceLine",
+  "InvoicePayment",
 ] as const;
 
 // Global tables that carry a workspaceId anyway — who belongs where, and the
 // keys into it — read through systemDb by design. Any other table with a
 // workspaceId column is a ledger table someone forgot to list above (R-M11).
-const GLOBAL_TABLES_WITH_WORKSPACE = ["Membership", "Invitation", "ApiToken", "OAuthCode"] as const;
+const GLOBAL_TABLES_WITH_WORKSPACE = ["Membership", "Invitation", "ApiToken", "OAuthCode", "InvoiceLink"] as const;
 
 /**
  * The client inside an interactive transaction: the extended client minus
@@ -153,6 +170,11 @@ export type TenantDb = Pick<
   | "document"
   | "documentContent"
   | "activityEvent"
+  | "customer"
+  | "invoiceSettings"
+  | "invoice"
+  | "invoiceLine"
+  | "invoicePayment"
   | "$queryRaw"
   | "$executeRaw"
 >;
