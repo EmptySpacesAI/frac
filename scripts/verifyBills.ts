@@ -23,12 +23,12 @@ function pure() {
     worth(pay({ source: "BREX_CARD", amountCents: 5_000 }, [line("c", "2000", "LIABILITY", 0, 5_000), line("e", "5000", "EXPENSE", 5_000, 0)])) === 5_000 &&
       worth(pay({ source: "RAMP", amountCents: -5_000 }, [line("c", "2010", "LIABILITY", 0, 5_000), line("e", "5000", "EXPENSE", 5_000, 0)])) === 5_000
   );
-  check("a refund, a transfer, a pending charge and a reversed payment pay nothing", [pay({ amountCents: 10_300 }), pay({ transferPairId: "p" }), pay({ isPending: true }), pay({ journalEntry: { ...pay().journalEntry!, reversedBy: { id: "r" } } })].every((t) => worth(t) === 0));
+  check("a refund, a transfer, a pending charge and a reversed payment pay nothing", [pay({ amountCents: 10_300 }), pay({ transferPairId: "p" }), pay({ isPending: true }), pay({ journalEntry: { ...pay().journalEntry!, reversedBy: { id: "r", date: on(2026, 12, 2) } } })].every((t) => worth(t) === 0));
   check(
     "paying off a card or an owner pays no bill: what they were owed for did",
     ["2000", "2010", "2020", "2600"].every((code) => worth(pay({}, [line("bank", "1015", "ASSET", 0, 10_300, true), line("x", code, "LIABILITY", 10_300, 0)])) === 0)
   );
-  const s = settle([{ id: "p1", documentId: "b1", amountCents: 10_000, transaction: pay() }, { id: "p2", documentId: "b2", amountCents: 500, transaction: pay() }], "OUT", (id) => new Set(id === "b1" ? ["rent"] : ["fee"]));
+  const s = settle([{ id: "p1", documentId: "b1", amountCents: 10_000, transaction: pay() }, { id: "p2", documentId: "b2", amountCents: 500, transaction: pay() }], "OUT", (id) => [{ accountId: id === "b1" ? "rent" : "fee", amountCents: 10_000 }]);
   check("two bills on one payment each take their own lines first, and never the same dollar", s[0].takes.map((t) => t.lineId).join() === "rent" && s[1].amountCents === 300, s);
 }
 
@@ -43,6 +43,7 @@ async function withDatabase() {
   const { systemDb, workspaceDb } = await import("@/lib/db");
   const { createWorkspace, deleteWorkspace } = await import("@/lib/workspaces");
   const B = await import("@/lib/bills");
+  const { documentRegisters } = await import("@/lib/exports");
   const { deleteEntry, reverseEntry } = await import("@/lib/journalEdits");
   const { closeBooks, setBooksLock } = await import("@/lib/lock");
   const { mergeManualIntoFeed } = await import("@/lib/duplicates");
@@ -139,6 +140,10 @@ async function withDatabase() {
     check("another takes its place", stored?.filename === "second.pdf" && Buffer.from(stored.bytes).toString() === "%PDF-1.7 another" && (await db.billFile.count()) === 1);
     refused("another company can't put a file on it", await up(b1, "x.pdf", pdf, other), /Bill not found/);
     check("nor read it, change it, pay it or see it", (await B.billFile(other, b1)) === null && !(await B.removeBill(other, b1)).ok && !(await B.matchPayment(other, { billId: b1, transactionId: p1 })).ok && (await B.listBills(other)).length === 0);
+
+    const [register] = (await documentRegisters(db, "zz", { from: ago(400), to: ago(0) })).filter((f) => /-bills-/.test(f.filename));
+    check("the year-end download has every bill, line by line", /^Maple Supply,1044,.*,issued,1000\.00,1000\.00,,100\.00,5000,/m.test(register.csv) && /^Maple Supply,1044,.*,issued,,,,900\.00,1510,Equipment/m.test(register.csv), register.csv);
+    check("and a company with none gets no file", (await documentRegisters(other, "zz", { from: ago(400), to: ago(0) })).length === 0);
 
     console.log("\n— closed books —");
     ok(await closeBooks(db, ago(20)));

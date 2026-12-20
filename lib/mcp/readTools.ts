@@ -91,6 +91,12 @@ function runwayOut(r: Runway) {
   return { status: "months", months: Math.round(r.months * 10) / 10, out_of_cash_date: toInputDate(r.outDate) };
 }
 
+/** For the three statements that have both. */
+const BasisInput = z
+  .enum(["cash", "accrual"])
+  .optional()
+  .describe("Default cash, the basis the books are kept on and taxes are figured on. accrual counts income when it was invoiced and cost when it was billed, from the invoices and bills in the app.");
+
 const asOfInput = {
   as_of: Day().optional().describe("Balances as of the end of this day, YYYY-MM-DD. Defaults to today."),
 };
@@ -567,20 +573,21 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       title: "Profit & loss",
       status: ["Preparing the profit & loss…", "Profit & loss"],
       description:
-        "Income and expense by account for a period, and net income. Cash basis. Defaults to the year to date. " +
+        "Income and expense by account for a period, and net income. Cash basis unless asked for accrual. Defaults to the year to date. " +
         "Income is everything in the 4000s; only 4000–4099 is sales revenue — cashback, other income and " +
         "uncategorized deposits are income but not revenue. by_month gives a column per calendar month (up to " +
         "24, the latest) — for an investor update or a board deck.",
       input: {
         ...PeriodInput,
         by_month: z.boolean().optional().describe("One amount per calendar month for each account, oldest first."),
+        basis: BasisInput,
       },
       kind: "read",
     },
     async (args) => {
       const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       if (args.by_month) {
-        const m = await profitAndLossByMonth(db, period.from, period.to);
+        const m = await profitAndLossByMonth(db, period.from, period.to, undefined, args.basis);
         const months = m.months.map((d) => toInputDate(d).slice(0, 7));
         const byMonth = (r: { code: string; name: string; byMonth: number[]; total: number }) => ({
           code: r.code,
@@ -590,6 +597,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         });
         return {
           period: periodOut(period),
+          basis: args.basis ?? "cash",
           months,
           ...(m.truncated ? { note: `Only the last ${months.length} months are shown.` } : {}),
           income: m.income.map(byMonth),
@@ -597,9 +605,10 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           net_income_by_month: Object.fromEntries(months.map((k, i) => [k, usd(m.totals.net[i])])),
         };
       }
-      const r = await profitAndLoss(db, period.from, period.to);
+      const r = await profitAndLoss(db, period.from, period.to, args.basis);
       return {
         period: periodOut(period),
+        basis: args.basis ?? "cash",
         income: r.income.map(rowOut),
         total_income: usd(r.totalIncome),
         expenses: r.expense.map(rowOut),
@@ -801,13 +810,14 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       description:
         "Assets, liabilities and equity as of a day. SAFEs are equity (3200), not debt. Retained earnings is " +
         "every prior year's net income; current-year earnings is this year's so far. `balanced` should be true.",
-      input: asOfInput,
+      input: { ...asOfInput, basis: BasisInput },
       kind: "read",
     },
-    async ({ as_of }) => {
-      const r = await balanceSheet(db, asOfDate(as_of, await companyNow(db)));
+    async ({ as_of, basis }) => {
+      const r = await balanceSheet(db, asOfDate(as_of, await companyNow(db)), basis);
       return {
         as_of: toInputDate(r.asOf),
+        basis: basis ?? "cash",
         assets: r.assets.map(rowOut),
         total_assets: usd(r.totalAssets),
         current_liabilities: r.currentLiabilities.map(rowOut),
@@ -860,14 +870,15 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       title: "Trial balance",
       status: ["Preparing the trial balance…", "Trial balance"],
       description: "Every account's debit or credit balance as of a day, with totals that should agree. What a CPA asks for first.",
-      input: asOfInput,
+      input: { ...asOfInput, basis: BasisInput },
       kind: "read",
     },
-    async ({ as_of }) => {
+    async ({ as_of, basis }) => {
       const asOf = asOfDate(as_of, await companyNow(db));
-      const r = await trialBalance(db, asOf);
+      const r = await trialBalance(db, asOf, basis);
       return {
         as_of: toInputDate(asOf),
+        basis: basis ?? "cash",
         accounts: r.sections.flatMap((s) =>
           s.rows.map((row) => ({
             code: row.code,

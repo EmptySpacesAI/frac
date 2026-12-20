@@ -66,6 +66,7 @@ jobs:
       - run: pnpm run verify:demo
       - run: pnpm run verify:invoices
       - run: pnpm run verify:bills
+      - run: pnpm run verify:accrual
       - run: pnpm run verify:movein
       # The ChatGPT plugin's skills and test prompts name the server's tools:
       # one renamed or removed here must not leave them pointing at nothing

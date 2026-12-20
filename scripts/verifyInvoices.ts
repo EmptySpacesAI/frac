@@ -63,8 +63,12 @@ function pure() {
   });
   const worth = (t: PayingTransaction) => payableLines(t, "IN").reduce((s, l) => s + l.amountCents, 0);
   check("a payout net of its fee is worth the sale, before the fee", worth(dep()) === 10_000);
-  check("nothing hidden, pending, reversed, matched as a transfer or with no entry pays anything", [dep({ isIgnored: true }), dep({ isPending: true }), dep({ transferPairId: "p" }), dep({ journalEntry: null }), dep({ journalEntry: { id: "e", date: today, reversedBy: { id: "r" }, lines: dep().journalEntry!.lines } })].every((t) => worth(t) === 0));
+  check("nothing hidden, pending, reversed, matched as a transfer or with no entry pays anything", [dep({ isIgnored: true }), dep({ isPending: true }), dep({ transferPairId: "p" }), dep({ journalEntry: null }), dep({ journalEntry: { id: "e", date: today, reversedBy: { id: "r", date: today }, lines: dep().journalEntry!.lines } })].every((t) => worth(t) === 0));
   check("money out can't pay an invoice, nor money in a bill", worth(dep({ amountCents: -9_700 })) === 0 && payableLines(dep(), "OUT").length === 0);
+  const split = { ...dep(), journalEntry: { ...dep().journalEntry!, lines: [line("bank", "1015", "ASSET", 21_600, 0), line("sales", "4000", "INCOME", 0, 20_000), line("tax", "2100", "LIABILITY", 0, 1_600)] } };
+  const each = settle(["i1", "i2"].map((id) => ({ id, documentId: id, amountCents: 10_800, transaction: split })), "IN", () => [{ accountId: "sales", amountCents: 10_000 }, { accountId: "tax", amountCents: 800 }]);
+  check("two invoices on a deposit split into sales and tax each take their share of both", each.every((s) => s.takes.map((t) => `${t.lineId}:${t.amountCents}`).join() === "sales:10000,tax:800"), each.map((s) => s.takes));
+  check("one on a void invoice takes nothing, and leaves it all to the next", settle([{ id: "p1", documentId: "v", amountCents: 9_000, transaction: dep(), void: true }, { id: "p2", documentId: "i", amountCents: 9_000, transaction: dep() }], "IN", () => undefined).map((s) => s.amountCents).join() === "0,9000");
   const two = settle([{ id: "p1", documentId: "i1", amountCents: 7_000, transaction: dep() }, { id: "p2", documentId: "i2", amountCents: 7_000, transaction: dep() }], "IN", () => undefined);
   check("two invoices on one deposit never take the same dollar: the first is whole, the second what is left", two[0].amountCents === 7_000 && two[1].amountCents === 3_000, two.map((s) => s.amountCents));
 }
@@ -257,7 +261,7 @@ async function withDatabase() {
     ok(await closeBooks(db, ago(10)));
     const back = await reverseEntry(db, await line(check33));
     const nowVoid = await I.voidInvoice(db, bounced);
-    check("an invoice whose check bounced can be voided, though its deposit is in closed books", back.ok && nowVoid.ok && (await db.invoicePayment.count({ where: { invoiceId: bounced } })) === 0, [back, nowVoid]);
+    check("an invoice whose check bounced can be voided, though its deposit is in closed books", back.ok && nowVoid.ok && (await I.listInvoices(db, { id: bounced }))[0].paidCents === 0, [back, nowVoid]);
     const paidOld = (await I.invoicePayments(db, i4.id))[0];
     ok(await closeBooks(db, ago(4)));
     refused("a payment in a closed period can't be taken off", await I.removePayment(db, paidOld.id), closed);

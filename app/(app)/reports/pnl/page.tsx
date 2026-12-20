@@ -7,6 +7,8 @@ import PeriodPicker from "@/components/PeriodPicker";
 import StatCard from "@/components/StatCard";
 import ReportSection from "@/components/ReportSection";
 import ExportButton from "@/components/ExportButton";
+import BasisSwitch, { AccrualNote } from "@/components/BasisSwitch";
+import { basisOf, type Basis } from "@/lib/accrual";
 import { profitAndLoss, profitAndLossByMonth, type MonthlyProfitAndLoss, type MonthlyRow } from "@/lib/reports";
 import { formatMonthYear, periodParams, resolvePeriod, type Period } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
@@ -19,7 +21,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Profit & loss" };
 
-type SP = Promise<{ from?: string; to?: string; period?: string; view?: string }>;
+type SP = Promise<{ from?: string; to?: string; period?: string; view?: string; basis?: string }>;
 
 export default async function PnlPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
@@ -28,6 +30,7 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
   const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db), await fiscalStartMonth(db));
   // A column per month — the investor update and the board deck (S84).
   const byMonth = sp.view === "month";
+  const basis = basisOf(sp.basis);
 
   return (
     <div>
@@ -36,34 +39,37 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
         subtitle={period.label}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <ViewSwitch period={period} byMonth={byMonth} />
+            <BasisSwitch basis={basis} path="/reports/pnl" params={{ ...Object.fromEntries(periodParams(period)), ...(byMonth ? { view: "month" } : {}) }} />
+            <ViewSwitch period={period} byMonth={byMonth} basis={basis} />
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
             <ExportButton
               report={byMonth ? "pnl-by-month" : "pnl"}
               workspaceId={workspace.id}
               from={period.from}
               to={period.to}
+              basis={basis}
             />
           </div>
         }
       />
 
       <ReportIntro>
-        What the company earned against what it spent over the period. Cash
-        basis. Money an owner or an investor puts in, and what an owner draws
+        What the company earned against what it spent over the period,{" "}
+        {basis === "cash" ? "on the day the money moved (cash basis)" : "on the day it was invoiced or billed (accrual basis)"}. Money an owner or an investor puts in, and what an owner draws
         out, is on the balance sheet, not here.
+        <AccrualNote basis={basis} />
       </ReportIntro>
 
       {byMonth ? (
-        <ByMonth report={await profitAndLossByMonth(db, period.from, period.to)} />
+        <ByMonth report={await profitAndLossByMonth(db, period.from, period.to, undefined, basis)} />
       ) : (
-        <Total report={await profitAndLoss(db, period.from, period.to)} />
+        <Total report={await profitAndLoss(db, period.from, period.to, basis)} />
       )}
 
       <p className="mt-3 text-xs text-muted-foreground">
         Net income shows as current-year earnings on the{" "}
         <Link
-          href="/reports/balance-sheet"
+          href={basis === "accrual" ? "/reports/balance-sheet?basis=accrual" : "/reports/balance-sheet"}
           className="underline underline-offset-3 hover:text-foreground"
         >
           balance sheet
@@ -75,10 +81,11 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
 }
 
 /** "Total" | "By month", as links: the view lives in the URL with the period. */
-function ViewSwitch({ period, byMonth }: { period: Period; byMonth: boolean }) {
+function ViewSwitch({ period, byMonth, basis }: { period: Period; byMonth: boolean; basis: Basis }) {
   const href = (month: boolean) => {
     const q = periodParams(period);
     if (month) q.set("view", "month");
+    if (basis === "accrual") q.set("basis", basis);
     return `/reports/pnl?${q}`;
   };
   const item = (label: string, month: boolean) => (

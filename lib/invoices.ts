@@ -9,7 +9,7 @@ import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { formatUSD } from "@/lib/money";
 import { Refused, fail, type Result } from "@/lib/result";
-import { invoiceSettlements, paidByDocument } from "@/lib/settlements";
+import { invoiceSettlements, invoiceShares, paidByDocument } from "@/lib/settlements";
 
 // Customers and invoices. Nothing here writes to the books but a payment
 // typed in by hand (a cash sale's money, which no bank will report): an
@@ -276,11 +276,6 @@ async function lockInvoice(tx: TenantDb, id: string) {
 
 type LockedInvoice = Awaited<ReturnType<typeof lockInvoice>>;
 
-/** What an invoice is made of, account by account: its sales, and the tax. */
-export function invoiceShares(i: { taxCents: number; taxAccountId: string | null; lines: Share[] }): Share[] {
-  return [...i.lines, ...(i.taxCents > 0 && i.taxAccountId ? [{ accountId: i.taxAccountId, amountCents: i.taxCents }] : [])];
-}
-
 const INVOICE: DocumentKind = {
   way: "IN",
   noun: "invoice",
@@ -423,9 +418,10 @@ export async function voidInvoice(db: WorkspaceDb, id: string): Promise<Result> 
       if (invoice.status === "DRAFT") throw new Refused("It's a draft. Delete it instead.");
       if (invoice.status === "VOID") throw new Refused("It's already void.");
       if ((await paidOn(INVOICE, tx, id)) > 0) throw new Refused("It has payments on it. Take them off first, or leave it as it is.");
-      // Ones worth nothing (the check bounced) go: nothing may come back to life on a void invoice.
-      await tx.invoicePayment.deleteMany({ where: { invoiceId: id } });
       const closed = isLocked(invoice.date, await booksLockedThrough(tx));
+      // One whose check bounced: in closed books it stays, as what paid the
+      // invoice until it did (lib/accrual.ts). On a void invoice it is worth nothing, whatever becomes of it.
+      if (!closed) await tx.invoicePayment.deleteMany({ where: { invoiceId: id } });
       await tx.invoice.update({ where: { id }, data: { status: "VOID", voidedOn: closed ? await companyToday(tx) : invoice.date }, select: { id: true } });
     });
     return { ok: true };

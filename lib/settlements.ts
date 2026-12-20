@@ -1,6 +1,7 @@
 import type { TenantDb } from "@/lib/db";
 import { categorySide, DUE_TO_FOUNDERS_CODE, pickBankLine } from "@/lib/accounts";
 import { CARD_PAYMENT_CODES } from "@/lib/categorize/decide";
+import { apportion, type Share } from "@/lib/documentMath";
 import { moneyWentOut } from "@/lib/feedSigns";
 
 // Which bank money paid which invoice or bill, and how much of it counts.
@@ -28,7 +29,7 @@ export const PAYING_TRANSACTION = {
     select: {
       id: true,
       date: true,
-      reversedBy: { select: { id: true } },
+      reversedBy: { select: { id: true, date: true } },
       lines: {
         select: {
           id: true,
@@ -59,7 +60,7 @@ export type PayingTransaction = {
   isIgnored: boolean;
   isPending: boolean;
   transferPairId: string | null;
-  journalEntry: { id: string; date: Date; reversedBy: { id: string } | null; lines: PayingLine[] } | null;
+  journalEntry: { id: string; date: Date; reversedBy: { id: string; date: Date } | null; lines: PayingLine[] } | null;
 };
 
 /** IN pays an invoice, OUT pays a bill. */
@@ -99,38 +100,60 @@ export type Settlement = {
   takes: Array<{ lineId: string; accountId: string; amountCents: number }>;
 };
 
-type PaymentRow = { id: string; documentId: string; amountCents: number; transaction: PayingTransaction };
+type PaymentRow = {
+  id: string;
+  documentId: string;
+  amountCents: number;
+  transaction: PayingTransaction;
+  /** On a void document. It takes nothing, and leaves the money to the others. */
+  void?: boolean;
+};
+
+/** What an invoice is made of, account by account: its sales, and the tax. */
+export function invoiceShares(i: { taxCents: number; taxAccountId: string | null; lines: Share[] }): Share[] {
+  return [...i.lines, ...(i.taxCents > 0 && i.taxAccountId ? [{ accountId: i.taxAccountId, amountCents: i.taxCents }] : [])];
+}
 
 /**
  * What each payment is worth. A transaction's lines are handed out to its
  * payments oldest first, so two invoices on one deposit can never take the
- * same dollar. `accountsOf` names a document's own accounts: lines already
- * filed to one of them are taken first. `rows` must hold every payment of each
+ * same dollar. `sharesOf` is what a document is made of, account by account:
+ * a payment takes its share of each from the lines already filed there (of a
+ * deposit split into sales and tax, some of both), then from the document's
+ * other accounts, then from anywhere. `rows` must hold every payment of each
  * transaction in it, in the order they were made.
  */
-export function settle(rows: PaymentRow[], way: Way, accountsOf: (documentId: string) => Set<string> | undefined): Settlement[] {
+export function settle(rows: PaymentRow[], way: Way, sharesOf: (documentId: string) => Share[] | undefined): Settlement[] {
   const left = new Map<string, Array<{ id: string; accountId: string; amountCents: number }>>();
   return rows.map((p) => {
     let lines = left.get(p.transaction.id);
     if (!lines) left.set(p.transaction.id, (lines = payableLines(p.transaction, way)));
-    const own = accountsOf(p.documentId);
-    const order = own ? [...lines.filter((l) => own.has(l.accountId)), ...lines.filter((l) => !own.has(l.accountId))] : lines;
-    let want = p.amountCents;
+    const shares = sharesOf(p.documentId) ?? [];
+    const own = new Set(shares.map((s) => s.accountId));
+    let want = p.void ? 0 : p.amountCents;
     const takes: Settlement["takes"] = [];
-    for (const l of order) {
-      const take = Math.min(want, l.amountCents);
-      if (take <= 0) continue;
-      takes.push({ lineId: l.id, accountId: l.accountId, amountCents: take });
-      l.amountCents -= take;
-      want -= take;
-    }
+    const takeFrom = (from: typeof lines, most: number) => {
+      for (const l of from) {
+        const take = Math.min(want, most, l.amountCents);
+        if (take <= 0) continue;
+        const before = takes.find((t) => t.lineId === l.id);
+        if (before) before.amountCents += take;
+        else takes.push({ lineId: l.id, accountId: l.accountId, amountCents: take });
+        l.amountCents -= take;
+        want -= take;
+        most -= take;
+      }
+    };
+    for (const s of apportion(shares, 0, want)) takeFrom(lines.filter((l) => l.accountId === s.accountId), s.amountCents);
+    takeFrom(lines.filter((l) => own.has(l.accountId)), want);
+    takeFrom(lines, want);
     return {
       paymentId: p.id,
       documentId: p.documentId,
       transaction: p.transaction,
       date: p.transaction.journalEntry?.date ?? p.transaction.date,
       matchedCents: p.amountCents,
-      amountCents: p.amountCents - want,
+      amountCents: takes.reduce((n, t) => n + t.amountCents, 0),
       takes,
     };
   });
@@ -150,17 +173,15 @@ export async function invoiceSettlements(db: TenantDb, invoiceIds?: string[]): P
       id: true,
       amountCents: true,
       invoiceId: true,
-      invoice: { select: { taxAccountId: true, lines: { select: { accountId: true } } } },
+      invoice: { select: { status: true, taxAccountId: true, taxCents: true, lines: { select: { accountId: true, amountCents: true } } } },
       transaction: { select: PAYING_TRANSACTION },
     },
   });
-  const accounts = new Map(
-    rows.map((r) => [r.invoiceId, new Set([...r.invoice.lines.map((l) => l.accountId), ...(r.invoice.taxAccountId ? [r.invoice.taxAccountId] : [])])])
-  );
+  const shares = new Map(rows.map((r) => [r.invoiceId, invoiceShares(r.invoice)]));
   const all = settle(
-    rows.map((r) => ({ id: r.id, documentId: r.invoiceId, amountCents: r.amountCents, transaction: r.transaction })),
+    rows.map((r) => ({ id: r.id, documentId: r.invoiceId, amountCents: r.amountCents, transaction: r.transaction, void: r.invoice.status === "VOID" })),
     "IN",
-    (id) => accounts.get(id)
+    (id) => shares.get(id)
   );
   return invoiceIds ? all.filter((s) => invoiceIds.includes(s.documentId)) : all;
 }
@@ -175,15 +196,15 @@ export async function billSettlements(db: TenantDb, billIds?: string[]): Promise
       id: true,
       amountCents: true,
       billId: true,
-      bill: { select: { lines: { select: { accountId: true } } } },
+      bill: { select: { status: true, lines: { select: { accountId: true, amountCents: true } } } },
       transaction: { select: PAYING_TRANSACTION },
     },
   });
-  const accounts = new Map(rows.map((r) => [r.billId, new Set(r.bill.lines.map((l) => l.accountId))]));
+  const shares = new Map(rows.map((r) => [r.billId, r.bill.lines]));
   const all = settle(
-    rows.map((r) => ({ id: r.id, documentId: r.billId, amountCents: r.amountCents, transaction: r.transaction })),
+    rows.map((r) => ({ id: r.id, documentId: r.billId, amountCents: r.amountCents, transaction: r.transaction, void: r.bill.status === "VOID" })),
     "OUT",
-    (id) => accounts.get(id)
+    (id) => shares.get(id)
   );
   return billIds ? all.filter((s) => billIds.includes(s.documentId)) : all;
 }

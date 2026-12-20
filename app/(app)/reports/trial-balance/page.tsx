@@ -5,6 +5,8 @@ import { requireWorkspace } from "@/lib/auth/workspace";
 import ReportIntro from "@/components/ReportIntro";
 import AsOfPicker from "@/components/AsOfPicker";
 import ExportButton from "@/components/ExportButton";
+import BasisSwitch, { AccrualNote } from "@/components/BasisSwitch";
+import { accrualHref, basisOf, type Basis } from "@/lib/accrual";
 import Link from "next/link";
 import { formatUSD } from "@/lib/money";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
@@ -30,19 +32,20 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Trial balance" };
 
-type SP = Promise<{ asOf?: string }>;
+type SP = Promise<{ asOf?: string; basis?: string }>;
 
 const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
 
 export default async function TrialBalancePage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
-  const { asOf } = single(await searchParams);
+  const { asOf, basis: basisParam } = single(await searchParams);
+  const basis = basisOf(basisParam);
   const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);
   const period = resolveAsOf(asOf, now, fiscalStart);
   // Each row opens its account's ledger for this fiscal year through the same
   // day, so the ledger closes on the row's balance (R-H8).
   const ledger = `from=${toInputDate(fiscalYearStart(period.date, fiscalStart))}&to=${toInputDate(period.date)}`;
-  const { sections, totalDebit, totalCredit, balanced } = await trialBalance(db, period.date);
+  const { sections, totalDebit, totalCredit, balanced } = await trialBalance(db, period.date, basis);
   const drift = totalDebit - totalCredit;
 
   return (
@@ -52,16 +55,18 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
         subtitle={period.label}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <BasisSwitch basis={basis} path="/reports/trial-balance" params={{ asOf: toInputDate(period.date) }} />
             <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} fiscalStart={fiscalStart} />
-            <ExportButton report="trial-balance" workspaceId={workspace.id} asOf={period.date} />
+            <ExportButton report="trial-balance" workspaceId={workspace.id} asOf={period.date} basis={basis} />
           </div>
         }
       />
 
       <ReportIntro>
         Every account&rsquo;s balance on one page, debits against credits. The
-        two totals always match when the books are sound; click an account for
-        its ledger.
+        two totals always match when the books are sound
+        {basis === "cash" ? "; click an account for its ledger." : "."}
+        <AccrualNote basis={basis} />
       </ReportIntro>
 
       <Card className="gap-0 overflow-hidden py-0">
@@ -76,7 +81,7 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
           </TableHeader>
           <TableBody>
             {sections.map((s) => (
-              <Section key={s.type} label={ACCOUNT_TYPE_LABEL[s.type]} rows={s.rows} ledger={ledger} />
+              <Section key={s.type} label={ACCOUNT_TYPE_LABEL[s.type]} rows={s.rows} ledger={ledger} basis={basis} />
             ))}
           </TableBody>
           <TableFooter>
@@ -110,7 +115,7 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
   );
 }
 
-function Section({ label, rows, ledger }: { label: string; rows: TrialBalanceRow[]; ledger: string }) {
+function Section({ label, rows, ledger, basis }: { label: string; rows: TrialBalanceRow[]; ledger: string; basis: Basis }) {
   return (
     <>
       <TableRow className="bg-muted/50 hover:bg-muted/50">
@@ -125,9 +130,14 @@ function Section({ label, rows, ledger }: { label: string; rows: TrialBalanceRow
         <TableRow key={r.id}>
           <TableCell className="pl-4 text-muted-foreground">{r.code}</TableCell>
           <TableCell>
-            <Link href={`/accounts/${r.id}?${ledger}`} className="hover:underline">
-              {r.name}
-            </Link>
+            {/* An account's ledger is the cash books', so it wouldn't end on an accrual balance. */}
+            {basis === "accrual" && !accrualHref(r.id) ? (
+              r.name
+            ) : (
+              <Link href={accrualHref(r.id) ?? `/accounts/${r.id}?${ledger}`} className="hover:underline">
+                {r.name}
+              </Link>
+            )}
           </TableCell>
           <TableCell className="text-right font-mono">
             {r.debitBal > 0 ? formatUSD(r.debitBal) : ""}

@@ -236,7 +236,7 @@ chart from it; `pnpm run verify:company` holds all of it.
   `lib/exports.ts` — the same `lib/reports.ts` functions the pages render, so the
   two can't disagree), and the Year-end page bundles a fiscal year's — profit &
   loss (total and by month), balance sheet, trial balance, general ledger — for the
-  tax preparer, or all of them with every receipt from the year in one ZIP
+  tax preparer, or all of them, the invoices and bills, and every receipt and bill file from the year in one ZIP
   (`/api/export/year-end?year=`, streamed a file at a time through `lib/zip.ts`, a
   stored-not-compressed writer with no dependency). The P&L also has a **By month** view (`profitAndLossByMonth`, up to 24
   columns, clipped to the period so they add up to the total; `by_month` on

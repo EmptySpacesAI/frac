@@ -167,8 +167,7 @@ export async function removeBill(db: WorkspaceDb, id: string): Promise<{ ok: tru
         await tx.bill.delete({ where: { id }, select: { id: true } });
         return { ok: true as const, mode: "deleted" as const };
       }
-      // Payments worth nothing now (one that bounced) go: none may come back to life on a void bill.
-      await tx.billPayment.deleteMany({ where: { billId: id } });
+      // A payment that bounced stays, as what paid it until then (lib/accrual.ts), worth nothing on a void bill.
       await tx.bill.update({ where: { id }, data: { status: "VOID", voidedOn: await companyToday(tx) }, select: { id: true } });
       return { ok: true as const, mode: "voided" as const };
     });

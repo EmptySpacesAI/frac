@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter, usePathname } from "next/navigation";
+import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { asOfPresetDate, calendarDay, parseInputDate, toInputDate, type AsOfPresetId } from "@/lib/period";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import DatePicker from "./DatePicker";
@@ -26,9 +26,11 @@ export default function AsOfPicker({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const sp = useSearchParams();
 
   function go(asOf: string) {
-    const p = new URLSearchParams();
+    // The rest of the page's choices stay: the basis it is on.
+    const p = new URLSearchParams(sp.toString());
     p.set("asOf", asOf);
     router.replace(`${pathname}?${p.toString()}`);
   }

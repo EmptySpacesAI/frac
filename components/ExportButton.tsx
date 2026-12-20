@@ -1,6 +1,7 @@
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toInputDate } from "@/lib/period";
+import type { Basis } from "@/lib/accrual";
 import type { ExportReport } from "@/lib/exports";
 
 /**
@@ -8,7 +9,7 @@ import type { ExportReport } from "@/lib/exports";
  * period the page is showing. A server component — nothing to hydrate.
  */
 export default function ExportButton(
-  props: { report: ExportReport; workspaceId: string } & ({ from: Date; to: Date } | { asOf: Date })
+  props: { report: ExportReport; workspaceId: string; basis?: Basis } & ({ from: Date; to: Date } | { asOf: Date })
 ) {
   const q = new URLSearchParams();
   if ("asOf" in props) q.set("asOf", toInputDate(props.asOf));
@@ -16,6 +17,7 @@ export default function ExportButton(
     q.set("from", toInputDate(props.from));
     q.set("to", toInputDate(props.to));
   }
+  if (props.basis === "accrual") q.set("basis", "accrual");
   // The route refuses a download for a different workspace than this page
   // was rendered for — see app/api/export/[report]/route.ts.
   q.set("ws", props.workspaceId);

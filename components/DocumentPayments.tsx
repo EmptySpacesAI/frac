@@ -260,7 +260,12 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
             Find
           </Button>
         </form>
-        {found?.length === 0 ? (
+        {error && shown.length === 0 ? (
+          <Alert variant="destructive">
+            <CircleAlert />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : found?.length === 0 ? (
           <p role="status" className="text-sm text-muted-foreground">{words.notFound}</p>
         ) : shown.length === 0 ? (
           <p className="text-sm text-muted-foreground">
