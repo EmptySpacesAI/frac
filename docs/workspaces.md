@@ -123,7 +123,8 @@ helper, which refuse a viewer; uploads refuse too; and a viewer's API or OAuth t
 ever reads, whatever it was made with. Only an `OWNER` can
 manage the company and its team, and the last owner can't be removed, demoted or
 leave — they delete the company instead (Settings → General → Delete company, with
-its name typed back; `deleteWorkspace` in `lib/workspaces.ts`). Anyone can delete their
+its name typed back; `deleteWorkspace` in `lib/workspaces.ts`). When an owner is removed,
+leaves or stops being one, the invitations they sent and nobody has accepted are withdrawn. Anyone can delete their
 own account from the user menu (email typed back; refused while they're a company's only
 owner — `deleteUserAccount`), and Year-end downloads everything since the books began as
 one ZIP (`year=all`). The CLI does the same things for support, plus disabling a user

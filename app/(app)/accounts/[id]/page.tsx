@@ -43,7 +43,8 @@ type SP = Promise<{ q?: string; from?: string; to?: string; period?: string; pag
 const HEAD = "text-xs font-medium tracking-wide text-muted-foreground uppercase";
 
 // Lines per page, as on /transactions.
-const PAGE_SIZE = 250;
+// A row is about 10 KB of page, and a small server takes seconds to write 250.
+const PAGE_SIZE = 100;
 
 // One account's history: the balance carried in, every line that moved it with
 // the balance after it, and the balance carried out — a bank's statement, or

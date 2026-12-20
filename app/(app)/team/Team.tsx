@@ -187,7 +187,7 @@ export default function TeamCard({
                     >
                       <SelectTrigger
                         size="sm"
-                        className="w-28"
+                        className="w-32"
                         aria-label={`Role of ${m.name || m.email}`}
                         aria-disabled={pending}
                       >

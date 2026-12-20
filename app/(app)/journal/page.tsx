@@ -50,7 +50,8 @@ type SP = Promise<{ q?: string; from?: string; to?: string; period?: string; pag
 const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
 
 // Entries per page; each carries a menu and two dialogs to hydrate (H14).
-const PAGE_SIZE = 250;
+// A row is about 10 KB of page, and a small server takes seconds to write 250.
+const PAGE_SIZE = 100;
 
 // Every JournalEntry as its debit/credit lines — the book itself. Daily work
 // happens on /transactions (one row per bank transaction); this is where an

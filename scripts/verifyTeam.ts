@@ -12,7 +12,7 @@
 // lib/clients.ts or the guards in lib/auth/workspace.ts.
 import { assertLocalDatabase } from "./localOnly";
 import { systemDb, workspaceDb } from "@/lib/db";
-import { createWorkspace, deleteWorkspace, pendingInvitations } from "@/lib/workspaces";
+import { acceptInvitation, addMember, createWorkspace, deleteWorkspace, pendingInvitations, removeMember, setMemberRole } from "@/lib/workspaces";
 import { clientCompanies } from "@/lib/clients";
 import { addTransaction } from "@/lib/manual";
 import { setBooksLock } from "@/lib/lock";
@@ -102,6 +102,9 @@ async function invitations() {
     "account.is.locked@example.invalid",
     "locked.18005550100@example.invalid",
     "me@account-locked.example",
+    "me@account.is.locked.example",
+    "555-0100@example.invalid",
+    "locked@555.0100.example",
   ];
   for (const [i, email] of wordy.entries()) {
     const m = await from(`wordy-${i}`, email, at(`second${i}`));
@@ -189,11 +192,39 @@ async function clients() {
   check("someone in none has an empty list", (await clientCompanies((await person("nobody")).id)).length === 0);
 }
 
+/** Who stops being an owner can't come back through an invitation of their own. */
+async function formerOwners() {
+  console.log("\n— an owner who isn't one any more —");
+  const [stays, goes] = [await person("stays"), await person("goes")];
+  const ws = await createWorkspace({ slug: `${PREFIX}former`, name: "Former", ownerEmail: stays.email });
+  await acceptInvitation(stays, ws.id);
+  const pending = async () => (await systemDb.invitation.findMany({ where: { workspaceId: ws.id }, orderBy: { email: "asc" }, select: { email: true } })).map((i) => i.email.slice(PREFIX.length).split("@")[0]).join();
+  const joinAs = (role: "OWNER" | "MEMBER") => systemDb.membership.upsert({ where: { userId_workspaceId: { userId: goes.id, workspaceId: ws.id } }, update: { role }, create: { userId: goes.id, workspaceId: ws.id, role } });
+  const second = await person("goes-second");
+  const invite = async () => {
+    await joinAs("OWNER");
+    await addMember(ws.id, second.email, "OWNER", goes.id);
+    await addMember(ws.id, at("kept"), "MEMBER", stays.id);
+  };
+
+  await invite();
+  check("still an owner, theirs stand", (await setMemberRole(ws.id, goes.id, "OWNER")) === "unchanged" && (await pending()) === "goes-second,kept", await pending());
+  await setMemberRole(ws.id, goes.id, "ACCOUNTANT");
+  check("demoted, the invitations they sent are withdrawn and nobody else's", (await pending()) === "kept", await pending());
+  check("…so their other address can't join", (await acceptInvitation(second, ws.id)) === "not invited");
+  await invite();
+  await addMember(ws.id, goes.email, "VIEWER");
+  check("demoted from the command line, the same", (await pending()) === "kept", await pending());
+  await invite();
+  check("removed, or gone by themselves, the same", (await removeMember(ws.id, goes.email)) === "removed" && (await pending()) === "kept", await pending());
+}
+
 async function main() {
   await assertLocalDatabase("verify:team");
   await cleanup();
   try {
     await invitations();
+    await formerOwners();
     await clients();
   } finally {
     await cleanup();

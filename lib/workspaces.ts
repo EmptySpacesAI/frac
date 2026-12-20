@@ -253,6 +253,7 @@ async function grantAccess(
       }
       if (membership.role !== role) {
         await tx.membership.update({ where: { id: membership.id }, data: { role } });
+        if (membership.role === "OWNER") await withdrawInvitationsFrom(tx, workspaceId, user.id);
       }
       return "role-updated";
     }
@@ -263,6 +264,15 @@ async function grantAccess(
     create: { workspaceId, email, role, invitedByUserId },
   });
   return "invited";
+}
+
+/**
+ * Withdraws what someone invited people to, once they are no longer an owner:
+ * only an owner may invite, and one sent to an address of their own would be a
+ * way back in. Whoever is an owner now sends again the ones still wanted.
+ */
+async function withdrawInvitationsFrom(tx: TxClient, workspaceId: string, userId: string): Promise<void> {
+  await tx.invitation.deleteMany({ where: { workspaceId, invitedByUserId: userId } });
 }
 
 /**
@@ -546,6 +556,7 @@ export async function setMemberRole(
       if (isLastActiveOwner(await lockOwners(tx, workspaceId), userId)) return "last owner";
     }
     await tx.membership.update({ where: { id: membership.id }, data: { role } });
+    if (membership.role === "OWNER") await withdrawInvitationsFrom(tx, workspaceId, userId);
     return "updated";
   });
 }
@@ -618,6 +629,7 @@ export async function removeMember(
     const memberships = await tx.membership.deleteMany({
       where: { workspaceId, user: { email } },
     });
+    if (user && memberships.count > 0) await withdrawInvitationsFrom(tx, workspaceId, user.id);
     if (memberships.count > 0) return "removed";
     return invitations.count > 0 ? "uninvited" : "not a member";
   });

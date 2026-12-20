@@ -62,7 +62,8 @@ const HEAD = "text-xs font-medium tracking-wide text-muted-foreground uppercase"
 
 // Rows per page. Every row hydrates a combobox and a dialog or two, so the
 // page is paged rather than capped (H14).
-const PAGE_SIZE = 250;
+// A row is about 10 KB of page, and a small server takes seconds to write 250.
+const PAGE_SIZE = 100;
 
 // The views above the list (?status=, all of them when absent): what still
 // needs a category (needsReview in lib/transactions.ts, both Uncategorized

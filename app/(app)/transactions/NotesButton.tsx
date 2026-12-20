@@ -64,7 +64,8 @@ export default function NotesButton({
     if (saving || !text.trim()) return;
     startSaving(async () => {
       const r = await runAction(() => addNote({ transactionId, text }));
-      if (r.ok) setText("");
+      // The field stays open while it saves: what was typed since is the next note.
+      if (r.ok) setText((now) => (now === text ? "" : now.startsWith(text) ? now.slice(text.length).trimStart() : now));
       field.current?.focus();
     });
   }

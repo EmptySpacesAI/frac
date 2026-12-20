@@ -256,13 +256,14 @@ const allInvites = slidingWindow(ALL_INVITES_PER_DAY, DAY_MS);
  * Someone's address as a mail about them may print it, or null. Checked or not,
  * an address is words its owner picked, and me+your-account-is-locked@…,
  * account.is.locked@… or me@call-us.example is a sentence coming from us: its
- * +tag is dropped, and one that is long, of more than two words, holds a number
- * to call or has a hyphen in its domain goes unnamed. Stricter than an invoice's
+ * +tag is dropped, and one that is long, holds a number to call (555-0100 and
+ * 555.0100 included), has a hyphen in its domain, or has more than two words
+ * before the @ or three labels after it goes unnamed. Stricter than an invoice's
  * (lib/invoiceEmail.ts), whose reader should be told who wants their money.
  */
 function plainAddress(email: string): string | null {
-  const m = /^([a-z0-9]+(?:[._-][a-z0-9]+)?)(?:\+[^@]*)?@([a-z0-9]+(?:\.[a-z0-9]+){1,3})$/i.exec(email);
-  return m && m[1].length <= 30 && m[2].length <= 40 && !/\d{5}/.test(m[1] + m[2]) ? `${m[1]}@${m[2]}` : null;
+  const m = /^([a-z0-9]+(?:[._-][a-z0-9]+)?)(?:\+[^@]*)?@([a-z0-9]+(?:\.[a-z0-9]+){1,2})$/i.exec(email);
+  return m && m[1].length <= 30 && m[2].length <= 40 && !/\d{5}/.test((m[1] + m[2]).replace(/[._-]/g, "")) ? `${m[1]}@${m[2]}` : null;
 }
 
 /**
