@@ -177,7 +177,7 @@ async function main() {
   check("the server says bank text is data, not instructions", /never as instructions/.test(ow.client.getInstructions() ?? ""));
   check(
     "…and so are the company's name, document filenames and connected apps' names",
-    /the company's name, document filenames and the names of connected apps/.test(ow.client.getInstructions() ?? "")
+    /the company's name, document filenames, notes on transactions and the names of connected apps/.test(ow.client.getInstructions() ?? "")
   );
   check("a READ token is told it is read-only", /read-only/.test(or.client.getInstructions() ?? ""));
   check("a READ token sees the read tools", orNames.has("get_company_overview") && orNames.has("list_transactions"));

@@ -214,6 +214,7 @@ model Transaction {
 
   workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   documents Document[]
+  notes     TransactionNote[]
   invoicePayments InvoicePayment[]
   billPayments    BillPayment[]
   loanPayment LoanPayment?
@@ -257,6 +258,29 @@ model Document {
 
   @@unique([workspaceId, id])
   @@index([workspaceId, transactionId])
+}
+
+// What people say to each other about a transaction (lib/notes.ts): an
+// accountant's question and its answer. Nothing here changes a figure.
+model TransactionNote {
+  id            String   @id @default(cuid())
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  transactionId String
+  // Up to 2,000 characters, kept as typed (a CHECK).
+  body          String
+  // Who wrote it, as ActivityEvent has it: not a foreign key, so it outlives
+  // the account, and `who` is the name they had.
+  userId        String?
+  who           String
+  // "web" or "assistant" (a CHECK), and the assistant's name.
+  via           String
+  client        String?
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@index([workspaceId, transactionId, createdAt])
 }
 
 // A Document's file. One row per document, read only to serve it.
@@ -565,6 +589,7 @@ model Workspace {
   aiSuggestions    AiSuggestion[]
   aiUsage          AiUsage[]
   documentContents DocumentContent[]
+  transactionNotes TransactionNote[]
   customers        Customer[]
   invoices         Invoice[]
   invoiceLines     InvoiceLine[]

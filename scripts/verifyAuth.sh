@@ -507,6 +507,14 @@ check "…nor make themselves the owner" "$(act cpa /team changeRole "[\"ws_acme
 check "…nor rename the company" "$(act cpa / renameCompany '["ws_acme","Mine now"]')" "Only an owner can do that."
 check "…nor delete it" "$(act cpa / deleteCompany '["ws_acme","Acme Test"]')" "Only an owner can delete the company."
 check "…nor touch a bank connection" "$(act cpa /integrations disconnectMercury '["ws_acme"]')" "Only an owner can connect or disconnect a bank."
+# Notes (lib/notes.ts): the rules again, by the actions that apply them.
+Q "INSERT INTO \"Transaction\" (id, \"workspaceId\", source, date, description, \"amountCents\") VALUES ('t_noted', 'ws_acme', 'MANUAL', now(), 'Example Hardware', -100)" >/dev/null
+check "a member writes a note on a transaction" "$(act clerk /transactions addNote '[{"transactionId":"t_noted","text":"What was this for?"}]') $(Q "SELECT who FROM \"TransactionNote\" WHERE \"transactionId\"='t_noted'")" "ok Clerk"
+note=$(Q "SELECT id FROM \"TransactionNote\" WHERE \"transactionId\"='t_noted'")
+check "…an accountant, who didn't write it, can't delete it" "$(act cpa /transactions deleteNote "[\"$note\"]")" "Only the person who wrote a note, or an owner, can delete it."
+Q "UPDATE \"Membership\" SET role='VIEWER' WHERE \"workspaceId\"='ws_acme' AND \"userId\"=(SELECT id FROM \"User\" WHERE email='clerk@acme.test')" >/dev/null
+check "…a viewer reads it on the page" "$(curl -s -b "$TMP/clerk" "$B/transactions" | grep -c 'What was this for?')" "1"
+check "…and neither writes one nor deletes one, their own included" "$(act clerk /transactions addNote '[{"transactionId":"t_noted","text":"x"}]') $(act clerk /transactions deleteNote "[\"$note\"]") $(Q "SELECT count(*) FROM \"TransactionNote\"")" "You can view these books but not change them. An owner can change your access on Team. You can view these books but not change them. An owner can change your access on Team. 1"
 check "someone in one company has no Clients page" "$(goes -b "$TMP/cpa" "$B/clients")" "-> /"
 Q "INSERT INTO \"Workspace\" (id, slug, name, \"updatedAt\") VALUES ('ws_second', 'second-client', 'Second Client', now()), ('ws_stranger', 'a-stranger', 'A Stranger Co', now())" >/dev/null
 Q "INSERT INTO \"Membership\" (id, \"userId\", \"workspaceId\", role) SELECT 'm_second', id, 'ws_second', 'ACCOUNTANT' FROM \"User\" WHERE email='books@cpa.test'" >/dev/null

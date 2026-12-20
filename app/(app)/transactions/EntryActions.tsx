@@ -6,6 +6,7 @@ import { useFocusReturn } from "@/hooks/use-focus-return";
 import { MoreHorizontal, Pencil, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
+import { notesGo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -45,6 +46,7 @@ export default function EntryActions({
   alreadyReversed,
   isReversal,
   isTransfer = false,
+  notes = 0,
   label,
 }: {
   entryId: string;
@@ -53,6 +55,8 @@ export default function EntryActions({
   isReversal: boolean;
   /** A matched transfer's entry: deleting it is refused until it is unmatched. */
   isTransfer?: boolean;
+  /** How many notes its transaction has, which a delete takes with it. */
+  notes?: number;
   /** What the entry is, for the menu button's accessible name. */
   label?: string;
 }) {
@@ -237,6 +241,7 @@ export default function EntryActions({
               and rebuild; a hand-added one is removed. Use this for a duplicate or a wrong feed
               entry. If it&rsquo;s only in the wrong category, change the category instead — or use
               Reclassify… once its period is closed.
+              {notesGo(notes)}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -107,7 +107,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
               },
               orderBy: [{ debitCents: "desc" }, { creditCents: "asc" }],
             },
-            transaction: { select: { source: true, isPending: true, transferPairId: true } },
+            transaction: { select: { source: true, isPending: true, transferPairId: true, _count: { select: { notes: true } } } },
             reversedBy: { select: { id: true } },
           },
         }),
@@ -269,6 +269,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                               alreadyReversed={alreadyReversed}
                               isReversal={isReversal}
                               isTransfer={!!e.transaction?.transferPairId}
+                              notes={e.transaction?._count.notes}
                               // Date and amount too: a payee's rows share its words,
                               // and every hand-written one is "Manual".
                               label={`${e.memo ?? fallbackLabel}, ${formatDate(new Date(e.date))}, ${formatUSD(e.lines.reduce((n, x) => n + x.debitCents, 0))}`}

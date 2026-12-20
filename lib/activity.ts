@@ -47,7 +47,7 @@ export async function noteWebOrFail(ctx: Parameters<typeof noteWeb>[0], action: 
 }
 
 /** The person behind a page's server action. */
-function webActor(ctx: { userId: string; session: { email: string; name?: string | null } }): Actor {
+export function webActor(ctx: { userId: string; session: { email: string; name?: string | null } }): Actor {
   return { userId: ctx.userId, who: ctx.session.name?.trim() || ctx.session.email, via: "web" };
 }
 

@@ -3,7 +3,7 @@
 A **workspace** is one company's books. `Workspace`, `Membership` (user ↔ workspace,
 role `OWNER` | `ACCOUNTANT` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
 `Account`, `JournalEntry`, `JournalLine`, `Transaction`, `CategoryRule`, `Document`,
-`DocumentContent`, `ActivityEvent`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`,
+`DocumentContent`, `TransactionNote`, `ActivityEvent`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`,
 `FixedAsset`, `MileageTrip`, `HomeOffice`, `AiSuggestion`, `AiUsage`, `WorkspaceSettings` (the
 bank tokens) — has a `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
 

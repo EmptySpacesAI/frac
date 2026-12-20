@@ -1,4 +1,4 @@
-import { deliver, inbox, plainAddress } from "@/lib/auth/email";
+import { deliver, inbox } from "@/lib/auth/email";
 import { BRAND } from "@/lib/brand";
 import type { WorkspaceDb } from "@/lib/db";
 import { invoicePath, makeInvoiceLink } from "@/lib/invoiceLinks";
@@ -31,6 +31,16 @@ const DAY_MS = 86_400_000;
 const perInbox = slidingWindow(3, DAY_MS);
 const perSender = slidingWindow(40, DAY_MS);
 const everyone = slidingWindow(200, 3_600_000);
+
+/**
+ * An address as the mail may print it, or null: words its owner picked, so a
+ * long or strung-together one ("me@call-us-on-555-0100.example") goes unnamed,
+ * and its +tag is dropped.
+ */
+function plainAddress(email: string): string | null {
+  const m = /^([a-z0-9]+(?:[._-][a-z0-9]+){0,2})(?:\+[^@]*)?@([a-z0-9]+(?:-[a-z0-9]+)?(?:\.[a-z0-9]+(?:-[a-z0-9]+)?){1,3})$/i.exec(email);
+  return m && m[1].length <= 30 && m[2].length <= 40 ? `${m[1]}@${m[2]}` : null;
+}
 
 /** "INV-0012" reads as a number; "CALL-5550100" would be a message. */
 const plainNumber = (n: string | null) => (n && /^(?:(?:INV|IN|NO|[A-Z])[-#/]?)?\d{1,8}$/i.test(n) ? n : null);

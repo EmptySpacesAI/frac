@@ -118,7 +118,7 @@ on every pull request and every push to `main`, in parallel:
   server code reached a browser chunk).
 - **`db-check`** — `scripts/ciDbCheck.sh`: a throwaway Postgres in Docker, every new
   migration checked for a `lock_timeout`, all of them applied from empty and diffed
-  against `schema.prisma`, the seed, then `verify:rls`, `ledger`, `mcp`, `oauth` and `team`;
+  against `schema.prisma`, the seed, then `verify:rls`, `ledger`, `mcp`, `oauth`, `team` and `notes`;
   the database halves of `verify:mercury`, `verify:ramp` and `verify:simplefin`, which play each bank's API
   in its documented shapes (their sandbox halves run only by hand); `verify:company`'s, `verify:fiscal`'s, `verify:quickbooks`'s, `verify:movein`'s, `verify:tools`'s, `verify:invoices`'s, `verify:bills`'s, `verify:accrual`'s, `verify:inventory`'s, `verify:loans`'s, `verify:assets`'s, `verify:mileage`'s, `verify:homeoffice`'s, `verify:demo`'s, `verify:reports`'s and `verify:ai`'s (against a stand-in for Anthropic's API); and last
   `verify:auth`, the one suite over sign-in, the middleware, password reset, the

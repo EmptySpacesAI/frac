@@ -90,7 +90,7 @@ jobs:
 
   # The database-backed suites against a throwaway Postgres in Docker: the
   # migrations apply from empty and match schema.prisma, and verify:rls,
-  # ledger, mcp, oauth, team, the database halves of mercury and ramp, and last
+  # ledger, mcp, oauth, team, notes, the database halves of mercury and ramp, and last
   # verify:auth pass (S75). verify:auth runs `next dev` cold, compiling each
   # page on its first request. scripts/ciDbCheck.sh runs on a laptop too.
   db-check:
