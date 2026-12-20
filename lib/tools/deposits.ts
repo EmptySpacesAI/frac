@@ -77,7 +77,7 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
       ? []
       : db.journalLine.findMany({
           where: {
-            memo: { in: [memo.clearing!, memo.wages!, memo.employerTaxes!, memo.taxesOwed!, memo.deductionsOwed!] },
+            memo: { in: [memo.clearing!, memo.wages!, memo.employerTaxes!, memo.benefits!, memo.taxesOwed!, memo.deductionsOwed!] },
             journalEntry: { clientReference: { startsWith: prefix }, reversedBy: { is: null } },
           },
           select: { memo: true, creditCents: true, account: { select: { id: true, code: true, name: true } } },
@@ -98,7 +98,18 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
   const centsOf = (what: string | undefined) => new Set(said(what).map((l) => Number(l.creditCents)));
   const taxCents = centsOf(memo.taxesOwed);
   const netCents = centsOf(memo.clearing);
-  const wageCodes = new Set(["5200", ...UNCATEGORIZED_CODES, ...[...said(memo.wages), ...said(memo.employerTaxes)].map((l) => l.account.code)]);
+  const deductionCents = centsOf(memo.deductionsOwed);
+  const codesOf = (what: string | undefined) => said(what).map((l) => l.account.code);
+  const wageCodes = new Set(["5200", ...UNCATEGORIZED_CODES, ...codesOf(memo.wages)]);
+  const benefitCodes = new Set([...wageCodes, ...codesOf(memo.benefits)]);
+
+  /** Where the words of a bank line send it, or null: a cost of its own, or nothing the import booked. */
+  const byWords = (text: string): Account | null => {
+    if (sales) return NOT_A_PAYOUT.some((w) => containsPhrase(text, w)) ? null : clearing;
+    if (NOT_PAYROLL.test(text)) return null;
+    if (taxes && TAX.test(text)) return taxes;
+    return BENEFIT.test(text) ? (deductions ?? null) : clearing;
+  };
 
   const typed = normalizeText(search ?? "");
   const phrases = typed.length >= 3 ? [typed] : tool.bank;
@@ -139,25 +150,23 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
   const rows = txns.flatMap((t): Found[] => {
     const text = searchText(t.description);
     if (!phrases.some((p) => containsPhrase(text, p))) return [];
-    if (sales ? NOT_A_PAYOUT.some((w) => containsPhrase(text, w)) : NOT_PAYROLL.test(text)) return [];
+    let to = byWords(text);
+    if (!to) return [];
     const parts = (t.journalEntry?.lines ?? []).map((l) => ({ ...l, debitCents: Number(l.debitCents), creditCents: Number(l.creditCents) }));
     const bank = pickBankLine(t.source, parts, Number(t.amountCents));
     const counted = parts.filter((l) => l !== bank && l.account.type === (sales ? "INCOME" : "EXPENSE"));
     if (counted.length === 0) return [];
     const total = Math.abs(Number(t.amountCents));
-    // A payroll's taxes and deductions leave the bank on their own. Told by
-    // the words, or else by an amount the import knows.
-    let to: Account = clearing;
+    // A payroll's taxes leave the bank on their own. Not told by the words,
+    // they are by an amount the import knows.
     let byAmount = false;
-    if (!sales) {
-      if (taxes && TAX.test(text)) to = taxes;
-      else if (BENEFIT.test(text)) {
-        if (!deductions) return [];
-        to = deductions;
-      } else if (taxes && taxCents.has(total) && !netCents.has(total)) [to, byAmount] = [taxes, true];
-    }
+    if (!sales && to === clearing && taxes && taxCents.has(total) && !netCents.has(total)) [to, byAmount] = [taxes, true];
     // Filed by a person to something other than pay, and for no amount that was imported: their word stands.
-    const pay = sales || to !== clearing || netCents.has(total) || wageCodes.has(counted[0].account.code);
+    const filed = counted[0].account.code;
+    const pay =
+      sales ||
+      to === taxes ||
+      (to === deductions ? benefitCodes.has(filed) || deductionCents.has(total) : wageCodes.has(filed) || netCents.has(total));
     return [
       {
         lineId: counted[0].id,
@@ -176,7 +185,10 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
   // A bank that writes net pay and taxes the same way: one rule can't send each to its own account.
   const goes = new Map<string, Set<string>>();
   for (const r of rows) goes.set(r.key, (goes.get(r.key) ?? new Set()).add(r.to.id));
-  return { clearing, rows: rows.map((r) => ({ ...r, learn: r.learn && goes.get(r.key)!.size === 1 })) };
+  /** Whether a rule sending this bank line to `to` would be right, going by its words and where it is filed. */
+  const agrees = (text: string, at: { id: string; code: string; type: string }, to: Account): boolean =>
+    byWords(text)?.id === to.id && (at.id === to.id || (sales ? at.type === "INCOME" : wageCodes.has(at.code) || (to === taxes && at.type === "EXPENSE")));
+  return { clearing, phrases, agrees, rows: rows.map((r) => ({ ...r, learn: r.learn && goes.get(r.key)!.size === 1 })) };
 }
 
 /** What a tool's clearing account has left on it, and the bank's rows that count an import a second time. */
@@ -199,10 +211,11 @@ export async function toolBank(db: TenantDb, tool: ToolDef, search?: string | nu
  * (lib/journalEdits.ts): refused in a closed period, and learned. The ids come
  * from the browser, so only rows this finds itself are moved.
  *
- * Nothing is learned while a row that wasn't picked is uncategorized under the
- * same name: a rule files every one of those, now and at each sync, and one
- * from before the first import pays out sales nothing else books (`taught`
- * false says so).
+ * A rule files every row under its name, now and at each sync, so none is
+ * learned from a name that isn't the tool's alone ("ORIG CO NAME GUSTO" is its
+ * contractors' and its fees' too), nor while a row that wasn't picked is
+ * uncategorized under it: one from before the first import pays out sales
+ * nothing else books (`taught` false says so).
  */
 export async function moveToClearing(
   db: WorkspaceDb,
@@ -214,22 +227,55 @@ export async function moveToClearing(
   const picked = new Set(lineIds);
   const rows = (found?.rows ?? []).filter((r) => picked.has(r.lineId) && !r.stuck).slice(0, MAX_MOVED);
   if (!found || rows.length === 0) return { ok: false, error: "Those bank transactions have been changed since. Reload the page." };
-  const open = await db.transaction.findMany({
-    where: {
-      amountCents: tool.kind === "sales" ? { gt: 0 } : { lt: 0 },
-      journalEntry: { is: { lines: { some: { account: { code: { in: [...UNCATEGORIZED_CODES] } }, id: { notIn: rows.map((r) => r.lineId) } } } } },
-    },
-    select: { description: true },
-  });
-  const waiting = new Set(open.map((t) => merchantKey(t.description)));
+  const moving = new Set(rows.map((r) => r.lineId));
+  const words = (key: string) => key.split(" ").filter(Boolean);
+  const keys = [...new Set(rows.map((r) => r.key))].filter((k) =>
+    // Cut to four words, a key can lose the tool's name and be any company's.
+    found.phrases.some((p) => words(merchantKey(p)).length > 0 && words(merchantKey(p)).every((w) => words(k).includes(w)))
+  );
+  const lockedThrough = await booksLockedThrough(db);
+  const others = keys.length
+    ? await db.transaction.findMany({
+        where: {
+          amountCents: tool.kind === "sales" ? { gt: 0 } : { lt: 0 },
+          OR: keys.map((k) => ({ AND: words(k).map((w) => ({ description: { contains: w, mode: "insensitive" as const } })) })),
+          journalEntry: { is: { reversesId: null, reversedBy: { is: null } } },
+        },
+        select: {
+          date: true,
+          description: true,
+          source: true,
+          amountCents: true,
+          journalEntry: { select: { lines: { select: { id: true, debitCents: true, creditCents: true, account: { select: { id: true, code: true, type: true, isCash: true, name: true } } } } } },
+        },
+      })
+    : [];
+  const teaches = new Map(keys.map((k) => [k, true]));
+  const goes = new Map(rows.map((r) => [r.key, r.to]));
+  for (const t of others) {
+    const key = merchantKey(t.description);
+    const to = goes.get(key);
+    if (!to || !teaches.get(key)) continue;
+    const parts = (t.journalEntry?.lines ?? []).map((l) => ({ ...l, debitCents: Number(l.debitCents), creditCents: Number(l.creditCents) }));
+    const bank = pickBankLine(t.source, parts, Number(t.amountCents));
+    const text = searchText(t.description);
+    const fits = parts.every(
+      (l) =>
+        l === bank ||
+        moving.has(l.id) ||
+        // Not a closed period's, which no rule touches.
+        (found.agrees(text, l.account, to) && (!UNCATEGORIZED_CODES.has(l.account.code) || isLocked(t.date, lockedThrough)))
+    );
+    if (!fits) teaches.set(key, false);
+  }
   let moved = 0;
   let taught = true;
   for (const r of rows) {
-    const learn = r.learn && !waiting.has(r.key);
+    const learn = r.learn && teaches.get(r.key) === true;
     const done = await recategorizeLine(db, r.lineId, r.to.id, { learn });
     if (!done.ok) return { ok: false, error: moved ? `${done.error} ${moved} of ${rows.length} were moved before that.` : done.error };
     moved++;
-    if (!learn) taught = false;
+    if (!done.learned) taught = false;
   }
   return { ok: true, moved, taught };
 }

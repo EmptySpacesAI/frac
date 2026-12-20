@@ -1,6 +1,7 @@
 import type { WorkspaceDb } from "@/lib/db";
 import { NORMAL_BALANCE } from "@/lib/accounts";
 import { decodeStatement, parseCsv } from "@/lib/csvImport";
+import { containsPhrase } from "@/lib/categorize/normalize";
 import { createJournalEntry } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
@@ -9,7 +10,7 @@ import { withSyncLock } from "@/lib/syncWorkspace";
 import { accountsFor, clearingAccountOf, LINE, type SlotAccount } from "@/lib/tools/accounts";
 import type { ToolDef } from "@/lib/tools/formats";
 import { readPayrollFile } from "@/lib/tools/payroll";
-import { findHeadings, MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
+import { findHeadings, MAX_COLUMNS, MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
 import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 
 // Books a tool's export as journal entries, one a sale (lib/tools/read.ts) or
@@ -23,6 +24,8 @@ const BATCH = 100;
 const WRITE_WAIT = { maxWait: 10_000, timeout: 30_000 };
 /** Room above the row limit for a title and a glossary over the headings. */
 const READ_ROWS = MAX_TOOL_ROWS + 100;
+/** Room past the last heading for cells pushed out of line, which are named rather than lost. A file can't make a row of millions. */
+const READ_COLUMNS = MAX_COLUMNS + 20;
 
 export type ToolImportInput = { name: string; bytes: Uint8Array; choices?: Choices; intoId?: string | null };
 
@@ -50,7 +53,7 @@ export function toolRows(tool: ToolDef, file: { name: string; bytes: Uint8Array 
 function rowsOf(tool: ToolDef, file: { name: string; bytes: Uint8Array }): string[][] {
   if (looksLikeXlsx(file.bytes)) {
     try {
-      const rows = readXlsx(file.bytes, READ_ROWS + 1);
+      const rows = readXlsx(file.bytes, READ_ROWS + 1, READ_COLUMNS);
       // A sheet's row ends at its last filled cell. Brought up to the headings' width, an empty last column isn't a row out of line.
       const width = rows[findHeadings(tool, rows)]?.length ?? 0;
       return rows.map((r) => (r.length < width ? [...r, ...Array<string>(width - r.length).fill("")] : r));
@@ -65,9 +68,9 @@ function rowsOf(tool: ToolDef, file: { name: string; bytes: Uint8Array }): strin
   // around a tab. Told by the tabs alone, as their amounts and dates have commas.
   const top = text.slice(0, 20_000).split(/\r\n|\r|\n/).filter((l) => l.trim() !== "").slice(0, 40);
   if (top.filter((l) => l.includes("\t")).length > top.length / 2) {
-    return text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).slice(0, READ_ROWS + 1).map((l) => l.split("\t")).filter((r) => r.some((c) => c.trim() !== ""));
+    return text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).slice(0, READ_ROWS + 1).map((l) => l.split("\t", READ_COLUMNS)).filter((r) => r.some((c) => c.trim() !== ""));
   }
-  return parseCsv(text, READ_ROWS);
+  return parseCsv(text, READ_ROWS, READ_COLUMNS);
 }
 
 /** Previews (`write: false`) or books one export. Safe to run again, and with files that overlap: a row already imported is skipped. */
@@ -97,7 +100,7 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
     if (wrong && d) problems.push(`The file runs to ${isoDay(d)}. ${wrong}`);
   }
 
-  const { fresh, alreadyThere, changed, otherwise } = first && last ? await sortOut(db, tool, planned, first, last) : { fresh: [], alreadyThere: 0, changed: [], otherwise: [] };
+  const { fresh, alreadyThere, changed, booked, otherwise } = first && last ? await sortOut(db, tool, planned, first, last) : { fresh: [], alreadyThere: 0, changed: [], booked: [], otherwise: [] };
   if (otherwise.length) {
     const days = otherwise.map(isoDay).sort();
     problems.push(
@@ -106,11 +109,14 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
   }
   if (changed.length) {
     const days = changed.map((c) => isoDay(c.date)).sort();
+    // The days to clear are the booked ones': a refund's can have moved since.
+    const clear = booked.map(isoDay).sort();
+    const range = `from ${clear[0]} to ${clear[clear.length - 1]}`;
     const named = `${[...new Set(days)].slice(0, 6).join(", ")}${new Set(days).size > 6 ? "…" : ""}`;
     problems.push(
       payroll
-        ? `A payroll was imported before with other figures (${named}): it was corrected since, or this is a second one for the same day. Importing it again would count it twice. Remove what was imported from ${days[0]} to ${days[days.length - 1]} below, then import one file with every payroll of those days in it.`
-        : `${changed.length === 1 ? "One sale was" : `${changed.length.toLocaleString("en-US")} sales were`} imported before with other figures (${named}): a tip, a refund or a fee has changed since, another choice was made on this screen, or this file leaves some of that day's rows out. Importing them again would count them twice. Remove what was imported from ${days[0]} to ${days[days.length - 1]} below, then import this file.`
+        ? `A payroll was imported before with other figures (${named}): it was corrected since, or this is a second one for the same day. Importing it again would count it twice. Remove what was imported ${range} below, then import one file with every payroll of those days in it.`
+        : `${changed.length === 1 ? "One sale was" : `${changed.length.toLocaleString("en-US")} sales were`} imported before with other figures (${named}): a tip, a refund or a fee has changed since, another choice was made on this screen, or this file leaves some of that day's rows out. Importing them again would count them twice. Remove what was imported ${range} below, then import this file.`
     );
   }
   const firstFresh = fresh.reduce<Date | null>((d, e) => (d && d <= e.date ? d : e.date), null);
@@ -170,11 +176,19 @@ async function sortOut(db: WorkspaceDb, tool: ToolDef, planned: PlannedEntry[], 
   // if this file has that row too, is a sale whose figures changed. Two rows
   // can share a key (a sale and its refund, the same order and day), so a key
   // whose booked rows are all still here is only another row of it.
-  const stale = new Set(standing.filter((e) => !inFile.has(e.clientReference!)).map((e) => start(e.clientReference!, 4)));
+  const stale = new Map<string, Date[]>();
+  for (const e of standing) {
+    if (inFile.has(e.clientReference!)) continue;
+    const key = start(e.clientReference!, 4);
+    stale.set(key, [...(stale.get(key) ?? []), e.date]);
+  }
   const absent = planned.filter((e) => !there.has(e.reference));
+  const changed = absent.filter((e) => stale.has(e.rowKey));
   return {
     alreadyThere: planned.length - absent.length,
-    changed: absent.filter((e) => stale.has(e.rowKey)),
+    changed,
+    /** The days those are booked on now. */
+    booked: [...new Set(changed.map((e) => e.rowKey))].flatMap((k) => stale.get(k)!),
     fresh: absent.filter((e) => !stale.has(e.rowKey)),
     otherwise,
   };
@@ -253,22 +267,27 @@ async function book(
  * Takes back what was imported from a tool between two days, so a file whose
  * figures have changed can be brought in again. Only entries an import made,
  * only outside the closed period, and not one that has been reversed since:
- * its reversal would be left standing alone.
+ * its reversal would be left standing alone. Stopped partway, it says how many
+ * are gone (`partial`).
  */
 export async function removeToolEntries(
   db: WorkspaceDb,
   tool: ToolDef,
   from: Date,
   to: Date
-): Promise<{ ok: true; removed: number; reversed: number; forgot: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; removed: number; reversed: number; forgot: number } | { ok: false; error: string; partial?: { removed: number } }> {
+  let removed = 0;
   try {
     const done = await withSyncLock(db, async () => {
       const where = { clientReference: { startsWith: toolPrefix(tool.id) }, date: { gte: from, lte: to } };
       const oldest = await db.journalEntry.findFirst({ where, orderBy: { date: "asc" }, select: { date: true } });
       if (!oldest) throw new Refused(`Nothing was imported from ${tool.name} between ${isoDay(from)} and ${isoDay(to)}.`);
       const clearing = await clearingAccountOf(db, tool);
+      const owedMemos = [LINE[tool.kind].taxesOwed, LINE[tool.kind].deductionsOwed].filter((m) => m !== undefined);
+      const owed = owedMemos.length
+        ? (await db.journalLine.findMany({ where: { memo: { in: owedMemos }, journalEntry: { clientReference: { startsWith: toolPrefix(tool.id) } } }, select: { accountId: true }, distinct: ["accountId"] })).map((l) => l.accountId)
+        : [];
       const reversed = await db.journalEntry.count({ where: { ...where, reversedBy: { isNot: null } } });
-      let removed = 0;
       for (;;) {
         const n = await db.$tx(async (tx) => {
           const locked = await lockError(tx, oldest.date);
@@ -280,15 +299,28 @@ export async function removeToolEntries(
         removed += n;
         if (n === 0) break;
       }
-      // With nothing of the tool's left, its deposits are sales again. A rule
-      // that still sent them to clearing would keep them out of income for good.
-      const left = await db.journalEntry.count({ where: { clientReference: { startsWith: toolPrefix(tool.id) } } });
-      const forgot = left || !clearing ? 0 : (await db.categoryRule.deleteMany({ where: { accountId: clearing.id } })).count;
+      // With nothing of the tool's left, its deposits are sales again, and its
+      // withdrawals wages. A rule that still sent them to clearing, or to what
+      // was owed, would keep them out of the profit and loss for good.
+      const left = await db.journalEntry.count({ where: { clientReference: { startsWith: toolPrefix(tool.id) }, reversedBy: { is: null } } });
+      let forgot = 0;
+      if (!left) {
+        const rules = await db.categoryRule.findMany({ where: { accountId: { in: [...(clearing ? [clearing.id] : []), ...owed] } }, select: { id: true, matchKey: true, accountId: true } });
+        // Only this tool uses its clearing account; what is owed is shared with any other payroll's.
+        const its = rules.filter((r) => r.accountId === clearing?.id || tool.bank.some((p) => containsPhrase(r.matchKey, p)));
+        forgot = (await db.categoryRule.deleteMany({ where: { id: { in: its.map((r) => r.id) } } })).count;
+      }
       return { removed, reversed, forgot };
     });
     if (done.busy) return { ok: false, error: "A sync or another import is running for this company. Try again in a minute." };
     return { ok: true, ...done.value };
   } catch (e) {
-    return fail(e);
+    if (removed === 0) return fail(e);
+    if (!(e instanceof Refused)) console.error("[tools]", e);
+    return {
+      ok: false,
+      error: `${e instanceof Refused ? e.message : "Removing them stopped partway."} ${removed.toLocaleString("en-US")} ${removed === 1 ? "entry" : "entries"} from ${tool.name} were removed before it stopped. Remove the same days again to finish.`,
+      partial: { removed },
+    };
   }
 }

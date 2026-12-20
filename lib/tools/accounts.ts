@@ -25,7 +25,8 @@ type Wanted = {
 };
 
 const named = (pattern: RegExp) => (a: { name: string }) => pattern.test(a.name);
-const coded = (code: string) => (a: { code: string }) => a.code === code;
+/** By its code, or by the name it is added under when that code is taken or archived: the next import finds the one the last added. */
+const coded = (code: string, name: string) => (a: { code: string; name: string }) => a.code === code || a.name.toLowerCase() === name.toLowerCase();
 
 /**
  * What an entry's line says it is. The accounts an import uses are found again
@@ -70,13 +71,13 @@ function wanted(tool: ToolDef): Record<Slot, Wanted> {
     },
     cash: {
       type: "ASSET",
-      is: coded(CASH_ON_HAND_CODE),
+      is: coded(CASH_ON_HAND_CODE, "Cash on Hand"),
       name: "Cash on Hand",
       description: "Notes and coins: the till and petty cash.",
       code: Number(CASH_ON_HAND_CODE),
       to: 1089,
     },
-    sales: { type: "INCOME", is: coded("4000"), name: "Sales", description: "What customers pay you.", taxLine: "sales", code: 4000, to: 4099 },
+    sales: { type: "INCOME", is: coded("4000", "Sales"), name: "Sales", description: "What customers pay you.", taxLine: "sales", code: 4000, to: 4099 },
     shipping: { type: "INCOME", is: (a) => isRevenueCode(a.code) && /shipping|delivery/i.test(a.name), name: "Shipping Income", description: "", code: 4010, to: 4099, else: "sales" },
     returns: {
       type: "INCOME",
@@ -112,7 +113,7 @@ function wanted(tool: ToolDef): Record<Slot, Wanted> {
       to: 2199,
     },
     fees: { type: "EXPENSE", is: (a) => /\b(merchant|marketplace|(card|payment) processing)\b.*\bfees?\b/i.test(a.name) && !/payroll|loan/i.test(a.name), name: "Bank & Card Fees", description: "", code: 5900, to: 5900 },
-    wages: { type: "EXPENSE", is: coded("5200"), name: "Payroll", description: "What employees earn, before anything is withheld.", taxLine: "wages", code: 5200, to: 5209 },
+    wages: { type: "EXPENSE", is: coded("5200", "Payroll"), name: "Payroll", description: "What employees earn, before anything is withheld.", taxLine: "wages", code: 5200, to: 5209 },
     // Tips paid through payroll come out of the tips owed. Without such an account they were never set aside, and are a wage.
     tipsPaid: { type: "LIABILITY", is: named(/\btips\b/i), name: "Tips Payable", description: "", code: 2110, to: 2199, else: "wages" },
     reimbursed: {

@@ -83,6 +83,8 @@ export type ToolDef = {
 // In the order the picker shows them. A tool with an entry in PRESETS has its
 // export recognised by its headings; for the rest the columns are picked by
 // hand, with a guess to start from.
+/** Cards in a few working days, bank transfers in up to eight (HoneyBook's and Jobber's help pages). */
+const INVOICED = { least: 1, most: 12 };
 export const TOOLS = [
   { id: "square", name: "Square", kind: "sales", where: "Dashboard, Transactions, Export, Transactions CSV.", bank: ["square", "squareup", "sq"] },
   { id: "clover", name: "Clover", kind: "sales", where: "Dashboard, Transactions, Payments, Export.", bank: ["clover"] },
@@ -93,11 +95,11 @@ export const TOOLS = [
   { id: "venmo", name: "Venmo", kind: "sales", where: "Statements, pick the month, Download CSV.", bank: ["venmo"], lag: { least: 0, most: 14 }, wallet: true },
   { id: "amazon", name: "Amazon", kind: "sales", where: "Seller Central, Payments, Reports Repository, Date range report, Transaction.", bank: ["amazon", "amzn"], lag: { least: 14, most: 21 } },
   { id: "etsy", name: "Etsy", kind: "sales", where: "Shop Manager, Finances, Monthly statements, Download CSV.", bank: ["etsy"], lag: { least: 3, most: 10 } },
-  { id: "jobber", name: "Jobber", kind: "sales", where: "Reports, Invoices, Export.", bank: ["jobber"] },
-  { id: "housecall", name: "Housecall Pro", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["housecall", "housecallpro", "hcp"] },
-  { id: "servicetitan", name: "ServiceTitan", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["servicetitan"] },
-  { id: "freshbooks", name: "FreshBooks", kind: "sales", where: "Reports, Invoice Details, Export; or the Invoices page's own export.", bank: ["freshbooks"] },
-  { id: "honeybook", name: "HoneyBook", kind: "sales", where: "Any report of payments, exported.", bank: ["honeybook"] },
+  { id: "jobber", name: "Jobber", kind: "sales", where: "Reports, Invoices, Export.", bank: ["jobber"], lag: INVOICED },
+  { id: "housecall", name: "Housecall Pro", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["housecall", "housecallpro", "hcp"], lag: INVOICED },
+  { id: "servicetitan", name: "ServiceTitan", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["servicetitan"], lag: INVOICED },
+  { id: "freshbooks", name: "FreshBooks", kind: "sales", where: "Reports, Invoice Details, Export; or the Invoices page's own export.", bank: ["freshbooks"], lag: INVOICED },
+  { id: "honeybook", name: "HoneyBook", kind: "sales", where: "Any report of payments, exported.", bank: ["honeybook"], lag: INVOICED },
   { id: "gusto", name: "Gusto", kind: "payroll", where: "Reports, Payroll journal, as CSV.", bank: ["gusto"] },
   { id: "adp", name: "ADP", kind: "payroll", where: "A payroll register or summary with a row for each employee, as CSV or Excel.", bank: ["adp"] },
   { id: "paychex", name: "Paychex", kind: "payroll", where: "A payroll register or journal with a row for each employee, as CSV or Excel.", bank: ["paychex"] },

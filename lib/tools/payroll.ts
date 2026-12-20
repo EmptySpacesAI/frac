@@ -108,15 +108,20 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     const who = again ? lastWho : named;
     const nameless = !!mapping.employee && !who;
     const sumOf = (least: number) => [all, since].some((s) => s.rows >= least && s.gross === money.gross && s.net === money.net);
-    const isSum = !again && sumOf(nameless ? 1 : 2);
-    const label = TOTAL.test(start) || TOTAL.test(named) || (/\btotal/i.test(`${start} ${named}`) && sumOf(1));
-    if (!nothing && !bad && (label || (isSum && !who))) {
+    const isSum = sumOf(nameless ? 1 : 2);
+    // Beside a person's name, only a first cell that ends in "total" makes a
+    // total of them: "Total Fitness LLC" is who they work for.
+    const label =
+      TOTAL.test(named) ||
+      (named && start !== named ? /\btotals?:?$/i.test(start) : TOTAL.test(start)) ||
+      ((nameless || again || start === named) && /\btotal/i.test(start) && sumOf(1));
+    if (!nothing && !bad && (label || (isSum && !named))) {
       since = { rows: 0, gross: 0, net: 0 };
       return void totals.push(money.net);
     }
     if (label) return;
     if (nameless && !nothing && !bad) return void unnamed.push(where);
-    if (isSum && !nothing) same.push(where);
+    if (!nothing && (isSum || (again && sumOf(1)))) same.push(where);
     // A heading between people ("Department 100"), or one who wasn't paid.
     if (nothing) {
       lastDay = raw || lastDay;

@@ -79,15 +79,17 @@ withdrawal to its clearing account or to Payroll Taxes Payable.
   on their own. Its sales then count when its file is imported, not when the
   bank is paid. No rule is taught while another transaction under the same name
   is still uncategorized, since the rule would move that one too, or when the
-  bank gives net pay and taxes the same name.
+  bank gives something else the same name: net pay and taxes, a contractor, a
+  loan.
 - A deposit with no imported day as far behind it as the tool takes to pay out
-  (one to four days for most, two weeks for Amazon) is listed but not picked: it
-  most likely pays out sales that weren't imported, and nothing else books
-  those.
+  (one to four days for a card reader, up to twelve for an invoicing tool, two
+  to three weeks for Amazon) is listed but not picked: it most likely pays out
+  sales that weren't imported, and nothing else books those.
 - A withdrawal counts as taxes if the bank says "tax", or if it is for exactly
   the taxes of an imported payroll, and one that says "401k" or "benefits" goes
   to Payroll Deductions Payable. One that says "fee" or "contractor" is a cost
-  of its own and isn't listed.
+  of its own and isn't listed. One you filed to something other than pay is
+  listed but not picked, unless its amount is an imported one.
 - When everything imported from a tool is removed, its rules go too, and its
   next deposits are income again.
 - Transactions in a closed period and split ones are listed and counted, and

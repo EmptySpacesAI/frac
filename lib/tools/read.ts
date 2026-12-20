@@ -322,7 +322,8 @@ export function openFile(tool: ToolDef, file: string[][], choices: Choices) {
   const at = findHeadings(tool, rows);
   if (at < 0) return refuse("There are no columns to read in that file. Export it again as CSV or Excel, with its headings.");
   // Without the blank ones at the end, which a spreadsheet adds under a cell that was pushed past them.
-  const headings = rows[at].slice(0, MAX_COLUMNS).join("\0").replace(/[\0\s]+$/, "").split("\0");
+  const headings = rows[at].slice(0, MAX_COLUMNS);
+  while (headings.length > 1 && headings[headings.length - 1].trim() === "") headings.pop();
   const preset = presetFor(tool.id, headings);
   const other = preset ? null : recognise(headings);
   if (other && other.id !== tool.id) return refuse(`That is ${other.name}'s export, not ${tool.name}'s. Pick ${other.name} above, then import it.`);
@@ -464,7 +465,8 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     if (is === "out") {
       leave(type || "No type", charged ? money.gross : amount);
       if (!charged) return;
-      for (const k of MONEY as Money[]) if (k !== "fees") money[k] = k === "net" ? money.net - money.gross : 0;
+      const net = mapping.net ? money.net - money.gross : 0;
+      for (const k of MONEY as Money[]) if (k !== "fees") money[k] = k === "net" ? net : 0;
     }
     if (!raw) return leave("No date (not paid yet)", amount);
     if (bad) return void unread.push(`${where}: ${bad}`);

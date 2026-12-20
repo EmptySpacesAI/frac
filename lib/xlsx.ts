@@ -140,7 +140,7 @@ function columnOf(ref: string): number {
  * leaves out come back empty, so a blank line between two blocks is still one.
  * Throws NotASpreadsheet when the bytes aren't a workbook.
  */
-export function readXlsx(bytes: Uint8Array, maxRows = Infinity): string[][] {
+export function readXlsx(bytes: Uint8Array, maxRows = Infinity, maxColumns = MAX_COLUMNS): string[][] {
   let entries: Map<string, (max: number) => Buffer>;
   try {
     entries = zipEntries(bytes);
@@ -193,7 +193,7 @@ export function readXlsx(bytes: Uint8Array, maxRows = Infinity): string[][] {
       const ref = attrs.match(/\br="([A-Z]+)\d+"/)?.[1];
       const col = ref ? columnOf(ref) : next;
       // A sheet ends at column XFD. A reference past it ("ZZZZZZZ1") had the row padded out to it, cell by empty cell, into the billions.
-      if (col >= MAX_COLUMNS) continue;
+      if (col >= maxColumns) continue;
       next = col + 1;
       const type = attrs.match(/\bt="([^"]+)"/)?.[1];
       const body = c.body ?? "";

@@ -24,9 +24,10 @@ export async function removeImported(input: z.infer<typeof Remove>) {
   const auth = await requireRenderedWorkspace(parsed.data.ws);
   if (!auth.ok) return auth;
   const r = await removeToolEntries(auth.ctx.db, tool, from, to);
-  if (r.ok && r.removed) {
+  const removed = r.ok ? r.removed : (r.partial?.removed ?? 0);
+  if (removed) {
     revalidateBooks();
-    await noteWeb(auth.ctx, `Removed an import from ${tool.name}`, `${r.removed} entries, ${parsed.data.from} to ${parsed.data.to}`);
+    await noteWeb(auth.ctx, `Removed an import from ${tool.name}`, `${removed} entries, ${parsed.data.from} to ${parsed.data.to}`);
   }
   return r;
 }
