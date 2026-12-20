@@ -61,6 +61,18 @@ export function nextAfter(s: Schedule, after: Date | null): Date | null {
   return s.lastOn && d > s.lastOn ? null : d;
 }
 
+/**
+ * How far a changed schedule has got. Rent booked on Dec 1 and then moved to
+ * the 5th, or to the month's last day, is booked for December already: the new
+ * day in that month isn't a second one. Only while it is as often as before.
+ */
+export function carriedOver(before: Pick<Schedule, "frequency"> & Progress, s: Schedule): Date | null {
+  const done = before.handledThrough;
+  if (!done || before.frequency !== s.frequency || !("months" in STEP[s.frequency])) return done;
+  const next = nextAfter({ ...s, lastOn: null }, done)!;
+  return next.getUTCFullYear() === done.getUTCFullYear() && next.getUTCMonth() === done.getUTCMonth() ? next : done;
+}
+
 /** Every day that has fallen due by `today` and is neither booked nor skipped, oldest first. */
 export function outstanding(s: Schedule & Progress, today: Date): Date[] {
   // One passed over before the schedule's dates were changed counts only while it is still inside them.

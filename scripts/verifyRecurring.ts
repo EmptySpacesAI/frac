@@ -8,7 +8,7 @@
  * Run: pnpm run verify:recurring
  */
 import "dotenv/config";
-import { canBeMonthEnd, handled, nextAfter, occurrence, outstanding, scheduleLabel, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
+import { canBeMonthEnd, carriedOver, handled, nextAfter, occurrence, outstanding, scheduleLabel, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
 import { toInputDate } from "@/lib/period";
 
 let pass = 0;
@@ -55,6 +55,10 @@ function pure() {
   const jan = handled({ ...rent, ...march }, on("2026-04-15"), on("2026-01-31"));
   check("…and one of those settled doesn't bring March back", days(outstanding({ ...rent, ...jan }, on("2026-04-30"))) === "2026-02-28 2026-04-30", jan);
   check("what waited from before a new first day is let go", days(outstanding({ ...rent, ...march, firstOn: on("2026-02-28") }, on("2026-04-30"))) === "2026-02-28 2026-04-28");
+  const booked = every("MONTHLY", "2026-03-01", { handledThrough: on("2026-12-01") });
+  const until = (before: Schedule & Progress, after: Schedule) => toInputDate(carriedOver(before, after)!);
+  check("moved to later in a month already booked, it isn't due again that month", until(booked, every("MONTHLY", "2026-03-05")) === "2026-12-05" && until(every("MONTHLY", "2026-11-30", { handledThrough: on("2026-12-30") }), every("MONTHLY", "2026-11-30", { monthEnd: true })) === "2026-12-31");
+  check("…nor is anything passed over when it isn't moved, moves earlier, or is as often no more", until(booked, booked) === "2026-12-01" && until(booked, every("MONTHLY", "2027-01-05")) === "2026-12-01" && until(every("MONTHLY", "2026-03-15", { handledThrough: on("2026-11-15") }), booked) === "2026-11-15" && until(booked, every("WEEKLY", "2026-12-03")) === "2026-12-01");
   const long = outstanding(every("WEEKLY", "2000-01-03"), on("2026-12-21"));
   check("twenty-six years of weeks are counted", long.length === 1_408 && toInputDate(long[long.length - 1]) === "2026-12-21", `${long.length}`);
 }
@@ -77,7 +81,7 @@ async function withDatabase() {
   const { deleteEntry, reverseEntry } = await import("@/lib/journalEdits");
   const { setBooksLock } = await import("@/lib/lock");
   const { trialBalance } = await import("@/lib/reports");
-  const { syncAllProviders, finishSync } = await import("@/lib/syncWorkspace");
+  const { syncAllProviders, finishSync, syncEverything } = await import("@/lib/syncWorkspace");
   const { createAccount, removeAccount, restoreAccount } = await import("@/lib/accountEdits");
   const { updateWorkspaceSettings } = await import("@/lib/settings");
   const { closeChecks } = await import("@/lib/close");
@@ -231,6 +235,20 @@ async function withDatabase() {
     await updateWorkspaceSettings(db, { simplefinAccessUrl: null, simplefinAccounts: {} });
     check("disconnected, it is booked after all, and the others were never held up", (await R.bookRecurring(db, at("2026-05-02"))).booked === 1);
 
+    console.log("\n— a bank that brought it itself —");
+    const gym = await save(rent("2026-05-01", { name: "Gym", lines: [{ accountId: rentAccount, debitCents: 4_321, creditCents: 0 }, { accountId: bank, debitCents: 0, creditCents: 4_321 }] }), {}, "2026-05-01");
+    await db.transaction.create({ data: { source: "SIMPLEFIN", externalId: "zz-gym", date: on("2026-06-03"), description: "GYM", amountCents: -4_321, rawPayload: "{}", journalEntry: { create: { date: on("2026-06-03"), lines: { create: [{ accountId: rentAccount, debitCents: 4_321 }, { accountId: bank, creditCents: 4_321 }] } } } } });
+    const after = await R.bookRecurring(db, at("2026-07-02"), gym.id);
+    const gymDue = (await standing(gym.id, "2026-07-02")).due;
+    check("a day the bank sent the same amount for isn't booked by itself, and the ones around it are", after.booked === 1 && days((await entriesOf(gym.id)).map((e) => e.date)) === "2026-05-01 2026-07-01" && gymDue.length === 1 && toInputDate(gymDue[0].date) === "2026-06-01" && gymDue[0].inBooks, [after, gymDue]);
+    check("…a person can still say it is another", (await R.bookOne(db, gym.id, on("2026-06-01"), at("2026-07-02"))).ok);
+    const shifted = await save(rent("2026-05-05", { name: "Gym", lines: [{ accountId: rentAccount, debitCents: 4_321, creditCents: 0 }, { accountId: bank, debitCents: 0, creditCents: 4_321 }] }), { id: gym.id }, "2026-07-06");
+    check("moved from the 1st to the 5th, July isn't booked twice", shifted.booked === 0 && shifted.due === 0 && toInputDate((await standing(gym.id, "2026-07-06")).next!) === "2026-08-05", shifted);
+    await db.account.update({ where: { id: bank }, data: { isCash: false } });
+    check("an account no longer marked as a bank stops it, and the page says why", (await R.bookRecurring(db, at("2026-08-06"), gym.id)).booked === 0 && /isn't marked as a bank/.test((await standing(gym.id, "2026-08-06")).problem ?? ""));
+    await db.account.update({ where: { id: bank }, data: { isCash: true } });
+    await R.removeRecurring(db, gym.id);
+
     const held = await removeAccount(db, rentAccount);
     check("an account it books to can't be archived", !held.ok && /Recurring page/.test(held.error), held);
     await db.account.update({ where: { id: meow }, data: { isArchived: true } });
@@ -253,10 +271,42 @@ async function withDatabase() {
     const gridDraft = grid.ok ? await R.recurringFrom(db, grid.id) : null;
     check("a journal entry stays one", !!gridDraft?.ok && gridDraft.draft.direction === null && gridDraft.draft.name === "Grid");
 
+    for (const d of ["2026-09-01", "2026-10-02"]) {
+      const t = await addTransaction(db, { direction: "OUT", date: on(d), description: "Storage unit", amountCents: 7_700, fundsAccountId: bank, categoryAccountId: other });
+      if (!t.ok) throw new Error(t.error);
+    }
+    const firstUnit = await db.journalEntry.findFirstOrThrow({ where: { memo: "Storage unit" }, orderBy: { date: "asc" }, select: { id: true } });
+    const unit = await R.recurringFrom(db, firstUnit.id);
+    if (!unit.ok) throw new Error(unit.error);
+    const storage = await save({ ...unit.draft, frequency: "MONTHLY", lastOn: null, monthEnd: false, auto: true }, { fromEntryId: firstUnit.id }, "2026-11-05");
+    check("made from an older one, a later one typed in by hand isn't booked again", storage.booked === 1 && storage.due === 1 && days((await entriesOf(storage.id)).map((e) => e.date)) === "2026-11-01" && (await standing(storage.id, "2026-11-05")).due[0].inBooks, storage);
+    await R.removeRecurring(db, storage.id);
+    const readded = await save({ ...unit.draft, frequency: "MONTHLY", lastOn: null, monthEnd: false, auto: true }, { fromEntryId: firstUnit.id }, "2026-11-05");
+    check("…nor is what one like it booked before it was removed", readded.booked === 0 && readded.due === 2, readded);
+    await R.removeRecurring(db, readded.id);
+
+    const { saveLoan, splitLoanPayments } = await import("@/lib/loans");
+    const vanLoan = await saveLoan(db, { name: "Van loan", amountCents: 2_400_000, rateMilli: 6_000, termMonths: 48, startedOn: on("2026-08-01"), firstPaymentOn: on("2026-09-01"), paymentCents: null, interestMethod: "MONTHLY", openingBalanceCents: null, openingOn: null, autoSplit: true, liabilityAccountId: null, interestAccountId: null });
+    if (!vanLoan.ok) throw new Error(vanLoan.error);
+    const { liabilityAccountId: owed, interestAccountId: interest } = await db.loan.findFirstOrThrow({ select: { liabilityAccountId: true, interestAccountId: true } });
+    const instalment = await addTransaction(db, { direction: "OUT", date: on("2026-09-01"), description: "Van payment", amountCents: 56_364, fundsAccountId: bank, categoryAccountId: owed });
+    if (!instalment.ok) throw new Error(instalment.error);
+    await splitLoanPayments(db);
+    const paidEntry = (await db.transaction.findUniqueOrThrow({ where: { id: instalment.id }, select: { journalEntryId: true } })).journalEntryId!;
+    const loanDraft = await R.recurringFrom(db, paidEntry);
+    if (!loanDraft.ok) throw new Error(loanDraft.error);
+    check("a loan payment already split goes on whole", (await db.journalLine.count({ where: { journalEntryId: paidEntry } })) === 3 && loanDraft.draft.direction === "OUT" && loanDraft.draft.lines.length === 2 && loanDraft.draft.lines.some((l) => l.accountId === owed && l.debitCents === 56_364), loanDraft);
+    const vanPayments = await save({ ...loanDraft.draft, frequency: "MONTHLY", lastOn: null, monthEnd: false, auto: true }, { fromEntryId: paidEntry }, "2026-11-05");
+    await splitLoanPayments(db);
+    const interests = (await db.journalLine.findMany({ where: { accountId: interest, journalEntry: { memo: "Van payment" } }, orderBy: { journalEntry: { date: "asc" } }, select: { debitCents: true } })).map((l) => l.debitCents);
+    check("…so each month is split with its own interest", vanPayments.booked === 2 && interests.length === 3 && interests[0] > interests[1] && interests[1] > interests[2], interests);
+
     console.log("\n— with the sync, and around it —");
     const weekly = await R.saveRecurring(db, rent(toInputDate(new Date(Date.now() - 3 * 86_400_000)), { name: "Window cleaner", frequency: "WEEKLY", auto: false }));
     if (!weekly.ok) throw new Error(weekly.error);
     await db.recurringEntry.update({ where: { id: weekly.id }, data: { auto: true } });
+    const pressed = await syncEverything(db);
+    check("Sync all with no bank says so, and books nothing behind it", !pressed.ok && /No connections/.test(pressed.error) && (await entriesOf(weekly.id)).length === 0, pressed);
     const sync = await syncAllProviders(db);
     check("the schedule books it with no bank connected", sync.ran.length === 0 && sync.finishError === undefined && (await entriesOf(weekly.id)).length === 1, sync);
     check("the pass after a sync counts what it booked", (await finishSync(db)).recurringBooked === 0);
@@ -269,6 +319,13 @@ async function withDatabase() {
     check("taken off the list, what it booked stays", (await R.removeRecurring(db, weekly.id)).ok && (await entriesOf(weekly.id)).length === kept && !(await R.removeRecurring(db, weekly.id)).ok && (await db.recurringLine.count({ where: { recurringId: weekly.id } })) === 0);
     const elsewhere = workspaceDb((await createWorkspace({ slug: `${SLUG}-b`, name: "Verify Recurring B", ownerEmail: OWNER })).id);
     check("another company sees none, and can't book or remove one", (await R.recurringStandings(elsewhere, on("2026-12-01"))).length === 0 && !(await R.removeRecurring(elsewhere, r1.id)).ok && !(await R.bookOne(elsewhere, r1.id, on("2026-08-15"), at("2026-09-01"))).ok);
+    const { booksBySchedule } = await import("@/lib/syncWorkspace");
+    const { saveAsset } = await import("@/lib/assets");
+    const idle = await booksBySchedule(elsewhere);
+    const van = await saveAsset(elsewhere, { name: "Van", kind: "VEHICLE", costCents: 24_000_00, salvageCents: 0, purchasedOn: on("2026-01-01"), inServiceOn: on("2026-01-01"), method: "STRAIGHT_LINE", lifeMonths: 60, assetAccountId: null, accumulatedAccountId: null, expenseAccountId: null } as never, undefined, at("2026-02-15"));
+    check("a company with no bank is on the schedule for what is recurring, or for an asset losing value", !idle && van.ok && (await booksBySchedule(elsewhere)) && (await booksBySchedule(db)), { idle, van });
+    const ranAlone = await syncAllProviders(elsewhere);
+    check("…and its depreciation is booked there", ranAlone.ran.length === 0 && ranAlone.finishError === undefined && (await elsewhere.journalEntry.count({ where: { clientReference: { startsWith: "dep:" } } })) > 1, ranAlone);
     check("the books balance", (await trialBalance(db, on("2027-12-31"))).balanced);
   } finally {
     await cleanup();

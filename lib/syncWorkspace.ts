@@ -515,6 +515,15 @@ export async function finishSync(
   return { recategorized, transfersPaired: mercury.paired + paired, recurringBooked: recurring.booked, loanPaymentsSplit: loans.split, depreciationBooked: booked };
 }
 
+/**
+ * Whether a company has something for finishSync to book on its own day, bank
+ * or no bank: something recurring, or an asset still losing value.
+ */
+export async function booksBySchedule(db: WorkspaceDb): Promise<boolean> {
+  if (await db.recurringEntry.count({ where: { auto: true }, take: 1 })) return true;
+  return (await db.fixedAsset.count({ where: { disposedOn: null, method: "STRAIGHT_LINE" }, take: 1 })) > 0;
+}
+
 export const ALREADY_SYNCING = "A sync is already running for this company — give it a moment.";
 
 const NOT_CONNECTED: Record<SyncTarget, string> = {
@@ -553,15 +562,36 @@ export async function syncOne(
   }
 }
 
+/** Whether any bank is connected, asked of the columns without reading them: no token is decrypted for a company with none. */
+export async function anyBankConnected(db: WorkspaceDb): Promise<boolean> {
+  const n = await db.workspaceSettings.count({
+    where: {
+      OR: [
+        { brexUserToken: { not: null } },
+        { meowApiKey: { not: null } },
+        { wiseApiToken: { not: null } },
+        { rampClientSecret: { not: null } },
+        { mercuryApiToken: { not: null } },
+        { simplefinAccessUrl: { not: null } },
+      ],
+    },
+  });
+  return n > 0;
+}
+
+const NONE_CONNECTED = "No connections to sync. Connect a provider first.";
+
 /** Every connected bank — "Sync all". Refuses when none is connected. */
 export async function syncEverything(
   db: WorkspaceDb
 ): Promise<{ ok: true; result: SyncAllResult } | { ok: false; error: string }> {
   try {
+    // Before the pass: it books what is due with no bank at all, and a refusal has to mean nothing was written.
+    if (!(await anyBankConnected(db))) return { ok: false, error: NONE_CONNECTED };
     const locked = await withSyncLock(db, () => syncAllProviders(db));
     if (locked.busy) return { ok: false, error: ALREADY_SYNCING };
     if (locked.value.ran.length === 0 && locked.value.failed.length === 0) {
-      return { ok: false, error: "No connections to sync. Connect a provider first." };
+      return { ok: false, error: NONE_CONNECTED };
     }
     return { ok: true, result: locked.value };
   } catch (e) {

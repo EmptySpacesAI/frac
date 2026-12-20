@@ -373,9 +373,15 @@ whether it books by itself or waits on the page for them to press Book.
   start in closed months is refused, and the close checklist names what is due before it.
 - **A connected bank or card sends its own payments**, so an account one feeds is refused
   on any line, and one connected later stops what was set up before it. The page says so. A
-  bank whose statements are imported can still bring the same payment: the Transactions page
-  then offers to merge the two, as for any hand-added one.
-- **A change is to what is still to come.** An account used here can't be archived or removed.
+  payment booked here before a statement brings it is offered for merging on the
+  Transactions page, as for any hand-added one.
+- **One the books seem to have already waits.** The same amount on the same account within
+  three days, from a feed disconnected since or a statement, or under the same name from
+  somebody who typed it in: it isn't booked by itself, and a person skips it or books it.
+- **A loan payment made recurring is booked whole**, and split like any other
+  (`lib/loans.ts`): each month has its own interest.
+- **A change is to what is still to come.** Rent booked on the 1st and then moved to the 5th
+  isn't booked again that month (`lib/recurrence.ts → carriedOver`). An account used here can't be archived or removed.
 
 `pnpm run verify:recurring` holds all of it.
 

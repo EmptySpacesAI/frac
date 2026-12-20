@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { formatUSD, parseMoneyInput } from "@/lib/money";
 import { formatDate, ledgerDay, toInputDate } from "@/lib/period";
-import { canBeMonthEnd, FREQUENCIES, nextAfter, outstanding, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
+import { canBeMonthEnd, carriedOver, FREQUENCIES, nextAfter, outstanding, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
 import { saveRecurring } from "./actions";
 
 type Line = { accountId: string; debitCents: number; creditCents: number; memo?: string | null };
@@ -112,13 +112,17 @@ export default function RecurringDialog({
   const firstOn = ledgerDay(f.firstOn)!;
   const monthEnds = canBeMonthEnd({ frequency: f.frequency, firstOn });
   const from = draft?.fromEntryId ? draft.firstOn : null;
-  const schedule: Schedule & Progress = {
+  const dates: Schedule = {
     frequency: f.frequency,
     firstOn,
     lastOn: f.ends ? ledgerDay(f.lastOn)! : null,
     monthEnd: monthEnds && f.monthEnd,
-    handledThrough: draft?.handledThrough ?? from,
-    waiting: draft?.waiting ?? [],
+  };
+  const waiting = draft?.waiting ?? [];
+  const schedule: Schedule & Progress = {
+    ...dates,
+    handledThrough: draft?.id ? carriedOver({ frequency: draft.frequency!, handledThrough: draft.handledThrough ?? null, waiting }, dates) : from,
+    waiting,
   };
   const now = ledgerDay(today)!;
   const due = outstanding(schedule, now).filter((d) => !closedThrough || d > ledgerDay(closedThrough)!).length;

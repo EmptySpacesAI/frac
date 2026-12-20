@@ -7,7 +7,7 @@ import { booksLockedThrough, isLocked, oneAtATime } from "@/lib/lock";
 import { addTransactionIn, checkEntryAccounts, checkTransactionAccounts, createManualEntryIn } from "@/lib/manual";
 import { RECURRING_PREFIX, reservedPrefix } from "@/lib/ownEntries";
 import { FAR_PAST, formatDate, startOfDay, toInputDate } from "@/lib/period";
-import { FREQUENCIES, handled, nextAfter, outstanding, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
+import { carriedOver, FREQUENCIES, handled, nextAfter, outstanding, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
 import { Refused, fail, type Result } from "@/lib/result";
 import { readLinks } from "@/lib/syncSimplefin";
 
@@ -121,6 +121,50 @@ function trouble(accounts: LineAccount[], fed: (a: LineAccount) => boolean): str
   return bank ? `${bank.name} is connected, so this arrives by itself and would be counted twice.` : null;
 }
 
+/** Why money can't move through its account any more: one that was a bank when it was written, and isn't marked as one now. */
+function notABank(r: Recurring): string | null {
+  if (!r.direction) return null;
+  const { fundsAccountId } = sides(r.direction, r.lines);
+  const a = r.lines.find((l) => l.accountId === fundsAccountId)!.account;
+  if (a.type === "LIABILITY" || (a.type === "ASSET" && isCashAccount(a))) return null;
+  return `${a.code} ${a.name} isn't marked as a bank account any more. Mark it as one on the Chart of accounts, or pick another account.`;
+}
+
+/** As far apart as a payment typed in and the bank's own can be dated (lib/duplicates.ts). */
+const NEAR = 3 * 86_400_000;
+
+/**
+ * Which of `dates` the books have already, within days of it and for the same
+ * amount on the same account. From a feed or a statement: a bank that was
+ * connected for a while and isn't now sent these itself, and what fell due
+ * meanwhile would be counted twice. Or under the same name, from a person who
+ * typed it in, or from an earlier recurring entry like this one. They wait for
+ * somebody to say.
+ */
+async function inTheBooks(db: TenantDb, r: Recurring, dates: Date[]): Promise<Set<number>> {
+  if (dates.length === 0) return new Set();
+  const fundsAccountId = r.direction && sides(r.direction, r.lines).fundsAccountId;
+  const line = (fundsAccountId && r.lines.find((l) => l.accountId === fundsAccountId)) || r.lines[0];
+  const times = dates.map((d) => d.getTime());
+  const rows = await db.journalEntry.findMany({
+    where: {
+      date: { gte: new Date(Math.min(...times) - NEAR), lte: new Date(Math.max(...times) + NEAR) },
+      reversedBy: { is: null },
+      lines: { some: { accountId: line.accountId, debitCents: line.debitCents, creditCents: line.creditCents } },
+      OR: [
+        ...(r.direction ? [{ transaction: { is: { source: { not: "MANUAL" }, isIgnored: false } } }] : []),
+        {
+          memo: { equals: r.name, mode: "insensitive" as const },
+          // Null is named: in SQL it is neither like the prefix nor unlike it.
+          OR: [{ clientReference: null }, { NOT: { clientReference: { startsWith: `${RECURRING_PREFIX}${r.id}:` } } }],
+        },
+      ],
+    },
+    select: { date: true },
+  });
+  return new Set(times.filter((t) => rows.some((e) => Math.abs(startOfDay(e.date).getTime() - t) <= NEAR)));
+}
+
 /** Everything a booking would refuse about the accounts, whatever the date. */
 async function checkAccounts(tx: TenantDb, direction: "OUT" | "IN" | null, lines: Lines): Promise<void> {
   const ids = lines.map((l) => l.accountId);
@@ -158,9 +202,10 @@ async function bookIn(tx: TenantDb, r: Recurring, today: Date, date: Date): Prom
 /**
  * Books what has fallen due on those that book by themselves: after each
  * sync, on the same schedule for a company with no bank connected, and when
- * one is saved (`id`). A day in closed books is left waiting and the open ones
- * after it are booked. One that can't be booked doesn't hold up the others:
- * the Recurring page says what is wrong with it.
+ * one is saved (`id`). A day in closed books is left waiting, as is one the
+ * books seem to have already, and the ones after it are booked. One that can't
+ * be booked doesn't hold up the others: the Recurring page says what is wrong
+ * with it.
  */
 export async function bookRecurring(db: WorkspaceDb, now = new Date(), id?: string): Promise<{ booked: number }> {
   const all = (await db.recurringEntry.findMany({ where: { auto: true, ...(id ? { id } : {}) }, orderBy: { createdAt: "asc" }, select: SELECT })).map(asRecurring);
@@ -175,6 +220,7 @@ export async function bookRecurring(db: WorkspaceDb, now = new Date(), id?: stri
         booked += await db.$tx(async (tx) => {
           const fresh = await held(tx, r.id);
           if (!fresh.auto || !isDue(fresh, today, date)) return 0;
+          if ((await inTheBooks(tx, fresh, [date])).size > 0) return 0;
           await bookIn(tx, fresh, today, date);
           return 1;
         }, WRITE_WAIT);
@@ -242,7 +288,7 @@ export async function saveRecurring(
       const from = opts.fromEntryId ? await tx.journalEntry.findUnique({ where: { id: opts.fromEntryId }, select: { date: true } }) : null;
       if (opts.fromEntryId && !from) throw new Refused("The entry this was made from is no longer here.");
       const progress: Progress = before
-        ? { handledThrough: before.handledThrough, waiting: before.waiting }
+        ? { handledThrough: carriedOver(before, schedule), waiting: before.waiting }
         : { handledThrough: from && startOfDay(from.date), waiting: [] };
 
       const due = outstanding({ ...schedule, ...progress }, today);
@@ -258,7 +304,7 @@ export async function saveRecurring(
       const rows = lines.map((l, position) => ({ position, accountId: l.accountId, debitCents: l.debitCents, creditCents: l.creditCents, memo: l.memo || null }));
       if (before) {
         await tx.recurringLine.deleteMany({ where: { recurringId: before.id } });
-        await tx.recurringEntry.update({ where: { id: before.id }, data });
+        await tx.recurringEntry.update({ where: { id: before.id }, data: { ...data, ...progress } });
         await tx.recurringLine.createMany({ data: rows.map((l) => ({ ...l, recurringId: before.id })) });
         return before.id;
       }
@@ -289,7 +335,12 @@ export type RecurringStanding = {
   recurring: Recurring;
   amountCents: number;
   /** Due and not booked, oldest first. */
-  due: Array<{ date: Date; closed: boolean }>;
+  due: Array<{
+    date: Date;
+    closed: boolean;
+    /** The books have one like it around that day, so it waits for a person to say whether this is another. */
+    inBooks: boolean;
+  }>;
   /** The next day after today, or null once it has ended. */
   next: Date | null;
   /** Why it can't be booked, or null. */
@@ -301,18 +352,20 @@ export async function recurringStandings(db: TenantDb, today: Date, id?: string)
   const all = (await db.recurringEntry.findMany({ where: id ? { id } : {}, orderBy: [{ name: "asc" }, { id: "asc" }], select: SELECT })).map(asRecurring);
   if (all.length === 0) return [];
   const [lockedThrough, fed] = await Promise.all([booksLockedThrough(db, { view: true }), feeds(db)]);
-  return all
-    .map((r) => {
-      const past = r.handledThrough && r.handledThrough > today ? r.handledThrough : today;
-      return {
-        recurring: r,
-        amountCents: r.lines.reduce((s, l) => s + l.debitCents, 0),
-        due: outstanding(r, today).map((date) => ({ date, closed: isLocked(date, lockedThrough) })),
-        next: nextAfter(r, past),
-        problem: trouble(r.lines.map((l) => l.account), fed),
-      };
-    })
-    .sort((a, b) => Number(b.due.length > 0) - Number(a.due.length > 0) || (a.next?.getTime() ?? Infinity) - (b.next?.getTime() ?? Infinity));
+  const standings: RecurringStanding[] = [];
+  for (const r of all) {
+    const past = r.handledThrough && r.handledThrough > today ? r.handledThrough : today;
+    const due = outstanding(r, today);
+    const there = await inTheBooks(db, r, due);
+    standings.push({
+      recurring: r,
+      amountCents: r.lines.reduce((s, l) => s + l.debitCents, 0),
+      due: due.map((date) => ({ date, closed: isLocked(date, lockedThrough), inBooks: there.has(date.getTime()) })),
+      next: nextAfter(r, past),
+      problem: trouble(r.lines.map((l) => l.account), fed) ?? notABank(r),
+    });
+  }
+  return standings.sort((a, b) => Number(b.due.length > 0) - Number(a.due.length > 0) || (a.next?.getTime() ?? Infinity) - (b.next?.getTime() ?? Infinity));
 }
 
 /**
@@ -327,12 +380,20 @@ export async function recurringFrom(
   const e = await db.journalEntry.findUnique({
     where: { id: entryId },
     select: {
+      id: true,
       date: true,
       memo: true,
       clientReference: true,
       reversesId: true,
       reversedBy: { select: { id: true } },
-      transaction: { select: { source: true, description: true, amountCents: true } },
+      transaction: {
+        select: {
+          source: true,
+          description: true,
+          amountCents: true,
+          loanPayment: { select: { entryId: true, loan: { select: { liabilityAccountId: true, interestAccountId: true, pastInterestAccountIds: true } } } },
+        },
+      },
       lines: {
         select: { accountId: true, debitCents: true, creditCents: true, memo: true, nativeCurrency: true, account: { select: { code: true, type: true, isCash: true } } },
         orderBy: [{ debitCents: "desc" }, { creditCents: "desc" }, { id: "asc" }],
@@ -341,13 +402,31 @@ export async function recurringFrom(
   });
   if (!e) return { ok: false, error: "That entry is no longer here." };
   if (!canRecur(e)) return { ok: false, error: "Only an entry you wrote yourself can be made recurring." };
-  const lines = e.lines.map(({ accountId, debitCents, creditCents, memo }) => ({ accountId, debitCents, creditCents, memo }));
   const t = e.transaction;
+  const lines = wholePayment(e.id, t?.loanPayment ?? null, e.lines.map(({ accountId, debitCents, creditCents, memo }) => ({ accountId, debitCents, creditCents, memo })));
   const bank = t && pickBankLine(t.source, e.lines, t.amountCents);
   const direction = !t ? null : t.amountCents < 0 ? ("OUT" as const) : ("IN" as const);
   // One with two lines on the money's side was edited past what the short form holds: the same entry, as debits and credits.
   const simple = !!bank && e.lines.filter((l) => (direction === "OUT" ? l.creditCents : l.debitCents) > 0).length === 1;
   return { ok: true, draft: { name: (e.memo || t?.description || "").slice(0, 200), direction: simple ? direction : null, lines, firstOn: startOfDay(e.date) } };
+}
+
+/**
+ * A loan payment as it was before it was split, all of it on the loan: each
+ * month's interest is its own, and lib/loans.ts splits what is booked whole.
+ * Repeated as split, every payment would carry this one's interest.
+ */
+function wholePayment(
+  entryId: string,
+  payment: { entryId: string; loan: { liabilityAccountId: string; interestAccountId: string; pastInterestAccountIds: string[] } } | null,
+  lines: RecurringInput["lines"]
+): RecurringInput["lines"] {
+  if (payment?.entryId !== entryId) return lines;
+  const { liabilityAccountId, interestAccountId, pastInterestAccountIds } = payment.loan;
+  const split = new Set([liabilityAccountId, interestAccountId, ...pastInterestAccountIds]);
+  const paid = lines.filter((l) => l.debitCents > 0);
+  if (paid.length === 0 || !paid.every((l) => split.has(l.accountId))) return lines;
+  return [{ accountId: liabilityAccountId, debitCents: paid.reduce((s, l) => s + l.debitCents, 0), creditCents: 0, memo: null }, ...lines.filter((l) => l.debitCents === 0)];
 }
 
 /** Whether "Make it recurring" is offered on an entry. */

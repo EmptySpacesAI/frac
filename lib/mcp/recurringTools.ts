@@ -33,7 +33,7 @@ export function registerRecurringTools(tool: Registrar, { db }: McpContext) {
         last_on: r.lastOn && day(r.lastOn),
         next_on: s.next && day(s.next),
         books_by_itself: r.auto,
-        due: s.due.map((d) => ({ date: day(d.date), ...(d.closed ? { waiting_for: "the books are closed on that day" } : {}) })),
+        due: s.due.map((d) => ({ date: day(d.date), ...(d.closed ? { waiting_for: "the books are closed on that day" } : d.inBooks ? { waiting_for: "a person: one like it is in the books already around that day, so skip it if that is this one" } : {}) })),
         ...(s.problem ? { problem: s.problem } : {}),
       })),
     })

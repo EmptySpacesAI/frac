@@ -97,14 +97,14 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
               {due.map((d) => {
                 const { id, name, auto } = d.recurring;
                 const label = `${name}, ${formatDate(d.date)}`;
-                const why = d.problem ?? (d.closed && lockedThrough ? `The books are closed through ${formatDate(lockedThrough)}. Reopen them on the Year-end page to book it, or skip it.` : auto ? "It books itself at the next sync, within a day." : null);
+                const why = d.problem ?? (d.closed && lockedThrough ? `The books are closed through ${formatDate(lockedThrough)}. Reopen them on the Year-end page to book it, or skip it.` : d.inBooks ? "One like it is in the books already around that day. Skip it if that is this one, or book it if this is another." : auto ? "It books itself at the next sync, within a day." : null);
                 return (
                   <li key={d.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
                     <div className="min-w-0 flex-1 basis-56">
                       <div className="font-medium">{name}</div>
                       <div className="text-xs text-muted-foreground">
                         {formatDate(d.date)}
-                        {why && <span className={d.problem || d.closed ? "text-warning" : undefined}> · {why}</span>}
+                        {why && <span className={d.problem || d.closed || d.inBooks ? "text-warning" : undefined}> · {why}</span>}
                       </div>
                     </div>
                     <span className="font-mono tabular-nums">
