@@ -19,6 +19,7 @@ import { ensureDefaultAccountCodes } from "@/lib/workspaces";
 import { recategorizeUncategorized } from "@/lib/categorize/recategorize";
 import { bookDepreciation } from "@/lib/assets";
 import { splitLoanPayments } from "@/lib/loans";
+import { bookRecurring } from "@/lib/recurring";
 import { autoMatchTransfers, pairMercuryInternalTransfers } from "@/lib/transfers";
 import { rebookMercuryIoPayments } from "@/lib/rebuild";
 
@@ -114,6 +115,8 @@ export type SyncSummary = {
   loanPaymentsSplit?: number;
   /** Months of depreciation booked. */
   depreciationBooked?: number;
+  /** Recurring entries that fell due and were booked. */
+  recurringBooked?: number;
   /** The feed booked, but the pairing/recategorising pass after it failed (A3-22). */
   finishError?: string;
 };
@@ -494,20 +497,22 @@ export async function withinBudget<T>(
  * line to categorise. Then anything still uncategorised gets another look: a
  * rule learned since the last sync, a teammate added since, a vendor the
  * table gained since — all apply to old transactions too, not just new ones.
- * Last, the loan payments all of that filed to a loan are split into principal
- * and interest (lib/loans.ts), and the months of depreciation that have passed
- * are booked (lib/assets.ts): no bank line asks for those, but a sync is what
- * happens every day.
+ * Then what is recurring and has fallen due is booked (lib/recurring.ts), the
+ * loan payments, those among them, are split into principal and interest
+ * (lib/loans.ts), and the months of depreciation that have passed are booked
+ * (lib/assets.ts): no bank line asks for those, but a sync is what happens
+ * every day.
  */
 export async function finishSync(
   db: WorkspaceDb
-): Promise<{ recategorized: number; transfersPaired: number; loanPaymentsSplit: number; depreciationBooked: number }> {
+): Promise<{ recategorized: number; transfersPaired: number; recurringBooked: number; loanPaymentsSplit: number; depreciationBooked: number }> {
   const mercury = await pairMercuryInternalTransfers(db);
   const { paired } = await autoMatchTransfers(db);
   const { recategorized } = await recategorizeUncategorized(db);
+  const recurring = await bookRecurring(db);
   const loans = await splitLoanPayments(db);
   const { booked } = await bookDepreciation(db);
-  return { recategorized, transfersPaired: mercury.paired + paired, loanPaymentsSplit: loans.split, depreciationBooked: booked };
+  return { recategorized, transfersPaired: mercury.paired + paired, recurringBooked: recurring.booked, loanPaymentsSplit: loans.split, depreciationBooked: booked };
 }
 
 export const ALREADY_SYNCING = "A sync is already running for this company — give it a moment.";
@@ -599,16 +604,15 @@ export async function syncAllProviders(db: WorkspaceDb): Promise<SyncAllResult> 
       out.failed.push({ target, error: publicMessage(e, "[sync]") });
     }
   }
-  if (out.ran.length > 0) {
-    try {
-      const done = await finishSync(db);
-      out.recategorized = done.recategorized;
-      out.transfersPaired = done.transfersPaired;
-    } catch (e) {
-      // The feeds are booked; only the pairing/recategorising pass failed.
-      // Say so rather than turning a finished sync into a blank error (M13).
-      out.finishError = publicMessage(e, "[sync]");
-    }
+  // With no bank, or none that answered, there is still what is recurring and due.
+  try {
+    const done = await finishSync(db);
+    out.recategorized = done.recategorized;
+    out.transfersPaired = done.transfersPaired;
+  } catch (e) {
+    // The feeds are booked; only the pairing/recategorising pass failed.
+    // Say so rather than turning a finished sync into a blank error (M13).
+    out.finishError = publicMessage(e, "[sync]");
   }
   return out;
 }

@@ -74,6 +74,7 @@ jobs:
       - run: pnpm run verify:loans
       - run: pnpm run verify:assets
       - run: pnpm run verify:mileage
+      - run: pnpm run verify:recurring
       - run: pnpm run verify:homeoffice
       - run: pnpm run verify:ai
       # The ChatGPT plugin's skills and test prompts name the server's tools:

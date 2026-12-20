@@ -80,6 +80,7 @@ model Account {
   assets             FixedAsset[] @relation("AssetCost")
   assetsAccumulated  FixedAsset[] @relation("AssetAccumulated")
   assetsDepreciation FixedAsset[] @relation("AssetDepreciation")
+  recurringLines     RecurringLine[]
   aiSuggestions AiSuggestion[]
 
   @@unique([workspaceId, code])
@@ -492,6 +493,59 @@ model MileageTrip {
   @@index([workspaceId, journalEntryId])
 }
 
+// Something booked again and again: rent, a subscription, a month-end entry
+// (lib/recurring.ts). What is typed here is what each one will be; what it has
+// booked already are entries like any other and are never changed from here.
+model RecurringEntry {
+  id          String  @id @default(cuid())
+  workspaceId String  @default(dbgenerated("current_workspace_id()"))
+  // What each one is called: the entry's memo, the transaction's description.
+  name        String
+  // OUT | IN for money through a bank or card, which books a transaction: its
+  // one line on that side is where the money moves. Null for a journal entry.
+  direction   String?
+  // lib/recurrence.ts → FREQUENCIES
+  frequency   String
+  // UTC midnight, as every ledger day. The day of the month is this one's, or
+  // the month's last where there is none (the 31st), or always the last (monthEnd).
+  firstOn     DateTime
+  lastOn      DateTime?
+  monthEnd    Boolean   @default(false)
+  // Books by itself when due; else it waits for a person.
+  auto        Boolean
+  // The latest day booked or skipped, and the earlier ones that are neither (a
+  // closed period, a person who hasn't decided). Kept here and not read off the
+  // entries, so deleting an entry doesn't make it fall due again.
+  handledThrough DateTime?
+  waiting        DateTime[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lines     RecurringLine[]
+
+  @@unique([workspaceId, id])
+}
+
+model RecurringLine {
+  id          String  @id @default(cuid())
+  workspaceId String  @default(dbgenerated("current_workspace_id()"))
+  recurringId String
+  position    Int
+  accountId   String
+  debitCents  BigInt  @default(0)
+  creditCents BigInt  @default(0)
+  memo        String?
+
+  workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  recurring RecurringEntry @relation(fields: [workspaceId, recurringId], references: [workspaceId, id], onDelete: Cascade, onUpdate: NoAction)
+  // NoAction, as a loan's: an account can't be deleted from under it.
+  account   Account        @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([workspaceId, recurringId])
+  @@index([workspaceId, accountId])
+}
+
 // A home office for a calendar year, as the tax return has it: what was used
 // and what the home cost (lib/homeOffice.ts). Never booked: the deduction is
 // worked out from this and the year's profit when it is asked for.
@@ -577,6 +631,8 @@ model Workspace {
   billFiles        BillFile[]
   items          Item[]
   stockMovements StockMovement[]
+  recurringEntries RecurringEntry[]
+  recurringLines   RecurringLine[]
 }
 
 // Who can open which workspace. A user with no membership signs in and lands

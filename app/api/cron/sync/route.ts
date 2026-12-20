@@ -23,8 +23,8 @@ export const dynamic = "force-dynamic";
 // Two workspaces at a time, each through its own scoped client; one's failure
 // doesn't stop the rest. A workspace already syncing (the button, an
 // assistant) is skipped — the lease is in the database (S43). Workspaces
-// with no bank connected, or nobody left in them, are skipped, and so are
-// dormant ones — nobody signed in and no assistant called in DORMANT_DAYS — so
+// with no bank connected and nothing recurring, or nobody left in them, are
+// skipped, and so are dormant ones — nobody signed in and no assistant called in DORMANT_DAYS — so
 // a company that left keeps no bank credentials in use; the next sign-in
 // resumes it, and Sync works any time (S94, A3-33).
 const DORMANT_DAYS = 90;
@@ -92,7 +92,8 @@ export async function POST(req: Request) {
               ],
             },
           });
-          if (connected === 0) continue;
+          // Something recurring falls due without a bank (lib/recurring.ts).
+          if (connected === 0 && (await db.recurringEntry.count({ where: { auto: true }, take: 1 })) === 0) continue;
           // The tokens are read under the lease, before each bank: a sync or
           // a disconnect that finished since moved the cursors or took one away.
           const out = await withSyncLock(db, () => syncAllProviders(db));
