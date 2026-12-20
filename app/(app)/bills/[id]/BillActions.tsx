@@ -8,7 +8,8 @@ import ConfirmButton from "@/components/ConfirmButton";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { ACTION_FAILED, runAction, toastError } from "@/lib/runAction";
+import { runAction } from "@/lib/runAction";
+import { FILE_TYPES, sendFile } from "@/lib/uploadClient";
 import { removeBill, removeFile } from "../actions";
 
 export function RemoveBillButton({ id, closed }: { id: string; closed: boolean }) {
@@ -45,9 +46,6 @@ export function RemoveBillButton({ id, closed }: { id: string; closed: boolean }
   );
 }
 
-// lib/documents.ts → MAX_DOCUMENT_BYTES, which a client component can't import. The server checks again.
-const MAX_BYTES = 10 * 1024 * 1024;
-
 /** The bill itself, as a PDF or a photo. */
 export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file: { filename: string; sizeBytes: number } | null; closed: boolean; canEdit: boolean }) {
   const router = useRouter();
@@ -57,16 +55,9 @@ export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file:
 
   async function upload(f: File | undefined) {
     if (!f || uploading) return;
-    if (f.size > MAX_BYTES) return toastError(`${f.name} is over 10 MB.`);
     setUploading(true);
     try {
-      const body = new FormData();
-      body.set("file", f);
-      const r = await runAction(async () => {
-        const res = await fetch(`/api/bills/${id}/file`, { method: "POST", body });
-        const json = (await res.json().catch(() => null)) as { ok: true } | { ok: false; error: string } | null;
-        return json ?? { ok: false as const, error: ACTION_FAILED };
-      });
+      const r = await runAction(() => sendFile(`/api/bills/${id}/file`, f));
       if (r.ok) {
         toast.success("Attached.");
         // A fetch to a route, not an action: the fresh page doesn't come back with it.
@@ -116,7 +107,7 @@ export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file:
             <input
               ref={input}
               type="file"
-              accept="application/pdf,image/png,image/jpeg,image/webp"
+              accept={FILE_TYPES}
               aria-label="The bill as a PDF or a photo"
               className="sr-only"
               tabIndex={-1}

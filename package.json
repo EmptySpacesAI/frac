@@ -36,6 +36,7 @@
     "verify:ledger": "TZ=UTC tsx scripts/verifyLedger.ts",
     "verify:auth": "bash scripts/verifyAuth.sh",
     "verify:mcp": "TZ=UTC tsx scripts/verifyMcp.ts",
+    "verify:receipts": "TZ=UTC tsx scripts/verifyReceipts.ts",
     "verify:api": "TZ=UTC tsx scripts/verifyApi.ts",
     "verify:oauth": "TZ=UTC tsx scripts/verifyOAuth.ts",
     "render:og": "tsx scripts/renderOg.tsx",

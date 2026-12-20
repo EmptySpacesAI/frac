@@ -218,6 +218,7 @@ check "…and back" "$(workspace_cmd add-member acme invited@else.test)" "invite
 check "view-only (S88)" "$(workspace_cmd add-member acme invited@else.test --viewer)" "invited@else.test is now VIEWER of acme."
 check "…can read the books" "$(page invited /reports/pnl)" "200 "
 check "…but not attach a file" "$(curl -s -b "$TMP/invited" -H "origin: $B" -X POST -F transactionId=x -F "file=@/dev/null;filename=a.pdf" "$B/api/documents" | grep -c 'not change them')" "1"
+check "…nor keep a receipt" "$(curl -s -b "$TMP/invited" -H "origin: $B" -X POST -F workspaceId=ws_acme -F "file=@/dev/null;filename=a.pdf" "$B/api/receipts" | grep -c 'not change them')" "1"
 # The AI routes (lib/ai/). The key is made up and the address leads nowhere, so
 # an answer is "couldn't reach": what is checked is who gets that far.
 ask() { curl -s -w ' %{http_code}' -H 'content-type: application/json' -X POST -d '{"ws":"'"${3:-ws_acme}"'","messages":[{"role":"user","text":"Cash?"}]}' -b "$TMP/$1" -H "origin: ${4:-$B}" "$B/api/$2"; }
@@ -420,6 +421,8 @@ check "a POST isn't remembered as somewhere to come back to" "$(curl -s -o /dev/
 echo "7b. Upload links (S73): the signed token is the authority, nothing else"
 check "an upload link opens without signing in" "$(curl -s -o /dev/null -w '%{http_code}' "$B/upload/not.real")" "200"
 check "…and says a forged one isn't ours" "$(curl -s "$B/upload/not.real" | grep -c "isn&#x27;t one of ours\|isn't one of ours")" "1"
+check "…and so is a receipt photo" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -F workspaceId=ws_acme "$B/api/receipts")" "401"
+check "a waiting receipt's file needs a session" "$(goes "$B/api/receipts/x")" "-> /login"
 check "posting to a forged one attaches nothing" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "origin: $B" -X POST -F "file=@/dev/null;filename=a.pdf" "$B/api/documents/upload/not.real")" "303 $B/upload/not.real?error=link"
 
 echo "8. Where sign-in may send you"
@@ -454,6 +457,7 @@ check "the year-end package is refused" "$(demo "$B/api/export/year-end?year=all
 # The upload routes ask for a session before anything else: a visitor has none.
 check "a statement upload is refused" "$(demo -H "origin: $B" -X POST -F accountId=x -F "file=@/dev/null;filename=a.csv" "$B/api/statements")" "401"
 check "a receipt upload is refused" "$(demo -H "origin: $B" -X POST -F transactionId=x -F "file=@/dev/null;filename=a.pdf" "$B/api/documents")" "401"
+check "…nor a photo kept" "$(demo -H "origin: $B" -X POST -F workspaceId=x -F "file=@/dev/null;filename=a.jpg" "$B/api/receipts")" "401"
 check "the AI answers no demo visitor" "$(demo -H "origin: $B" -X POST -d '{}' "$B/api/chat") $(demo -H "origin: $B" -X POST -d '{}' "$B/api/suggestions")" "401 401"
 check "…and its page says so" "$(curl -s -b "$TMP/demo" "$B/ask" | grep -o "be asked questions" | head -1)" "be asked questions"
 check "a QuickBooks import is refused" "$(demo -H "origin: $B" -X POST -F "journal=@/dev/null;filename=j.xlsx" "$B/api/quickbooks")" "401"
@@ -466,7 +470,21 @@ cp "$TMP/deep" "$TMP/both"; printf 'localhost\tFALSE\t/\tFALSE\t0\trbk_demo\t1\n
 both=$(curl -s -b "$TMP/both" "$B/")
 check "someone signed in keeps their own company, cookie or not" "$(printf '%s' "$both" | grep -c 'Acme Test') $(printf '%s' "$both" | grep -c 'This is a demo company')" "1 0"
 
-echo "10. The REST API: a token, and nothing else"
+echo "10. Receipts by phone photo"
+printf '\377\330\377\340 a made-up photo' > "$TMP/photo.jpg"
+printf '\000\000\000\030ftypheic\000\000\000\000' > "$TMP/photo.heic"
+snap() { curl -s -w ' %{http_code}' -b "$TMP/deep" -H "origin: ${3:-$B}" -X POST -F "workspaceId=$2" -F "file=@$TMP/$1" "$B/api/receipts"; }
+rid=$(snap photo.jpg ws_acme | sed -n 's/.*"id":"\([^"]*\)"} 200$/\1/p')
+check "a photo is kept" "$(Q "SELECT \"workspaceId\" || ' ' || \"contentType\" FROM \"Receipt\" WHERE id='$rid'")" "ws_acme image/jpeg"
+check "…its file is served as what it is, to a member" "$(curl -s -o "$TMP/back.jpg" -w '%{http_code} %{content_type}' -b "$TMP/deep" "$B/api/receipts/$rid") $(cmp "$TMP/photo.jpg" "$TMP/back.jpg" && echo same)" "200 image/jpeg same"
+check "…it opens, to be matched" "$(curl -s -b "$TMP/deep" "$B/receipts/$rid" | grep -c 'What it says')" "1"
+check "…and isn't there for a demo visitor" "$(demo "$B/api/receipts/$rid")" "404"
+check "nor one of the demo's for a member" "$(Q "INSERT INTO \"Receipt\" (id, \"workspaceId\", filename, \"contentType\", \"sizeBytes\", sha256, bytes) SELECT 'r_demo', id, 'theirs.jpg', 'image/jpeg', 4, 'x', 'slip' FROM \"Workspace\" WHERE \"isDemo\"" >/dev/null; curl -s -o /dev/null -w '%{http_code}' -b "$TMP/deep" "$B/api/receipts/r_demo") $(curl -s -b "$TMP/deep" "$B/receipts/r_demo" | grep -c 'theirs.jpg')" "404 0"
+check "an iPhone's HEIC is refused, saying what to do" "$(snap photo.heic ws_acme | grep -c 'Save it as a JPEG.* 400$')" "1"
+check "a page showing another company keeps nothing in this one" "$(snap photo.jpg ws_other | tail -c 3) $(Q "SELECT count(*) FROM \"Receipt\" WHERE \"workspaceId\"='ws_acme'")" "409 1"
+check "nor does another site's form" "$(snap photo.jpg ws_acme https://elsewhere.example | tail -c 3)" "403"
+
+echo "11. The REST API: a token, and nothing else"
 api1() { curl -s -w ' %{http_code}' "$@"; }                     # <body> <status>
 tok() { Q "INSERT INTO \"ApiToken\" (id, \"userId\", \"workspaceId\", name, access, \"tokenHash\", \"lastFour\", \"expiresAt\") VALUES ('$1', 'u_existing', 'ws_acme', 'Shop $1', '$2', encode(sha256('rbk_$1'::bytea), 'hex'), 'abcd', $3)" >/dev/null; }
 Q "INSERT INTO \"Account\" (id, \"workspaceId\", code, name, type, \"normalBalance\", \"updatedAt\") VALUES ('acc_api1', 'ws_acme', '2690', 'Owed to the owner', 'LIABILITY', 'CREDIT', now()), ('acc_api2', 'ws_acme', '5990', 'Domains', 'EXPENSE', 'DEBIT', now())" >/dev/null

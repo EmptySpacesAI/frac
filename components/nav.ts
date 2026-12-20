@@ -27,6 +27,7 @@ import {
   FileDown,
   Truck,
   Car,
+  Camera,
   House,
 } from "lucide-react";
 
@@ -46,6 +47,12 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
         label: "Transactions",
         icon: ArrowLeftRight,
         keywords: ["bank", "feed", "categorise", "categorize", "uncategorised", "spend"],
+      },
+      {
+        href: "/receipts",
+        label: "Receipts",
+        icon: Camera,
+        keywords: ["photo", "camera", "scan", "paperwork", "attach", "upload"],
       },
       {
         href: "/journal",

@@ -355,7 +355,8 @@ Every transaction can carry its paperwork — the receipt for a card charge, the
 invoice behind a payment, a bill — which is what a tax preparer, an auditor or an
 acquirer's diligence asks for. The paperclip on a Transactions row opens it: drop
 files in, open them, remove them. An assistant does the same with
-`attach_document`, `get_document` and `remove_document` ([AI access](mcp.md)).
+`attach_document`, `get_document` and `remove_document` ([AI access](mcp.md)). A receipt
+photographed before its charge has arrived waits in [Receipts](receipts.md).
 `lib/documents.ts` has the rules:
 
 - **PDF, PNG, JPEG or WebP, up to 10 MB**, the type read from the file's own first

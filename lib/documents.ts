@@ -44,6 +44,12 @@ function sniffType(bytes: Uint8Array): DocumentType | null {
   return null;
 }
 
+/** An iPhone's own photo format: an ISO media file of one of the HEIF brands. */
+function isHeic(bytes: Uint8Array): boolean {
+  const word = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  return word(4) === "ftyp" && /^(hei[cxms]|hev[cxms]|mif1|msf1)$/.test(word(8));
+}
+
 // The first is what a name without one of these is given.
 const EXTENSIONS: Record<DocumentType, string[]> = {
   "application/pdf": [".pdf"],
@@ -93,7 +99,7 @@ export type DocumentSummary = {
   createdAt: Date;
 };
 
-const DOCUMENT_SUMMARY = {
+export const DOCUMENT_SUMMARY = {
   id: true,
   transactionId: true,
   filename: true,
@@ -107,21 +113,49 @@ export function readUpload(filename: string, bytes: Uint8Array): { filename: str
   if (bytes.byteLength === 0) throw new Refused("That file is empty.");
   if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Refused("That file is over 10 MB.");
   const contentType = sniffType(bytes);
+  if (!contentType && isHeic(bytes)) {
+    // An iPhone turns its own into a JPEG for a page that asks for one, as every upload here does: this came by a computer.
+    throw new Refused("That photo is in Apple's HEIC format, which most browsers can't show. Save it as a JPEG, or add it from the iPhone itself.");
+  }
   if (!contentType) throw new Refused("Attach a PDF, PNG, JPEG or WebP.");
   return { filename: cleanFilename(filename, contentType), contentType };
 }
 
 /**
  * Refuses a file that would take the company over its 2 GB, the bills' files
- * counted with the transactions'. One company's uploads one at a time past
+ * and the receipts still waiting counted with the transactions'. One company's uploads one at a time past
  * this point: two at once each read the total before the other and both got
  * in over the cap.
  */
 export async function makeRoom(tx: TenantDb, workspaceId: string, bytes: number): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`frac-documents:${workspaceId}`}, 0))`;
-  const [documents, bills] = await Promise.all([tx.document.aggregate({ _sum: { sizeBytes: true } }), tx.billFile.aggregate({ _sum: { sizeBytes: true } })]);
-  if (Number(documents._sum.sizeBytes ?? 0) + Number(bills._sum.sizeBytes ?? 0) + bytes > MAX_COMPANY_DOCUMENT_BYTES) {
+  const kept = await Promise.all([
+    tx.document.aggregate({ _sum: { sizeBytes: true } }),
+    tx.billFile.aggregate({ _sum: { sizeBytes: true } }),
+    tx.receipt.aggregate({ _sum: { sizeBytes: true } }),
+  ]);
+  if (kept.reduce((sum, k) => sum + Number(k._sum.sizeBytes ?? 0), bytes) > MAX_COMPANY_DOCUMENT_BYTES) {
     throw new Refused(`This company's files have reached 2 GB. Email ${BRAND.support} and we'll make room.`);
+  }
+}
+
+/**
+ * Locks the transaction a file is going onto, and refuses one nobody can see
+ * a file on: not this workspace's, removed, or a transfer's hidden half.
+ */
+export async function lockToAttach(tx: TenantDb, transactionId: string): Promise<void> {
+  // The row first, as every edit takes it: a delete of a hand-added
+  // transaction counts its files and then deletes it, and a file attached
+  // in between went with it by the cascade (R-L46). Now one waits for
+  // the other.
+  await lockForEdit(tx, { transactionIds: [transactionId] });
+  const txn = await tx.transaction.findUnique({
+    where: { id: transactionId },
+    select: { isIgnored: true, transferPairId: true, journalEntryId: true },
+  });
+  if (!txn || txn.isIgnored) throw new Refused("Transaction not found.");
+  if (txn.transferPairId && !txn.journalEntryId) {
+    throw new Refused("That's the hidden half of a matched transfer — attach it to the transfer you can see.");
   }
 }
 
@@ -140,28 +174,17 @@ export async function attachDocument(
   try {
     const { filename, contentType } = readUpload(input.filename, bytes);
     const document = await db.$tx(async (tx) => {
-      // The row first, as every edit takes it: a delete of a hand-added
-      // transaction counts its files and then deletes it, and a file attached
-      // in between went with it by the cascade (R-L46). Now one waits for
-      // the other.
-      await lockForEdit(tx, { transactionIds: [input.transactionId] });
-      const txn = await tx.transaction.findUnique({
-        where: { id: input.transactionId },
-        select: { id: true, isIgnored: true, transferPairId: true, journalEntryId: true },
-      });
-      if (!txn || txn.isIgnored) throw new Refused("Transaction not found.");
-      if (txn.transferPairId && !txn.journalEntryId) {
-        throw new Refused("That's the hidden half of a matched transfer — attach it to the transfer you can see.");
-      }
+      const { transactionId } = input;
+      await lockToAttach(tx, transactionId);
       // The same file on the same transaction is the one already there: a
       // retried upload, or an assistant's retried attach_document (S70).
       const sha256 = createHash("sha256").update(bytes).digest("hex");
-      const same = await tx.document.findFirst({ where: { transactionId: txn.id, sha256 }, select: DOCUMENT_SUMMARY });
+      const same = await tx.document.findFirst({ where: { transactionId, sha256 }, select: DOCUMENT_SUMMARY });
       if (same) return same;
       await makeRoom(tx, db.workspaceId, bytes.byteLength);
       const doc = await tx.document.create({
         data: {
-          transactionId: txn.id,
+          transactionId,
           filename,
           contentType,
           sizeBytes: bytes.byteLength,

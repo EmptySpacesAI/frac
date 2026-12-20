@@ -272,6 +272,32 @@ model DocumentContent {
   @@unique([workspaceId, documentId])
 }
 
+// A receipt waiting for its transaction: photographed before the bank sent the
+// charge. Attached, it becomes a Document and its row here goes
+// (lib/receipts.ts). Its bytes are here, so every query but the one that
+// serves it names its columns.
+model Receipt {
+  id               String    @id @default(cuid())
+  workspaceId      String    @default(dbgenerated("current_workspace_id()"))
+  filename         String
+  // From the file's own first bytes (lib/documents.ts).
+  contentType      String
+  sizeBytes        Int
+  sha256           String
+  bytes            Bytes
+  // What it says, typed by a person: only to find its transaction.
+  amountCents      BigInt?
+  date             DateTime?
+  uploadedByUserId String?
+  createdAt        DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  // The same photo sent twice is one receipt.
+  @@unique([workspaceId, sha256])
+  @@index([workspaceId, createdAt])
+}
+
 // "Money to/from <counterparty> goes to <account>" — what a workspace has
 // taught the categoriser. Written when someone re-categorises a bank-feed
 // transaction (lib/categorize/rules.ts), read first on every sync and rebuild,
@@ -561,6 +587,7 @@ model Workspace {
   mileageTrips     MileageTrip[]
   homeOffices      HomeOffice[]
   documents        Document[]
+  receipts         Receipt[]
   activity         ActivityEvent[]
   apiCategorizations ApiCategorization[]
   aiSuggestions    AiSuggestion[]

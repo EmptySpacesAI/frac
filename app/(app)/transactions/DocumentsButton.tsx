@@ -3,8 +3,9 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { FileText, ImageIcon, Paperclip, Trash2, Upload } from "lucide-react";
-import { ACTION_FAILED, runAction, toastError } from "@/lib/runAction";
+import { Camera, FileText, ImageIcon, Paperclip, Trash2, Upload } from "lucide-react";
+import { runAction } from "@/lib/runAction";
+import { FILE_TYPES, PHOTO_TYPES, sendFile } from "@/lib/uploadClient";
 import { formatDate } from "@/lib/period";
 import { cn } from "@/lib/utils";
 import {
@@ -39,11 +40,6 @@ export type DocumentItem = {
   createdAt: Date;
 };
 
-// lib/documents.ts → MAX_DOCUMENT_BYTES, which a client component can't import
-// (it pulls in the database). The server checks again regardless.
-const MAX_BYTES = 10 * 1024 * 1024;
-const ACCEPT = "application/pdf,image/png,image/jpeg,image/webp";
-
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
@@ -72,6 +68,7 @@ export default function DocumentsButton({
 }) {
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -85,30 +82,13 @@ export default function DocumentsButton({
     let attached = 0;
     try {
       for (const file of Array.from(files)) {
-        if (file.size > MAX_BYTES) {
-          toastError(`${file.name} is over 10 MB.`);
-          continue;
-        }
-        const body = new FormData();
-        body.set("transactionId", transactionId);
-        body.set("file", file);
-        const r = await runAction(async () => {
-          const res = await fetch("/api/documents", { method: "POST", body });
-          // A lapsed session is a 401 from the middleware (or a redirect to
-          // the sign-in page), not a connection problem (A5-33).
-          if (res.status === 401 || (res.redirected && new URL(res.url).pathname === "/login")) {
-            return { ok: false as const, error: "You've been signed out. Sign in again, then attach the file." };
-          }
-          const json = (await res.json().catch(() => null)) as { ok: boolean; error?: string } | null;
-          return json && typeof json.ok === "boolean"
-            ? (json as { ok: true } | { ok: false; error: string })
-            : { ok: false as const, error: ACTION_FAILED };
-        });
+        const r = await runAction(() => sendFile("/api/documents", file, { transactionId }));
         if (r.ok) attached++;
       }
     } finally {
       setUploading(false);
       if (input.current) input.current.value = "";
+      if (camera.current) camera.current.value = "";
     }
     if (attached > 0) {
       toast.success(attached === 1 ? "Attached." : `${attached} files attached.`);
@@ -248,11 +228,17 @@ export default function DocumentsButton({
           <input
             ref={input}
             type="file"
-            accept={ACCEPT}
+            accept={FILE_TYPES}
             multiple
             className="hidden"
             onChange={(e) => void upload(e.target.files)}
           />
+          <input ref={camera} type="file" accept={PHOTO_TYPES} capture="environment" className="hidden" onChange={(e) => void upload(e.target.files)} />
+          {/* Where there is a camera to open: a touch screen. */}
+          <Button variant="outline" className="hidden pointer-coarse:inline-flex" onClick={() => !uploading && camera.current?.click()} aria-disabled={uploading}>
+            <Camera />
+            Take a photo
+          </Button>
           <Button ref={attachRef} onClick={() => !uploading && input.current?.click()} aria-disabled={uploading}>
             {uploading ? <Spinner /> : <Upload />}
             {uploading ? "Attaching…" : "Attach file"}

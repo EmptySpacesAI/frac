@@ -106,6 +106,7 @@ all here:
 - **Profit and loss, balance sheet, cash flow, trial balance and general ledger**, each one
   exportable to CSV.
 - **A year-end package** for your tax preparer, with the receipts, in one download.
+- **Receipts by phone.** Photograph one at the counter; it waits until its charge arrives, and you attach it with a tap. [How](docs/receipts.md)
 - **Any fiscal year.** Pick the month your year starts; reports, YTD and the year-end close follow it.
 - **Real double-entry books** underneath, so the numbers add up and stay that way once you
   close the year.

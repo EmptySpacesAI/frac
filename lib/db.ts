@@ -66,6 +66,9 @@ function makeClient() {
       billPayment: {
         amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
       },
+      receipt: {
+        amountCents: { needs: { amountCents: true }, compute: (r) => (r.amountCents === null ? null : Number(r.amountCents)) },
+      },
       item: {
         unitPriceCents: { needs: { unitPriceCents: true }, compute: (i) => Number(i.unitPriceCents) },
       },
@@ -176,6 +179,7 @@ const TENANT_TABLES = [
   "CategoryRule",
   "Document",
   "DocumentContent",
+  "Receipt",
   "ActivityEvent",
   "ApiCategorization",
   "Customer",
@@ -232,6 +236,7 @@ export type TenantDb = Pick<
   | "categoryRule"
   | "document"
   | "documentContent"
+  | "receipt"
   | "activityEvent"
   | "apiCategorization"
   | "customer"
