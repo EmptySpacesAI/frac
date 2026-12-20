@@ -44,6 +44,9 @@ function makeClient() {
       transaction: {
         amountCents: { needs: { amountCents: true }, compute: (t) => Number(t.amountCents) },
       },
+      budgetLine: {
+        monthlyCents: { needs: { monthlyCents: true }, compute: (l) => Number(l.monthlyCents) },
+      },
       loan: {
         amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
         paymentCents: {
@@ -145,6 +148,8 @@ const TENANT_TABLES = [
   "Document",
   "DocumentContent",
   "ActivityEvent",
+  "BudgetLine",
+  "TaxParty",
   "Loan",
   "LoanPayment",
   "FixedAsset",
@@ -187,6 +192,8 @@ export type TenantDb = Pick<
   | "document"
   | "documentContent"
   | "activityEvent"
+  | "budgetLine"
+  | "taxParty"
   | "loan"
   | "loanPayment"
   | "fixedAsset"

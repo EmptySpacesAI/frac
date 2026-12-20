@@ -412,6 +412,44 @@ async function main() {
       Math.round(Object.values(pnlMonths.data.net_income_by_month as Record<string, number>).reduce((s, x) => s + x, 0) * 100) === Math.round(pnl.data.net_income * 100),
     pnlMonths
   );
+  const pnlCompared = await or.call("get_profit_and_loss", { from: "2025-01-01", to: "2025-12-31", compare: true });
+  check(
+    "get_profit_and_loss compare: the same net income, beside the year before",
+    pnlCompared.ok && pnlCompared.data.net_income.amount === pnlLib.netIncome / 100 && pnlCompared.data.compared_with.last_year.from === "2024-01-01" &&
+      pnlCompared.data.net_income.last_year.change === pnlCompared.data.net_income.amount - pnlCompared.data.net_income.last_year.amount,
+    pnlCompared
+  );
+  const comparedAll = await or.call("get_profit_and_loss", { period: "all", compare: true });
+  check("…and all time, which has nothing before it, is refused", !comparedAll.ok, comparedAll);
+  const standing = await or.call("get_company_overview");
+  console.log("\n— a budget —");
+  const setOne = await ow.call("set_budget", { lines: [{ account_code: "5100", monthly_amount: 250.5 }, { account_code: "4000", monthly_amount: 1000 }] });
+  check("set_budget writes the current fiscal year's", setOne.ok && setOne.data.accounts_changed === 2, setOne);
+  const sameBudget = await ow.call("set_budget", { lines: [{ account_code: "5100", monthly_amount: 250.5 }] });
+  check("…and again changes nothing", sameBudget.ok && sameBudget.data.accounts_changed === 0, sameBudget);
+  const budgeted = await or.call("get_budget");
+  check(
+    "get_budget has it beside the actuals, net of the two",
+    budgeted.ok && budgeted.data.has_budget === true && budgeted.data.net_income.month.budget === 749.5 &&
+      budgeted.data.expenses.some((r: { code: string; month: { budget: number } }) => r.code === "5100" && r.month.budget === 250.5),
+    budgeted
+  );
+  const onBank = await ow.call("set_budget", { lines: [{ account_code: "1010", monthly_amount: 5 }] });
+  check("a bank account has no budget", !onBank.ok && /neither income nor an expense/.test(onBank.error), onBank);
+  const farYear = await ow.call("set_budget", { year: 2050, lines: [{ account_code: "5100", monthly_amount: 5 }] });
+  check("nor does a year decades out", !farYear.ok, farYear);
+  const month = standing.ok ? standing.data.this_month : null;
+  check(
+    "get_company_overview gives the month's money in, money out and profit as the Overview does",
+    month?.money_in === figures.monthIncomeTotal / 100 && month?.money_out === figures.monthExpenseTotal / 100 && month?.profit === (figures.monthIncomeTotal - figures.monthExpenseTotal) / 100,
+    month
+  );
+  const tax = await or.call("get_tax_report", { year: 2025 });
+  check("get_tax_report adds up to the same net income, with what to check", tax.ok && tax.data.net_income === pnlLib.netIncome / 100 && tax.data.notes.length > 0, tax);
+  const contractors = await or.call("get_1099_contractors", {});
+  check("get_1099_contractors lists who is owed one, with no numbers or addresses", contractors.ok && Array.isArray(contractors.data.contractors) && contractors.data.notes.length > 0 && !/tin|address1|zip/i.test(JSON.stringify(contractors.data.contractors)), contractors);
+  const taxAhead = await or.call("get_tax_report", { year: 2099 });
+  check("…and a year that hasn't begun is refused", !taxAhead.ok, taxAhead);
   check("P&L net income agrees", pnl.ok && pnl.data.net_income === pnlLib.netIncome / 100, pnl);
   check("P&L lists the categorised expense", pnl.ok && pnl.data.expenses.some((r: { code: string; amount: number }) => r.code === "5100" && r.amount === 200), pnl);
   const closeOut = await or.call("get_close_checklist", { through: "2025-04-30" });
@@ -447,7 +485,7 @@ async function main() {
   const missingFiles = await or.call("list_transactions", { has_documents: false, min_amount: 100, max_amount: 130 });
   check("…and what's still missing a file, in a range", missingFiles.ok && missingFiles.data.transactions.every((t: { documents?: unknown }) => !t.documents), missingFiles);
   const yearEndOut = await or.call("get_year_end", { year: 2025 });
-  check("get_year_end summarises a year for the preparer (S73)", yearEndOut.ok && typeof yearEndOut.data.net_income === "number" && Array.isArray(yearEndOut.data.paid_600_or_more), yearEndOut);
+  check("get_year_end summarises a year for the preparer (S73)", yearEndOut.ok && typeof yearEndOut.data.net_income === "number" && Array.isArray(yearEndOut.data.form_1099.paid_at_least_that), yearEndOut);
   check(
     "…its uncategorised counts are named as counts, not like the dollar fields",
     yearEndOut.ok && Number.isInteger(yearEndOut.data.still_uncategorized.transactions_out) && Number.isInteger(yearEndOut.data.still_uncategorized.transactions_in),

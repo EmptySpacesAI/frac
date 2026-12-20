@@ -120,8 +120,9 @@ export async function setFiscalYear(
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 12) {
     return { ok: false, error: "Pick a month from the list." };
   }
+  let budgets: boolean;
   try {
-    await setFiscalYearStart(ws.ctx.db, raw);
+    ({ budgets } = await setFiscalYearStart(ws.ctx.db, raw));
   } catch (e) {
     if (e instanceof Refused) return { ok: false, error: e.message };
     throw e;
@@ -130,7 +131,7 @@ export async function setFiscalYear(
   await noteWeb(ws.ctx, "Changed the fiscal year", `Starts in ${month}`);
   revalidateBooks();
   revalidatePath("/", "layout");
-  return { ok: true, message: `The fiscal year now starts on ${month} 1.` };
+  return { ok: true, message: `The fiscal year now starts on ${month} 1.${budgets ? " Your budgets stay with their year, which now covers other months: look them over." : ""}` };
 }
 
 /**

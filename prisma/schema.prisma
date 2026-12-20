@@ -69,6 +69,7 @@ model Account {
   workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lines     JournalLine[]
   rules     CategoryRule[]
+  budgets   BudgetLine[]
   loan          Loan?  @relation("LoanPrincipal")
   loansInterest Loan[] @relation("LoanInterest")
   assets             FixedAsset[] @relation("AssetCost")
@@ -288,6 +289,60 @@ model CategoryRule {
   @@index([workspaceId, accountId])
 }
 
+// What an income or expense account should come to in a month of a fiscal year
+// (lib/budget.ts). The year is the fiscal year's name: the calendar year it
+// ends in. Always above zero; an account with no budget has no row.
+model BudgetLine {
+  id           String   @id @default(cuid())
+  workspaceId  String   @default(dbgenerated("current_workspace_id()"))
+  year         Int
+  accountId    String
+  monthlyCents BigInt
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // Composite, like CategoryRule's: the account id comes from the browser.
+  account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, year, accountId])
+  @@index([workspaceId, accountId])
+}
+
+// Who a 1099-NEC is from and to (lib/form1099.ts): the company's own details
+// (kind PAYER, one a company: a partial unique index) and each contractor's
+// (RECIPIENT). The taxpayer number is only ever stored sealed (lib/crypto.ts),
+// and a CHECK holds the database to it; `tinLast4` is all that is ever shown.
+model TaxParty {
+  id           String   @id @default(cuid())
+  workspaceId  String   @default(dbgenerated("current_workspace_id()"))
+  kind         String
+  // The payees of the books that are this person, as personKey writes them.
+  payeeKeys    String[] @default([])
+  needs1099    Boolean  @default(true)
+  // B: a business name. I: an individual's.
+  nameType     String
+  businessName String   @default("")
+  firstName    String   @default("")
+  middleName   String   @default("")
+  lastName     String   @default("")
+  tinType      String?
+  tinSealed    String?
+  tinLast4     String?
+  address1     String   @default("")
+  address2     String   @default("")
+  city         String   @default("")
+  state        String   @default("")
+  zip          String   @default("")
+  phone        String   @default("")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
 // A loan the company pays back in instalments: its terms, and the two accounts
 // its payments split between. The bank only ever says "payment, $500"; the
 // terms say how much of it was interest (lib/loanMath.ts, lib/loans.ts). What
@@ -490,6 +545,8 @@ model Workspace {
   entries          JournalEntry[]
   transactions     Transaction[]
   rules            CategoryRule[]
+  budgetLines      BudgetLine[]
+  taxParties       TaxParty[]
   loans            Loan[]
   loanPayments     LoanPayment[]
   fixedAssets      FixedAsset[]

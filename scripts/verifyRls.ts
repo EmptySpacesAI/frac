@@ -244,6 +244,23 @@ async function main() {
   await dbA.categoryRule.create({ data: { matchKey: "acme", direction: "OUT", accountId: A.expense.id } });
   check("A sees its rule", (await dbA.categoryRule.count()) === 1);
   check("B sees no rule", (await dbB.categoryRule.count()) === 0);
+  await dbA.budgetLine.create({ data: { year: 2026, accountId: A.expense.id, monthlyCents: 5000 } });
+  check("A sees its budget, B doesn't", (await dbA.budgetLine.count()) === 1 && (await dbB.budgetLine.count()) === 0);
+  await dbB.budgetLine.deleteMany({});
+  await dbB.budgetLine.updateMany({ data: { monthlyCents: 1 } });
+  check("…and B can't change it or take it away", (await dbA.budgetLine.findFirst())?.monthlyCents === 5000);
+  await rejects("A can't budget one of B's accounts", () => dbA.budgetLine.create({ data: { year: 2026, accountId: B.expense.id, monthlyCents: 5000 } }), /foreign key/i);
+  await rejects("A can't write a budget into B", () => dbA.budgetLine.create({ data: { workspaceId: dbB.workspaceId, year: 2026, accountId: B.expense.id, monthlyCents: 5000 } }), /row-level security/i);
+  const person = { kind: "RECIPIENT", payeeKeys: ["ach jane doe"], nameType: "I", firstName: "Jane", lastName: "Doe" };
+  await dbA.taxParty.create({ data: person });
+  check("A sees its contractor, B doesn't", (await dbA.taxParty.count()) === 1 && (await dbB.taxParty.count()) === 0);
+  await dbB.taxParty.updateMany({ data: { lastName: "Roe" } });
+  await dbB.taxParty.deleteMany({});
+  check("…and B can't change or remove them", (await dbA.taxParty.findFirst())?.lastName === "Doe");
+  await rejects("A can't write a contractor into B", () => dbA.taxParty.create({ data: { ...person, workspaceId: dbB.workspaceId } }), /row-level security/i);
+  await rejects("the database refuses a taxpayer number in the clear", () => dbA.taxParty.create({ data: { ...person, tinType: "SSN", tinSealed: "123-45-6789", tinLast4: "6789" } }), /check constraint/i);
+  await dbA.taxParty.create({ data: { kind: "PAYER", nameType: "B", businessName: "A Inc" } });
+  await rejects("a company is one payer, not two", () => dbA.taxParty.create({ data: { kind: "PAYER", nameType: "B", businessName: "A Two" } }), /Unique constraint/i);
   await rejects(
     "a rule in A cannot point at B's account",
     () => dbA.categoryRule.create({ data: { matchKey: "cross", direction: "OUT", accountId: B.expense.id } }),
@@ -365,19 +382,21 @@ async function main() {
     () => systemDb.account.create({ data: { workspaceId: a.id, code: "9998", name: "unscoped", type: "ASSET", normalBalance: "DEBIT" } }),
     /row-level security/i
   );
-  const [acc, lines, txns, settings, rules, docs, files] = await Promise.all([
+  const [acc, lines, txns, settings, rules, budgets, parties, docs, files] = await Promise.all([
     systemDb.account.count(),
     systemDb.journalLine.count(),
     systemDb.transaction.count(),
     systemDb.workspaceSettings.count(),
     systemDb.categoryRule.count(),
+    systemDb.budgetLine.count(),
+    systemDb.taxParty.count(),
     systemDb.document.count(),
     systemDb.documentContent.count(),
   ]);
   check(
     "the unscoped client sees no ledger rows at all",
-    acc + lines + txns + settings + rules + docs + files === 0,
-    `${acc}/${lines}/${txns}/${settings}/${rules}/${docs}/${files}`
+    acc + lines + txns + settings + rules + budgets + parties + docs + files === 0,
+    `${acc}/${lines}/${txns}/${settings}/${rules}/${budgets}/${parties}/${docs}/${files}`
   );
 
   console.log("\n— interactive transactions —");

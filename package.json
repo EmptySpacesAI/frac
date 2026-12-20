@@ -19,6 +19,7 @@
     "verify:quickbooks": "TZ=UTC tsx scripts/verifyQuickbooks.ts",
     "verify:demo": "TZ=UTC tsx scripts/verifyDemo.ts",
     "verify:movein": "TZ=UTC tsx scripts/verifyMoveIn.ts",
+    "verify:reports": "TZ=UTC tsx scripts/verifyReports.ts",
     "verify:loans": "TZ=UTC tsx scripts/verifyLoans.ts",
     "verify:assets": "TZ=UTC tsx scripts/verifyAssets.ts",
     "verify:mileage": "TZ=UTC tsx scripts/verifyMileage.ts",

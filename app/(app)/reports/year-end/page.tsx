@@ -1,13 +1,15 @@
 import Link from "next/link";
-import { fiscalYearDays, fiscalYearLabel, form1099Year } from "@/lib/fiscalYear";
+import { fiscalYearChoice, fiscalYearDays, fiscalYearLabel, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { Download } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import { PdfButton } from "@/components/ExportButton";
 import ReportIntro from "@/components/ReportIntro";
-import YearPicker from "@/components/YearPicker";
+import YearNav from "@/components/YearNav";
 import { requireWorkspace } from "@/lib/auth/workspace";
-import { FORM_1099_THRESHOLD_CENTS, paymentsByPayee, yearEnd, yearEndYears } from "@/lib/reports";
+import { year1099 } from "@/lib/form1099";
+import { yearEnd } from "@/lib/reports";
 import { closeChecks } from "@/lib/close";
 import { booksLock } from "@/lib/lock";
 import { formatUSD } from "@/lib/money";
@@ -36,16 +38,14 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const { db, workspace, role } = await requireWorkspace();
   const sp = single(await searchParams);
   // The company's clock: which year is this one, and its today (R-M17).
-  // The years the books cover, most recent six; default to the last full one,
-  // or this year for a company that began in it (A6-27).
-  const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);
-  const { first: firstYear, current } = await yearEndYears(db, now, fiscalStart);
-  const latest = Math.max(current - 1, firstYear);
-  // A whole year the books cover, or the default: "2025.5" from the address
-  // bar was a year of its own, with dates no calendar has.
-  const asked = Number(sp.year);
-  const year = Number.isInteger(asked) && asked >= firstYear && asked <= current ? asked : latest;
-  const years = Array.from({ length: current - firstYear + 1 }, (_, i) => current - i).slice(0, 6);
+  // Its fiscal years are each named for the calendar year they end in
+  // (lib/fiscalYear.ts → fiscalYearChoice).
+  const [now, fiscalStart, first] = await Promise.all([
+    companyNow(db),
+    fiscalStartMonth(db),
+    db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),
+  ]);
+  const { year, years, current } = fiscalYearChoice(sp.year, now, first?.date ?? null, fiscalStart);
   const toDate = year === current;
 
   // This year's checklist and its residuals run through the company's today,
@@ -55,14 +55,18 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   // 1099s go by calendar year whatever the fiscal year (lib/fiscalYear.ts → form1099Year).
   const payeeYear = form1099Year(year, fiscalStart);
   const yearName = fiscalYearLabel(year, fiscalStart);
-  const [lock, ye, buckets, payees, checks] = await Promise.all([
+  const [lock, ye, buckets, list1099, checks] = await Promise.all([
     booksLock(db),
     yearEnd(db, year),
     db.account.findMany({ where: { code: { in: ["6900", "4990"] } }, select: { id: true, code: true } }),
-    paymentsByPayee(db, new Date(payeeYear, 0, 1), new Date(payeeYear, 11, 31, 23, 59, 59, 999)),
+    year1099(db, payeeYear),
     closeChecks(db, days.first, closeThrough),
   ]);
-  const over1099 = payees.filter((p) => p.totalCents >= FORM_1099_THRESHOLD_CENTS);
+  // The 1099s page's own list: one person under two spellings is one line.
+  const atLeast = `$${(list1099.thresholdCents / 100).toLocaleString("en-US")} or more`;
+  const over1099 = list1099.contractors.filter((c) => c.status !== "under" && c.status !== "not-needed" && (c.status === "by-hand" || c.totalCents >= list1099.thresholdCents));
+  const noneNeeded = list1099.contractors.some((c) => c.status === "not-needed");
+  const paidLess = list1099.contractors.filter((c) => c.status === "under" && c.totalCents > 0).length;
   const { from, to, pnl, totalAssets, fxNote, uncategorized } = ye;
   const uncategorizedTotal = uncategorized.out + uncategorized.in;
   const bucketId = (code: string) => buckets.find((b) => b.code === code)?.id;
@@ -74,6 +78,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const ws = `ws=${workspace.id}`;
   const files: Array<{ report: ExportReport; query: string; detail: string }> = [
     { report: "pnl", query: `${range}&${ws}`, detail: toDate ? `${formatDate(from)} to today` : `${formatDate(from)} – ${formatDate(to)}` },
+    { report: "tax", query: `${range}&${ws}`, detail: `Income and expenses by tax form line, ${yearName}` },
     { report: "pnl-by-month", query: `${range}&${ws}`, detail: `A column per month, ${yearName}` },
     { report: "balance-sheet", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of ${formatDate(to)}` },
     { report: "trial-balance", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of ${formatDate(to)}` },
@@ -91,7 +96,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
         title="Year-end"
         subtitle={`${workspace.name} · ${yearName}${fiscalStart === 1 ? "" : ` · ${formatDate(from)} – ${formatDate(to)}`}`}
         actions={
-          <YearPicker years={years} year={year} path="/reports/year-end" label={(y) => `${fiscalYearLabel(y, fiscalStart)}${y === current ? " to date" : ""}`} />
+          <YearNav years={years} year={year} current={current} fiscalStart={fiscalStart} href={(y) => `/reports/year-end?year=${y}`} />
         }
       />
 
@@ -200,6 +205,15 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
             <a href={`/api/export/year-end?year=all&${ws}`} className="block pb-2 text-center text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
               …or everything since the books began
             </a>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium">For a bank or a lender</div>
+                <div className="text-xs text-muted-foreground">
+                  Profit &amp; loss, balance sheet and cash flow in one PDF, with the year before beside them
+                </div>
+              </div>
+              <PdfButton statement="package" workspaceId={workspace.id} from={from} to={filesTo} />
+            </div>
             {files.map((f) => (
               <div key={f.report} className="flex items-center justify-between gap-3">
                 <div>
@@ -217,31 +231,35 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
           </CardContent>
         </Card>
 
-        {/* The 1099-NEC list (S85): due Jan 31 for US contractors paid $600+. */}
+        {/* The 1099-NEC list (S85): due Jan 31 for US contractors paid the year's threshold. */}
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle as="h2">Paid $600 or more · {payeeYear}</CardTitle>
+            <CardTitle as="h2">Paid {atLeast} · {payeeYear}</CardTitle>
             <CardDescription>
-              From 5300 Contractors and 5800 Professional Fees, by payee. A US contractor or firm paid
-              $600 or more by bank transfer usually gets a 1099-NEC by January 31 — not a corporation,
-              and not one paid by card. Your CPA decides; this is the list to start from.
+              From {list1099.accounts.map((a) => `${a.code} ${a.name}`).join(", ") || "the contractor accounts"}, by person. A US contractor or firm paid{" "}
+              {atLeast} by bank transfer usually gets a 1099-NEC by January 31 — not a corporation,
+              and not one paid by card. Their details, and the file to send from, are under{" "}
+              <Link href={`/reports/1099?year=${payeeYear}`} className="underline underline-offset-3 hover:text-foreground">
+                1099s
+              </Link>
+              .
               {fiscalStart !== 1 && ` 1099s go by calendar year whatever the fiscal year: this is calendar ${payeeYear}.`}
             </CardDescription>
           </CardHeader>
           <CardContent>
             {over1099.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Nobody was paid $600 or more on those accounts in {payeeYear}
-                {payees.length > 0 ? ` (${payees.length} paid less)` : ""}.
+                {noneNeeded ? "Nobody who gets a form" : "Nobody"} was paid {atLeast} on those accounts in {payeeYear}
+                {paidLess > 0 ? ` (${paidLess} paid less)` : ""}.
               </p>
             ) : (
               <ul className="divide-y text-sm">
                 {over1099.map((p) => (
-                  <li key={p.payee} className="flex items-center justify-between gap-4 py-2">
+                  <li key={p.party?.id ?? p.name} className="flex items-center justify-between gap-4 py-2">
                     <span className="min-w-0">
-                      <span className="block truncate font-medium">{p.payee}</span>
+                      <span className="block truncate font-medium">{p.name}</span>
                       <span className="block truncate text-xs text-muted-foreground">
-                        {p.payments} {p.payments === 1 ? "payment" : "payments"} · e.g. {p.example}
+                        {p.payments} {p.payments === 1 ? "payment" : "payments"} · e.g. {p.payees[0]?.example}
                       </span>
                     </span>
                     <span className="shrink-0 font-mono"><Money cents={p.totalCents} /></span>

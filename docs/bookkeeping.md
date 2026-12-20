@@ -146,6 +146,27 @@ chart from it; `pnpm run verify:company` holds all of it.
   (Schedule C, 1065 and 1120-S for 2026, 1120 for 2025). Edit it on the Chart of
   accounts. A sole-proprietor landlord files Schedule E, which isn't covered: the
   lines shown are Schedule C's.
+- **Budget** (`/reports/budget`, `lib/budget.ts`, `get_budget` / `set_budget`, the `budget`
+  CSV). One amount a month per income or expense account for a fiscal year (`BudgetLine`,
+  named by the year it ends in), the same every month. "Start from last year's actuals"
+  fills the form with each account's average month of the year before, over the whole
+  months of it the books cover. Moving the fiscal year leaves budgets with their year's
+  name, so they cover other months; Settings says so. The report sets a month, and the fiscal year through it, beside the
+  P&L's own actuals; an account with actuals and no budget is still a row, so the actual
+  totals are the P&L's. Last year's, this year's and next year's can be written; the two
+  Uncategorized accounts have none. A closed period doesn't matter to it: a budget is a
+  plan, and moves no booked amount.
+- **Tax report** (`/reports/tax`, `lib/taxReport.ts`, `get_tax_report`, the `tax` CSV and
+  the Year-end ZIP). A fiscal year's income and expenses added up by those lines, page 1
+  first and then Schedule K. What can't go on a line is listed rather than dropped — an
+  account with no tax line, a category the form has no place for (an owner's pay on
+  Schedule C) — so it always adds up to the P&L's net income. Nothing is adjusted: meals
+  stay whole with the 50% limit mentioned beside them, and when the year goes on a newer or
+  older revision than the one the lines were read from, the report says to check them.
+  On Schedule C, a home office and mileage nobody has booked are set under the total, on
+  their own lines and in no sum: they are worked out for the return and aren't in the
+  books ([Loans and deductions](loans-and-deductions.md)). Both go by calendar year, so a
+  company with another fiscal year gets neither.
 - **Changing it** adds the accounts the new chart has and renames ours where a
   person never renamed them: always for the accounts that mean the same on every
   chart (`2600`, `3000`, `3050`, `3900`, `4000`, `5210`, `5850`), which keep the
@@ -241,17 +262,55 @@ chart from it; `pnpm run verify:company` holds all of it.
 - **Exports.** Every statement page has "Export CSV" (`/api/export/<report>`,
   `lib/exports.ts` — the same `lib/reports.ts` functions the pages render, so the
   two can't disagree), and the Year-end page bundles a fiscal year's — profit &
-  loss (total and by month), balance sheet, trial balance, general ledger — for the
+  loss (total and by month), tax report, balance sheet, trial balance, general ledger — for the
   tax preparer, or all of them with every receipt from the year in one ZIP
   (`/api/export/year-end?year=`, streamed a file at a time through `lib/zip.ts`, a
   stored-not-compressed writer with no dependency). The P&L also has a **By month** view (`profitAndLossByMonth`, up to 24
   columns, clipped to the period so they add up to the total; `by_month` on
-  `get_profit_and_loss`) for the investor update and the board deck, and the Year-end
-  page lists who was paid $600 or more on 5300 Contractors and 5800 Professional Fees
-  (`paymentsByPayee`, grouped by the rule key; `payees` CSV; `get_payments_by_payee`) —
-  the list a January 1099-NEC filing starts from. Amounts
+  `get_profit_and_loss`) for the investor update and the board deck, a **Compare** view
+  (`lib/compare.ts`; `compare` on the tool, `pnl-compared` CSV) that sets the period beside
+  the one before it and the same days last year, with the change in dollars and percent —
+  like for like: a month to date against the same days of last month, a quarter to date
+  against the same days of the last fiscal quarter — and the Year-end
+  page lists who was paid the year's 1099-NEC threshold or more (1099s, below). The
+  `payees` CSV and `get_payments_by_payee` have every payee on the contractor accounts,
+  grouped by the rule key (`paymentsByPayee`). Amounts
   are plain numbers; a text cell that could be read as a formula is disarmed; the
   file starts with a UTF-8 BOM so Excel reads "€" as "€".
+- **PDFs for a bank or a lender** (`lib/statementsPdf.ts`, `/api/export/statements`). The
+  P&L, the balance sheet and the cash flow each have a PDF button, and the Year-end page
+  has all three in one file with a cover and the same days a year earlier beside them.
+  The figures are the report pages' own, read on one snapshot; every page says unaudited,
+  cash basis, US dollars (and, when history was imported, that it keeps its receivables
+  and payables). `lib/pdf.ts` writes the file with no dependency: the standard
+  Helvetica pair, tables that break across pages. Its fonts are Western European only, so
+  a name in another script is drawn as question marks (an accent is dropped instead).
+- **1099s** (`/reports/1099`, `lib/form1099.ts`, `get_1099_contractors`). Who gets a
+  1099-NEC for a calendar year and what is still missing to send it. The threshold is the
+  year's (`form1099Threshold`): $600 through 2025, $2,000 for payments made in 2026; from
+  2027 the IRS adjusts it for inflation, so **add each year's figure to
+  `lib/form1099Fields.ts`** when it is published — until then the page says to check it.
+  An editor types in each contractor's W-9 (legal name, taxpayer number, US address) and
+  ticks which payees of the books are that person; one person is added up before the
+  threshold is looked at. A corporation or a non-US person is marked as needing none.
+  Payees here are grouped by the whole name the bank gives (`personKey`), not by the rules'
+  four-word key, which can make two people one; payments that name nobody ("CHECK 1042")
+  are nobody's. What counts is money that left the company: not a card, however it was
+  entered. A contractor with bills this year or last (imported history keeps its payables)
+  or prepayments used up is left to work out by hand, since the books don't say when the
+  money went. The page names the
+  accounts it read, and the expense accounts it didn't because they have no tax line.
+  The taxpayer number is sealed at rest ([Secrets at rest](database.md#secrets-at-rest))
+  and only its last four are shown again, anywhere; a second person with a number already
+  on file is refused, and how often a company may try one is capped, so the rest can't be
+  guessed from that answer. The one way it leaves is the file an
+  **owner** downloads (`/api/export/1099-nec`, recorded in Activity, never in the Year-end
+  ZIP): a row per contractor in the order of the IRS's published guidelines for its
+  **tax year 2025** IRIS template. The portal takes only the template downloaded from it
+  (at most 250 rows, one year), whose own header row we have not seen, and no guidelines
+  for 2026 were out on 2026-12-20, when the form gained boxes for cash tips: so the file is
+  what to fill the template in from, not something to upload. Not here: tax withheld, the
+  states' copies, the copy each contractor is sent, and the 1099-MISC.
 - **The books close at each year end, by construction.** No closing entry is
   posted: the balance sheet, the trial balance and every ledger derive it. Income
   and expense accounts open each fiscal year at zero; `3900 Retained Earnings`

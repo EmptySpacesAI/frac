@@ -1,0 +1,204 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { CircleAlert, History } from "lucide-react";
+import Money from "@/components/Money";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import type { BudgetAccount } from "@/lib/budget";
+import { parseMoneyInput } from "@/lib/money";
+import { runAction } from "@/lib/runAction";
+import { saveBudget } from "../actions";
+
+/** Cents as a person would type them: "1,250", "19.99"; empty for nothing. */
+const typed = (cents: number) =>
+  cents === 0 ? "" : (cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 });
+
+/** What a field says: cents, 0 when it is empty, null when it isn't an amount. */
+const read = (raw: string): number | null => (raw.trim() === "" ? 0 : parseMoneyInput(raw));
+
+export default function BudgetForm({
+  workspaceId,
+  year,
+  yearName,
+  lastYearName,
+  accounts,
+  back,
+}: {
+  workspaceId: string;
+  year: number;
+  yearName: string;
+  lastYearName: string;
+  accounts: BudgetAccount[];
+  /** The report, at a month of this year. */
+  back: string;
+}) {
+  const router = useRouter();
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(accounts.map((a) => [a.id, typed(a.monthlyCents)])));
+  const [error, setError] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
+  const [pending, start] = useTransition();
+
+  const cents = (a: BudgetAccount) => read(values[a.id] ?? "");
+  const hasLastYear = accounts.some((a) => !a.isArchived && (a.lastYearCents ?? 0) > 0);
+
+  function startFromLastYear() {
+    setValues(Object.fromEntries(accounts.map((a) => [a.id, typed(a.isArchived ? 0 : (a.lastYearCents ?? 0))])));
+    setTried(false);
+    setError(null);
+    toast.success(`Filled in from ${lastYearName}. Nothing is saved until you save it.`);
+  }
+
+  function submit() {
+    if (pending) return;
+    const wrong = accounts.find((a) => cents(a) === null);
+    if (wrong) {
+      setTried(true);
+      document.getElementById(`budget-${wrong.id}`)?.focus();
+      return;
+    }
+    setError(null);
+    start(async () => {
+      // Only what this person changed: the rest may have been changed by
+      // someone else since the page opened, and would be put back.
+      const lines = accounts.map((a) => ({ accountId: a.id, monthlyCents: cents(a) ?? 0 })).filter((l, i) => l.monthlyCents !== accounts[i].monthlyCents);
+      const r = await runAction(() => saveBudget(workspaceId, { year, lines }), { quiet: true });
+      if (!r.ok) return setError(r.error);
+      toast.success(`Saved the ${yearName} budget.`);
+      router.push(back);
+    });
+  }
+
+  const total = (type: BudgetAccount["type"]) => accounts.filter((a) => a.type === type).reduce((s, a) => s + (cents(a) ?? 0), 0);
+  const income = total("INCOME");
+  const expense = total("EXPENSE");
+
+  const group = (title: string, type: BudgetAccount["type"], sum: number) => (
+    <tbody>
+      <tr className="bg-muted/50">
+        <th colSpan={4} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+          {title}
+        </th>
+      </tr>
+      {accounts
+        .filter((a) => a.type === type)
+        .map((a) => {
+          const now = cents(a);
+          const bad = tried && now === null;
+          return (
+            <tr key={a.id} className="border-t">
+              <th scope="row" id={`account-${a.id}`} className="px-4 py-1.5 text-left font-normal">
+                <span className="mr-2 text-muted-foreground">{a.code}</span>
+                {a.name}
+                {a.isArchived && <span className="text-muted-foreground"> · archived</span>}
+              </th>
+              <td className="hidden px-2 py-1.5 text-right font-mono text-muted-foreground sm:table-cell">
+                {a.lastYearCents ? <Money cents={a.lastYearCents} /> : "—"}
+              </td>
+              <td className="px-2 py-1.5 text-right">
+                <Input
+                  id={`budget-${a.id}`}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0"
+                  className="ml-auto w-28 text-right font-mono"
+                  value={values[a.id] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [a.id]: e.target.value }))}
+                  aria-labelledby={`account-${a.id}`}
+                  aria-invalid={bad || undefined}
+                  aria-describedby={bad ? `budget-${a.id}-error` : undefined}
+                />
+                {bad && (
+                  <span id={`budget-${a.id}-error`} className="block text-xs text-destructive">
+                    Type an amount like 1,250
+                  </span>
+                )}
+              </td>
+              <td className="hidden px-4 py-1.5 text-right font-mono text-muted-foreground sm:table-cell">{now ? <Money cents={now * 12} /> : "—"}</td>
+            </tr>
+          );
+        })}
+      <tr className="border-t font-medium">
+        <th scope="row" className="px-4 py-2 text-left font-[weight:inherit]">Total {title.toLowerCase()}</th>
+        <td className="hidden sm:table-cell" />
+        <td className="px-2 py-2 pr-5 text-right font-mono">
+          <Money cents={sum} />
+        </td>
+        <td className="hidden px-4 py-2 text-right font-mono sm:table-cell">
+          <Money cents={sum * 12} />
+        </td>
+      </tr>
+    </tbody>
+  );
+
+  const head = "px-2 py-2 text-right text-xs font-medium text-muted-foreground";
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <Button type="button" variant="outline" size="sm" onClick={startFromLastYear} disabled={!hasLastYear}>
+          <History />
+          Start from {lastYearName}&rsquo;s actuals
+        </Button>
+        <p className="text-xs text-muted-foreground">
+          {hasLastYear
+            ? `Fills every account with its average month of ${lastYearName}, replacing what is typed here.`
+            : `The books don't cover enough of ${lastYearName} to start from.`}
+        </p>
+      </div>
+      <Card className="gap-0 overflow-hidden py-0">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Monthly budget by account</caption>
+          <thead>
+            <tr className="border-b">
+              <th scope="col" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                Account
+              </th>
+              <th scope="col" className={`${head} hidden sm:table-cell`}>{lastYearName}, average month</th>
+              <th scope="col" className={`${head} pr-5`}>Budget a month</th>
+              <th scope="col" className={`${head} hidden px-4 sm:table-cell`}>Over the year</th>
+            </tr>
+          </thead>
+          {group("Income", "INCOME", income)}
+          {group("Expense", "EXPENSE", expense)}
+          <tbody>
+            <tr className="border-t-2 font-medium">
+              <th scope="row" className="px-4 py-2 text-left font-[weight:inherit]">Net income</th>
+              <td className="hidden sm:table-cell" />
+              <td className="px-2 py-2 pr-5 text-right font-mono">
+                <Money cents={income - expense} />
+              </td>
+              <td className="hidden px-4 py-2 text-right font-mono sm:table-cell">
+                <Money cents={(income - expense) * 12} />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </Card>
+      {error && (
+        <Alert variant="destructive" className="mt-4">
+          <CircleAlert />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <div className="mt-4 flex items-center justify-end gap-2">
+        <Button type="button" variant="outline" onClick={() => !pending && router.push(back)} aria-disabled={pending}>
+          Cancel
+        </Button>
+        <Button type="submit" aria-disabled={pending}>
+          {pending && <Spinner />}
+          {pending ? "Saving…" : "Save the budget"}
+        </Button>
+      </div>
+    </form>
+  );
+}

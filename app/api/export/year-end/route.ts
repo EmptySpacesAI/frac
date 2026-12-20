@@ -17,6 +17,7 @@ export const dynamic = "force-dynamic";
 const REPORTS: Array<{ report: ExportReport; asOf: boolean }> = [
   { report: "pnl", asOf: false },
   { report: "pnl-by-month", asOf: false },
+  { report: "tax", asOf: false },
   { report: "balance-sheet", asOf: true },
   { report: "trial-balance", asOf: true },
   { report: "general-ledger", asOf: false },
@@ -90,6 +91,8 @@ export async function GET(req: Request) {
       db,
       async (tx, emit) => {
         for (const { report, asOf } of REPORTS) {
+          // A tax form is one year's: every year at once goes on none.
+          if (all && report === "tax") continue;
           const range = asOf ? { from: new Date(0), to } : report === "payees" ? payeeRange : { from, to };
           const long = streamedReport(tx, workspace.slug, report, range);
           if (long) {
