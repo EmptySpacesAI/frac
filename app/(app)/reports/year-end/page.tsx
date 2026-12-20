@@ -8,7 +8,8 @@ import { PdfButton } from "@/components/ExportButton";
 import ReportIntro from "@/components/ReportIntro";
 import YearNav from "@/components/YearNav";
 import { requireWorkspace } from "@/lib/auth/workspace";
-import { FORM_1099_THRESHOLD_CENTS, paymentsByPayee, yearEnd } from "@/lib/reports";
+import { year1099 } from "@/lib/form1099";
+import { yearEnd } from "@/lib/reports";
 import { closeChecks } from "@/lib/close";
 import { booksLock } from "@/lib/lock";
 import { formatUSD } from "@/lib/money";
@@ -54,14 +55,18 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   // 1099s go by calendar year whatever the fiscal year (lib/fiscalYear.ts → form1099Year).
   const payeeYear = form1099Year(year, fiscalStart);
   const yearName = fiscalYearLabel(year, fiscalStart);
-  const [lock, ye, buckets, payees, checks] = await Promise.all([
+  const [lock, ye, buckets, list1099, checks] = await Promise.all([
     booksLock(db),
     yearEnd(db, year),
     db.account.findMany({ where: { code: { in: ["6900", "4990"] } }, select: { id: true, code: true } }),
-    paymentsByPayee(db, new Date(payeeYear, 0, 1), new Date(payeeYear, 11, 31, 23, 59, 59, 999)),
+    year1099(db, payeeYear),
     closeChecks(db, days.first, closeThrough),
   ]);
-  const over1099 = payees.filter((p) => p.totalCents >= FORM_1099_THRESHOLD_CENTS);
+  // The 1099s page's own list: one person under two spellings is one line.
+  const atLeast = `$${(list1099.thresholdCents / 100).toLocaleString("en-US")} or more`;
+  const over1099 = list1099.contractors.filter((c) => c.status !== "under" && c.status !== "not-needed" && (c.status === "by-hand" || c.totalCents >= list1099.thresholdCents));
+  const noneNeeded = list1099.contractors.some((c) => c.status === "not-needed");
+  const paidLess = list1099.contractors.filter((c) => c.status === "under" && c.totalCents > 0).length;
   const { from, to, pnl, totalAssets, fxNote, uncategorized } = ye;
   const uncategorizedTotal = uncategorized.out + uncategorized.in;
   const bucketId = (code: string) => buckets.find((b) => b.code === code)?.id;
@@ -226,31 +231,35 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
           </CardContent>
         </Card>
 
-        {/* The 1099-NEC list (S85): due Jan 31 for US contractors paid $600+. */}
+        {/* The 1099-NEC list (S85): due Jan 31 for US contractors paid the year's threshold. */}
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle as="h2">Paid $600 or more · {payeeYear}</CardTitle>
+            <CardTitle as="h2">Paid {atLeast} · {payeeYear}</CardTitle>
             <CardDescription>
-              From 5300 Contractors and 5800 Professional Fees, by payee. A US contractor or firm paid
-              $600 or more by bank transfer usually gets a 1099-NEC by January 31 — not a corporation,
-              and not one paid by card. Your CPA decides; this is the list to start from.
+              From {list1099.accounts.map((a) => `${a.code} ${a.name}`).join(", ") || "the contractor accounts"}, by person. A US contractor or firm paid{" "}
+              {atLeast} by bank transfer usually gets a 1099-NEC by January 31 — not a corporation,
+              and not one paid by card. Their details, and the file to send from, are under{" "}
+              <Link href={`/reports/1099?year=${payeeYear}`} className="underline underline-offset-3 hover:text-foreground">
+                1099s
+              </Link>
+              .
               {fiscalStart !== 1 && ` 1099s go by calendar year whatever the fiscal year: this is calendar ${payeeYear}.`}
             </CardDescription>
           </CardHeader>
           <CardContent>
             {over1099.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Nobody was paid $600 or more on those accounts in {payeeYear}
-                {payees.length > 0 ? ` (${payees.length} paid less)` : ""}.
+                {noneNeeded ? "Nobody who gets a form" : "Nobody"} was paid {atLeast} on those accounts in {payeeYear}
+                {paidLess > 0 ? ` (${paidLess} paid less)` : ""}.
               </p>
             ) : (
               <ul className="divide-y text-sm">
                 {over1099.map((p) => (
-                  <li key={p.payee} className="flex items-center justify-between gap-4 py-2">
+                  <li key={p.party?.id ?? p.name} className="flex items-center justify-between gap-4 py-2">
                     <span className="min-w-0">
-                      <span className="block truncate font-medium">{p.payee}</span>
+                      <span className="block truncate font-medium">{p.name}</span>
                       <span className="block truncate text-xs text-muted-foreground">
-                        {p.payments} {p.payments === 1 ? "payment" : "payments"} · e.g. {p.example}
+                        {p.payments} {p.payments === 1 ? "payment" : "payments"} · e.g. {p.payees[0]?.example}
                       </span>
                     </span>
                     <span className="shrink-0 font-mono"><Money cents={p.totalCents} /></span>

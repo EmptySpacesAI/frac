@@ -444,6 +444,8 @@ async function main() {
   );
   const tax = await or.call("get_tax_report", { year: 2025 });
   check("get_tax_report adds up to the same net income, with what to check", tax.ok && tax.data.net_income === pnlLib.netIncome / 100 && tax.data.notes.length > 0, tax);
+  const contractors = await or.call("get_1099_contractors", {});
+  check("get_1099_contractors lists who is owed one, with no numbers or addresses", contractors.ok && Array.isArray(contractors.data.contractors) && contractors.data.notes.length > 0 && !/tin|address1|zip/i.test(JSON.stringify(contractors.data.contractors)), contractors);
   const taxAhead = await or.call("get_tax_report", { year: 2099 });
   check("…and a year that hasn't begun is refused", !taxAhead.ok, taxAhead);
   check("P&L net income agrees", pnl.ok && pnl.data.net_income === pnlLib.netIncome / 100, pnl);
@@ -481,7 +483,7 @@ async function main() {
   const missingFiles = await or.call("list_transactions", { has_documents: false, min_amount: 100, max_amount: 130 });
   check("…and what's still missing a file, in a range", missingFiles.ok && missingFiles.data.transactions.every((t: { documents?: unknown }) => !t.documents), missingFiles);
   const yearEndOut = await or.call("get_year_end", { year: 2025 });
-  check("get_year_end summarises a year for the preparer (S73)", yearEndOut.ok && typeof yearEndOut.data.net_income === "number" && Array.isArray(yearEndOut.data.paid_600_or_more), yearEndOut);
+  check("get_year_end summarises a year for the preparer (S73)", yearEndOut.ok && typeof yearEndOut.data.net_income === "number" && Array.isArray(yearEndOut.data.form_1099.paid_at_least_that), yearEndOut);
   check(
     "…its uncategorised counts are named as counts, not like the dollar fields",
     yearEndOut.ok && Number.isInteger(yearEndOut.data.still_uncategorized.transactions_out) && Number.isInteger(yearEndOut.data.still_uncategorized.transactions_in),

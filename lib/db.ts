@@ -122,6 +122,7 @@ const TENANT_TABLES = [
   "DocumentContent",
   "ActivityEvent",
   "BudgetLine",
+  "TaxParty",
 ] as const;
 
 // Global tables that carry a workspaceId anyway — who belongs where, and the
@@ -158,6 +159,7 @@ export type TenantDb = Pick<
   | "documentContent"
   | "activityEvent"
   | "budgetLine"
+  | "taxParty"
   | "$queryRaw"
   | "$executeRaw"
 >;

@@ -10,6 +10,22 @@ import { inflateSync } from "node:zlib";
 import { drawTable, fitText, PAGE, Pdf, textWidth, winAnsi, wrapText, type TableRow } from "@/lib/pdf";
 import { changeRatio, comparedAs, comparisonsFor } from "@/lib/compare";
 import { fiscalYearChoice, fiscalYearDays } from "@/lib/fiscalYear";
+import {
+  form1099Notes,
+  form1099Threshold,
+  formatTin,
+  irsAddress,
+  irsBusiness,
+  irsBusinessLines,
+  irsCity,
+  irsPerson,
+  maskedTin,
+  necFileNote,
+  partyProblems,
+  tinProblem,
+  type PartyFields,
+  type TinType,
+} from "@/lib/form1099Fields";
 import { budgetBasis, budgetMonth } from "@/lib/budget";
 import { monthKey, resolvePeriod, toInputDate } from "@/lib/period";
 
@@ -138,6 +154,30 @@ function pdfs() {
   check("a section of one row stays whole, from its heading to the last total", stranded.length === 0, stranded);
   const big = read.pages.flat().filter((t) => t.text === "$99,999,999,999.99");
   check("a figure too wide for its column is drawn smaller, whole", big.length === 12 && big.every((t) => t.size < 9 && t.x >= 350), big[0]);
+}
+
+const PERSON: PartyFields = { nameType: "I", businessName: "", firstName: "Jane", middleName: "", lastName: "Doe", tinType: "SSN", tin: "123-45-6789", address1: "12 Main St., Apt. #4", address2: "", city: "St. Louis", state: "MO", zip: "63101", phone: "" };
+const COMPANY: PartyFields = { ...PERSON, nameType: "B", businessName: "Verify & Sons, Inc.", firstName: "", lastName: "", tinType: "EIN", tin: "12-3456789", address1: "1 Elm Ave", city: "Boston", state: "MA", zip: "02139-1234", phone: "(617) 555-0100" };
+
+function form1099() {
+  console.log("\n— 1099-NEC rules —");
+  const at = (y: number) => form1099Threshold(y);
+  check("the threshold is $600 through 2025, $2,000 in 2026, and unsettled after", at(2024).cents === 60_000 && at(2025).cents === 60_000 && at(2026).cents === 200_000 && at(2026).settled && at(2027).cents === 200_000 && !at(2027).settled);
+  check("…and the page says so for 2027 only", /adjusts the \$2,000/.test(form1099Notes(2027, (c) => `$${c / 100}`)[0]) && !/adjusts/.test(form1099Notes(2026, String).join()));
+  check("only 2025's columns are said to be the IRS's for that year", !/only ones we have checked/.test(necFileNote(2025)) && /only ones we have checked.*probably differ/.test(necFileNote(2026)) && [2024, 2025, 2026].every((y) => /takes only the template you download/.test(necFileNote(y))));
+  const tins: Array<[TinType, string, boolean]> = [
+    ["SSN", "123-45-6789", true], ["SSN", "123456789", true], ["SSN", "12345678", false], ["SSN", "000-12-3456", false], ["SSN", "666-12-3456", false], ["SSN", "912-70-1234", false], ["SSN", "123-00-6789", false], ["SSN", "123-45-0000", false], ["SSN", "123-45-678x9", false],
+    ["EIN", "12-3456789", true], ["EIN", "00-3456789", false], ["ITIN", "912-70-1234", true], ["ITIN", "912-93-1234", false], ["ITIN", "123-45-6789", false], ["ATIN", "912-93-1234", true],
+  ];
+  const off = tins.filter(([t, raw, ok]) => (tinProblem(t, raw) === null) !== ok);
+  check("a number that can't be one is refused, and one that can isn't", off.length === 0, off);
+  check("a number is written the IRS's way, and shown by its last four", formatTin("SSN", "123456789") === "123-45-6789" && formatTin("EIN", "123456789") === "12-3456789" && maskedTin("EIN", "6789") === "••-•••6789" && maskedTin("SSN", "6789") === "•••-••-6789");
+  check("names and addresses come out in the IRS's characters", irsBusiness("Café & Co., Inc.") === "Cafe & Co Inc" && irsPerson("Seán O’Brien-Roe") === "Sean OBrien-Roe" && irsAddress("12 Main St., Apt. #4") === "12 Main St Apt 4" && irsCity("Winston-Salem") === "Winston Salem" && irsBusiness("-=Acme") === "Acme", [irsBusiness("Café & Co., Inc."), irsPerson("Seán O’Brien-Roe"), irsBusiness("-=Acme")]);
+  const long = irsBusinessLines("The Very Long Name of a Perfectly Ordinary Consulting Partnership LLC");
+  check("a long business name goes over two lines of 40, broken at a word", long?.join("|") === "The Very Long Name of a Perfectly|Ordinary Consulting Partnership LLC" && irsBusinessLines("x".repeat(41)) === null, long);
+  const wrong = (p: Partial<PartyFields>) => Object.keys(partyProblems({ ...PERSON, ...p })).join();
+  check("a good W-9 has nothing wrong with it, and an empty one only things missing", wrong({}) === "" && Object.keys(partyProblems(COMPANY)).length === 0 && wrong({ firstName: "", lastName: "", tin: "", address1: "", city: "", state: "", zip: "" }) === "");
+  check("what the IRS would refuse is said at the field", wrong({ lastName: "東京" }) === "lastName" && wrong({ firstName: "Jane2" }) === "firstName" && wrong({ lastName: "x".repeat(21) }) === "lastName" && wrong({ zip: "6310" }) === "zip" && wrong({ state: "ZZ" }) === "state" && wrong({ address1: "y".repeat(36) }) === "address1" && wrong({ tinType: null }) === "tinType" && wrong({ nameType: "B", businessName: "z".repeat(41) }) === "businessName");
 }
 
 const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
@@ -316,6 +356,133 @@ async function withDatabase() {
     check("imported history is not called cash basis, on the cover or any page", /can include unpaid invoices/.test(words(moved[0])) && moved.every((p) => /except imported history/.test(words(p))) && !pages.some((p) => /imported/.test(words(p))));
     check("the cover says the books begin partway through the earlier year", pages[0].some((t) => /begin on Mar 5, 2025.*covers only part/.test(t.text)), pages[0].map((t) => t.text));
     check("…and where each statement starts", ["Profit and loss", "Balance sheet", "Cash flow"].every((s) => pages[Number(rowIn([pages[0]], s)) - 1]?.some((t) => t.text === s)));
+    console.log("\n— database: 1099s —");
+    const { year1099, savePayer, saveContractor, removeContractor, necFile, taxPayer, NEC_COLUMNS } = await import("@/lib/form1099");
+    const { resetDataKeyCache } = await import("@/lib/crypto");
+    const keyBefore = process.env.BOOKS_DATA_KEY;
+    const useKey = (k: string | undefined) => {
+      if (k === undefined) delete process.env.BOOKS_DATA_KEY;
+      else process.env.BOOKS_DATA_KEY = k;
+      resetDataKeyCache();
+    };
+    const refusal = (p: Promise<unknown>) => p.then(() => "(not refused)", (e: Error) => e.message);
+    try {
+      for (const [date, cents, memo] of [["2026-04-01", 150_000, "ACH JANE DOE"], ["2026-05-01", 150_050, "ZELLE J DOE"], ["2026-05-02", 199_999, "ACH SAM ROE"], ["2026-06-03", 200_000, "WIRE BIG CORP"], ["2025-05-01", 70_000, "ACH JANE DOE"]] as const) {
+        await spend(date, "5300", cents, memo);
+      }
+      // Two people the rules' four-word key calls one, two checks, a card by hand, a Wise card, and a bill.
+      await spend("2026-07-01", "5300", 120_000, "Zelle payment to Pat Lee Poe Jones");
+      await spend("2026-07-02", "5300", 120_000, "Zelle payment to Pat Lee Poe Smith");
+      await spend("2026-07-03", "5300", 150_000, "CHECK 1042");
+      await spend("2026-07-04", "5300", 150_000, "CHECK 1043");
+      await spend("2026-07-05", "5300", 500_000, "Card transaction of 5,000.00 USD issued by Print Shop");
+      const card = await db.account.create({ data: { code: "2005", name: "Chase Visa", type: "LIABILITY", normalBalance: "CREDIT" } });
+      const payable = await db.account.create({ data: { code: "2150", name: "Accounts Payable", type: "LIABILITY", normalBalance: "CREDIT" } });
+      const oddCard = await db.account.create({ data: { code: "2160", name: "Amex Gold", type: "LIABILITY", normalBalance: "CREDIT" } });
+      const oddPayable = await db.account.create({ data: { code: "2051", name: "Accounts payable (old)", type: "LIABILITY", normalBalance: "CREDIT" } });
+      const prepaid = await db.account.create({ data: { code: "1310", name: "Retainers", type: "ASSET", normalBalance: "DEBIT" } });
+      const due = await db.account.findFirstOrThrow({ where: { type: "EQUITY" } });
+      for (const [from, memo, when] of [
+        [card.id, "ACH VISA GUY", "2026-08-01"],
+        [oddCard.id, "ACH AMEX GUY", "2026-08-01"],
+        [payable.id, "ACH BILLED GAL", "2026-08-01"],
+        [oddPayable.id, "ACH OLD PAYABLE", "2026-08-01"],
+        [prepaid.id, "ACH RETAINED FIRM", "2026-08-01"],
+        [due.id, "ACH OWNER PAID", "2026-08-01"],
+        [payable.id, "ACH LATE PAID", "2025-12-20"],
+      ] as const) {
+        await createJournalEntry({ date: on(when), memo, lines: [{ accountId: await idOf("5300"), debitCents: 400_000 }, { accountId: from, creditCents: 400_000 }] }, db);
+      }
+      const of = async (y: number, who: string) => (await year1099(db, y)).contractors.find((c) => c.name === who || c.payees.some((p) => p.payee === who));
+      const keys = (await year1099(db, 2026)).contractors.map((c) => c.payees[0].payee);
+      const [jane, jdoe, roe, corp] = [/^jane doe$/, /^j doe$/, /roe/, /corp/].map((r) => keys.find((k) => r.test(k))!);
+      check("$700 got a form in 2025, and two spellings of $1,500 look like nobody in 2026", (await of(2025, jane))?.status === "incomplete" && (await of(2026, jane))?.status === "under" && (await of(2026, roe))?.status === "under" && (await of(2026, corp))?.status === "incomplete", keys);
+
+      check("two people are never one for sharing four words", (await of(2026, "pat lee poe jones"))?.totalCents === 120_000 && (await of(2026, "pat lee poe smith"))?.totalCents === 120_000);
+      const nobody = (await year1099(db, 2026)).contractors.find((c) => c.status === "unnamed");
+      check("checks that name nobody are nobody's, not one contractor called check", nobody?.totalCents === 300_000 && nobody.name === "(no description)" && !keys.includes("check"), nobody);
+      check("a card payment isn't counted, entered by hand or by Wise's card", !keys.some((k) => /visa|print|amex/.test(k)), keys);
+      const billed = { ...PERSON, firstName: "Bill", lastName: "Gal", tin: "234-56-7890", id: null, payeeKeys: ["billed gal"], needs1099: true };
+
+      useKey(undefined);
+      const bare = await refusal(saveContractor(db, { ...PERSON, id: null, payeeKeys: [jane, jdoe], needs1099: true }));
+      check("with no key to seal it, a taxpayer number is refused and nothing is saved", /can't store a taxpayer number/.test(bare) && (await db.taxParty.count()) === 0, bare);
+      useKey(Buffer.alloc(32, 5).toString("base64"));
+      const saved = await saveContractor(db, { ...PERSON, id: null, payeeKeys: [jane, jdoe], needs1099: true });
+      const row = await db.taxParty.findFirstOrThrow({ where: { id: saved.id } });
+      check("the number is stored sealed, with its last four beside it", row.tinSealed!.startsWith("enc:v2:") && row.tinLast4 === "6789" && !JSON.stringify(row).includes("123456789") && !JSON.stringify(row).includes("123-45"));
+      const one = await of(2026, "Jane Doe");
+      check("one person under two spellings is added up before the threshold is looked at", one?.status === "ready" && one.totalCents === 300_050 && one.payees.length === 2, one);
+      check("…and neither the number nor its sealed form is in the list", !/123456789|123-45-6789|enc:v2/.test(JSON.stringify(await year1099(db, 2026))));
+
+      const twice = await refusal(saveContractor(db, { ...PERSON, firstName: "J", id: null, payeeKeys: [roe], needs1099: true }));
+      check("the same number on a second person is refused: one person, one form", /Jane Doe has that number already/.test(twice), twice);
+      const claimed = await refusal(saveContractor(db, { ...PERSON, tin: "", tinType: null, id: null, payeeKeys: [jdoe], needs1099: true }));
+      check("payments are one person's only", /already belong to Jane Doe/.test(claimed), claimed);
+      check("payments that name nobody are nobody's", /could be anyone's/.test(await refusal(saveContractor(db, { ...PERSON, tin: "", tinType: null, id: null, payeeKeys: ["(no description)"], needs1099: true }))));
+      await saveContractor(db, { ...PERSON, tin: "", city: "Kansas City", id: saved.id, payeeKeys: [jane, jdoe], needs1099: true });
+      const kept = await db.taxParty.findFirstOrThrow({ where: { id: saved.id } });
+      check("saving with the number left empty keeps it", kept.tinSealed === row.tinSealed && kept.city === "Kansas City");
+      check("…but not as another kind of number", /type the number again/.test(await refusal(saveContractor(db, { ...PERSON, tin: "", tinType: "ITIN", id: saved.id, payeeKeys: [jane], needs1099: true }))));
+      await saveContractor(db, { ...PERSON, tin: "", tinType: null, nameType: "B", firstName: "", lastName: "", id: null, payeeKeys: [corp], needs1099: false });
+      check("a corporation is marked as needing none", (await of(2026, corp))?.status === "not-needed");
+
+      const gal = await saveContractor(db, billed);
+      const owedGal = await of(2026, "billed gal");
+      check("a bill is never called paid: its contractor is worked out by hand, and not in the file", owedGal?.status === "by-hand" && owedGal.billedCents === 400_000, owedGal);
+      const standing = async (who: string) => (await of(2026, who))?.status;
+      const fill = async (who: string, tin: string) => (await saveContractor(db, { ...PERSON, lastName: who.split(" ")[1], firstName: who.split(" ")[0], tin, id: null, payeeKeys: [who], needs1099: true })).id;
+      const tried = [await fill("old payable", "234-56-7891"), await fill("retained firm", "234-56-7892"), await fill("late paid", "234-56-7893"), await fill("owner paid", "234-56-7894")];
+      check("…nor a payable numbered among the cards, a prepayment used up, or last year's bill", (await standing("old payable")) === "by-hand" && (await standing("retained firm")) === "by-hand" && (await standing("late paid")) === "by-hand" && (await of(2026, "late paid"))?.totalCents === 0, await of(2026, "late paid"));
+      check("…but one an owner paid is paid", (await standing("owner paid")) === "ready");
+      for (const id of tried) await removeContractor(db, id);
+      const noPayer = await refusal(necFile(db, SLUG, 2026));
+      check("no file without the company's own details", /company's details first: legal name, taxpayer number, address/.test(noPayer), noPayer);
+      await savePayer(db, COMPANY);
+      await savePayer(db, { ...COMPANY, tin: "" });
+      check("the company is one payer however often it is saved", (await db.taxParty.count({ where: { kind: "PAYER" } })) === 1 && (await taxPayer(db))?.tinLast4 === "6789" && !("tinSealed" in (await taxPayer(db))!));
+      const file = await necFile(db, SLUG, 2026);
+      const [head, ...lines] = file.csv.replace(/^\ufeff/, "").trimEnd().split("\r\n");
+      check("the file has the 54 columns of the IRS's 2025 guidelines", NEC_COLUMNS.length === 54 && NEC_COLUMNS[2] === "Payer TIN Type" && NEC_COLUMNS[19] === "Recipient TIN Type" && NEC_COLUMNS[37] === "Box 1 - Nonemployee Compensation" && NEC_COLUMNS[53] === "State 2 - Special Data Entries" && head.startsWith("Form Type,Tax Year,Payer TIN Type,"), NEC_COLUMNS.length);
+      check(
+        "…and a row for the one who is ready, as the IRS writes it",
+        lines.length === 1 && file.count === 1 && lines[0] === "1099-NEC,2026,EIN,12-3456789,B,Verify & Sons Inc,,,,,,US,1 Elm Ave,,Boston,MA,021391234,D,6175550100,SSN,123-45-6789,I,,,Jane,,Doe,,US,12 Main St Apt 4,,Kansas City,MO,63101,,,N,3000.50,N" + ",".repeat(15),
+        lines
+      );
+
+      await removeContractor(db, gal.id);
+      const oddJobs = await db.account.create({ data: { code: "6190", name: "Contract labor (old)", type: "EXPENSE", normalBalance: "DEBIT" } });
+      await spend("2026-09-01", "6190", 900_000, "ACH IMPORTED PERSON");
+      check("an expense account on no tax line is named as unread", (await year1099(db, 2026)).unread.map((a) => a.code).join() === "6190");
+      await db.account.update({ where: { id: oddJobs.id }, data: { taxLine: "contract_labor" } });
+      const tagged = await year1099(db, 2026);
+      check("…and read once it is on the contract labor line", tagged.unread.length === 0 && tagged.accounts.some((a) => a.code === "6190") && tagged.contractors[0].name === "imported person", tagged.unread);
+
+      const { noteWebOrFail } = await import("@/lib/activity");
+      const failing = { activityEvent: { create: () => Promise.reject(new Error("down")) } } as unknown as typeof db;
+      const unrecorded = await refusal(noteWebOrFail({ db: failing, userId: "u", session: { email: OWNER } }, "Downloaded", "x"));
+      check("a download that can't be recorded is an error, not a log line", unrecorded === "down", unrecorded);
+
+      const other = await createWorkspace({ slug: `${SLUG}-b`, name: "Other", ownerEmail: OWNER, profile: { entityType: "SOLE_PROP", industry: "SERVICES" } });
+      const dbB = workspaceDb(other.id);
+      const { kind, nameType, tinType, tinSealed, tinLast4, address1, city, state, zip, businessName } = await db.taxParty.findFirstOrThrow({ where: { kind: "PAYER" } });
+      await dbB.taxParty.create({ data: { kind, nameType, tinType, tinSealed, tinLast4, address1, city, state, zip, businessName } });
+      const { id: bank2 } = await dbB.account.create({ data: { code: "1100", name: "Chase", type: "ASSET", normalBalance: "DEBIT", isCash: true } });
+      const labor = await dbB.account.findFirstOrThrow({ where: { code: "5300" } });
+      await createJournalEntry({ date: on("2026-04-01"), memo: "ACH ANN POE", lines: [{ accountId: labor.id, debitCents: 250_000 }, { accountId: bank2, creditCents: 250_000 }] }, dbB);
+      await saveContractor(dbB, { ...PERSON, firstName: "Ann", lastName: "Poe", id: null, payeeKeys: [(await year1099(dbB, 2026)).contractors[0].payees[0].payee], needs1099: true });
+      const copied = await refusal(necFile(dbB, SLUG, 2026));
+      check("a sealed number copied into another company doesn't open there", /can't read the taxpayer number on file for Verify/.test(copied), copied);
+
+      check("removing a contractor takes the number with them, and leaves the payments", (await removeContractor(db, saved.id)) === "Jane Doe" && (await db.taxParty.count({ where: { id: saved.id } })) === 0 && (await of(2026, jane))?.totalCents === 150_000);
+      const payer = (await taxPayer(db))!;
+      check("the company's own details aren't a contractor to remove", /gone already/.test(await refusal(removeContractor(db, payer.id))) && (await taxPayer(db)) !== null);
+      const list2026 = await exportReport(db, SLUG, "payees", { from: year.from, to: year.to });
+      const all2 = await exportReport(db, SLUG, "payees", { from: before.from, to: year.to });
+      check("the payees CSV flags by the year's own threshold, and not across years", /"\$2,000 or more"/.test(list2026.csv) && /,2000\.00,yes/.test(list2026.csv) && /,1999\.99,\r/.test(list2026.csv) && !/or more/.test(all2.csv), list2026.csv);
+    } finally {
+      useKey(keyBefore);
+    }
     const all = await exportReport(db, SLUG, "pnl-compared", { from: new Date(2000, 0, 1), to: march.to, presetId: "all" }).then(() => "", (e: Error) => e.message);
     check("all time is refused in words", /nothing before it/.test(all), all);
   } finally {
@@ -328,6 +495,7 @@ Promise.resolve()
   .then(years)
   .then(months)
   .then(pdfs)
+  .then(form1099)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

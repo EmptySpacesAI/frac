@@ -76,7 +76,7 @@ export const DEFAULT_ACCOUNTS: ChartAccount[] = [
   { code: "5200", name: "Payroll", type: "EXPENSE", description: "Employees, via Gusto / Rippling / Deel." },
   { code: "5210", name: "Founder Compensation", type: "EXPENSE", description: "What the founders pay themselves, salary or otherwise. Investors ask for this line on its own." },
   { code: "5250", name: "Insurance", type: "EXPENSE", description: "D&O, E&O, general liability, cyber — Vouch, Embroker, Hiscox and the like.", since: 1 },
-  { code: "5300", name: "Contractors", type: "EXPENSE", description: "Freelancers and contractor platforms (Deel, Upwork). US contractors paid $600+ in a year get a 1099-NEC." },
+  { code: "5300", name: "Contractors", type: "EXPENSE", description: "Freelancers and contractor platforms (Deel, Upwork). A US contractor paid enough in a year gets a 1099-NEC: Reports → 1099s has the list." },
   { code: "5400", name: "Office & Supplies", type: "EXPENSE" },
   { code: "5500", name: "Travel", type: "EXPENSE" },
   { code: "5600", name: "Meals & Entertainment", type: "EXPENSE" },

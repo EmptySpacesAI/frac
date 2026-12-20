@@ -5,6 +5,7 @@ import {
   Bot,
   CalendarCheck,
   Hourglass,
+  IdCard,
   LayoutDashboard,
   ListTree,
   Scale,
@@ -79,6 +80,12 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         label: "Tax report",
         icon: Landmark,
         keywords: ["schedule c", "1120", "1065", "irs", "deductions", "tax form", "return"],
+      },
+      {
+        href: "/reports/1099",
+        label: "1099s",
+        icon: IdCard,
+        keywords: ["contractors", "1099-nec", "w-9", "freelancers", "subcontractors", "iris"],
       },
       {
         href: "/reports/year-end",

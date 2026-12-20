@@ -13,7 +13,8 @@ Which tool:
 - Where cash came from and went: `get_cash_flow`.
 - Every account's balance, debits and credits: `get_trial_balance`.
 - How long the cash lasts at which burn rate, with what-ifs (`one_time_spend`, `monthly_revenue`): `get_runway`.
-- What each contractor or vendor was paid, the starting list for 1099s: `get_payments_by_payee` (defaults to last calendar year; $600 and over is flagged).
+- What each contractor or vendor was paid, the starting list for 1099s: `get_payments_by_payee` (defaults to last calendar year; anyone at that year's threshold is flagged).
+- Who is owed a 1099-NEC and what is still missing to file it: `get_1099_contractors`. Never ask for or repeat a taxpayer number in the chat: they are typed into Frac's 1099s page.
 - The year on one page: `get_year_end`.
 - The budget against what happened, for a month and the year through it: `get_budget`.
 - The year by line of the company's tax form, for a preparer: `get_tax_report`. Pass on its `notes`; it adjusts nothing.

@@ -3,7 +3,7 @@ import { fiscalYearDays, fiscalYearStart } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import { accountBalances, STATEMENT_ENTRY_SQL, statementEntries, windowedBalances, type AccountBalance } from "@/lib/balances";
-import { asDebitCredit, foreignCashNote, isCashAccount, isCurrentAsset, isLongTermLiability, RETAINED_EARNINGS_CODE, signedBalanceCents, UNCATEGORIZED_CODE, UNCATEGORIZED_INCOME_CODE } from "@/lib/accounts";
+import { asDebitCredit, DUE_TO_FOUNDERS_CODE, foreignCashNote, isCardCode, isCashAccount, isCurrentAsset, isLongTermLiability, RAMP_CLEARING_CODE, RETAINED_EARNINGS_CODE, signedBalanceCents, UNCATEGORIZED_CODE, UNCATEGORIZED_INCOME_CODE, WISE_CLEARING_CODE } from "@/lib/accounts";
 import { needsReview } from "@/lib/transactions";
 import { likeText } from "@/lib/search";
 import { merchantKey } from "@/lib/categorize/normalize";
@@ -123,8 +123,8 @@ export async function profitAndLossByMonth(
 
 /** Contractors and professional fees: who may need a 1099-NEC. */
 const PAYEE_ACCOUNT_CODES = ["5300", "5800"];
-/** The IRS threshold for a 1099-NEC, in cents. */
-export const FORM_1099_THRESHOLD_CENTS = 60_000;
+/** The payee of a payment whose description says nothing: anyone's, so nobody's. */
+export const NO_PAYEE = "(no description)";
 
 export type PayeeTotal = {
   /** The counterparty as the categoriser keys it (merchantKey): stable across months. */
@@ -135,7 +135,35 @@ export type PayeeTotal = {
   payments: number;
   /** The accounts it was paid from, by code. */
   codes: string[];
+  /**
+   * How much of the total wasn't paid on the day it was booked: a bill against a
+   * payable (imported history keeps those), a prepayment being used up. Nothing
+   * here says when, or whether, the money went.
+   */
+  billedCents: number;
 };
+
+/** The accounts whose payments count toward a 1099-NEC, by code. */
+export async function payeeAccountCodes(db: TenantDb): Promise<string[]> {
+  // The default chart's two, and any account a chart or a person put on the
+  // contract-labor or professional-services tax line (a trade's 6010
+  // Subcontractors): its code alone says nothing, 6010 being Beverage Cost
+  // on a restaurant's chart.
+  const tagged = await db.account.findMany({ where: { taxLine: { in: ["contract_labor", "legal_professional"] } }, select: { code: true } });
+  return [...new Set([...PAYEE_ACCOUNT_CODES, ...tagged.map((a) => a.code)])];
+}
+
+type Side = { code: string; type: string; name: string };
+
+/** A credit card by its code, or by its name where a company numbered one outside the cards' range — or a payable inside it. */
+const isCardLiability = (a: Side) =>
+  a.type === "LIABILITY" && !/\bpayable\b/i.test(a.name) && (isCardCode(a.code) || /\b(card|visa|amex|american express|mastercard|discover)\b/i.test(a.name));
+
+/** Not a bank account, and the money had still gone: an owner paid it, or it is between two of the company's own accounts. */
+const isPaidFrom = (a: Side) => a.type === "EQUITY" || [DUE_TO_FOUNDERS_CODE, WISE_CLEARING_CODE, RAMP_CLEARING_CODE].includes(a.code);
+
+/** Wise's card: a card network's payment like any other, on a feed that has no card source of its own. */
+const WISE_CARD = /^card transaction of\b/i;
 
 /**
  * What each payee was paid on the contractor and professional-fee accounts in
@@ -144,7 +172,8 @@ export type PayeeTotal = {
  * "ACH JANE DOE 0412" and "ACH JANE DOE 0517" are one person. A refund nets
  * against them, and so does a reversal — under the payee and in the year of
  * the payment it reverses (R-M22). Card payments are left out: the card
- * network reports those (1099-K), so they don't count toward $600. Who
+ * network reports those (1099-K), whichever feed or hand they were entered by, so they don't count toward the
+ * threshold (lib/form1099Fields.ts). Who
  * actually needs a form (a US person, not a corporation) is for the founder
  * or their CPA to say.
  */
@@ -152,20 +181,12 @@ export async function paymentsByPayee(
   db: TenantDb,
   from: Date,
   to: Date,
-  given?: string[]
+  given?: string[],
+  /** What makes two payments one payee's. A tax form asks for more than a rule does (personKey). */
+  keyOf: (description: string) => string = merchantKey
 ): Promise<PayeeTotal[]> {
-  // The default chart's two, and any account a chart or a person put on the
-  // contract-labor or professional-services tax line (a trade's 6010
-  // Subcontractors): its code alone says nothing, 6010 being Beverage Cost
-  // on a restaurant's chart.
-  const codes =
-    given ??
-    [
-      ...new Set([
-        ...PAYEE_ACCOUNT_CODES,
-        ...(await db.account.findMany({ where: { taxLine: { in: ["contract_labor", "legal_professional"] } }, select: { code: true } })).map((a) => a.code),
-      ]),
-    ];
+  const sides = { select: { account: { select: { code: true, type: true, name: true, isCash: true } } } } as const;
+  const codes = given ?? (await payeeAccountCodes(db));
   // A reclassification's correcting entry (and a reversal of one) is dated
   // the day it was booked, and has no transaction of its own: it belongs to the
   // payment it moves — that payee, and that payment's year. Counted by its own
@@ -213,8 +234,9 @@ export async function paymentsByPayee(
           id: true,
           reversesId: true,
           memo: true,
+          lines: sides,
           transaction: { select: { description: true, source: true } },
-          reverses: { select: { memo: true, transaction: { select: { description: true, source: true } } } },
+          reverses: { select: { memo: true, lines: sides, transaction: { select: { description: true, source: true } } } },
         },
       },
     },
@@ -226,9 +248,9 @@ export async function paymentsByPayee(
     (
       await db.journalLine.findMany({
         where: { id: { in: originalIds } },
-        select: { id: true, journalEntry: { select: { date: true, transaction: { select: { description: true, source: true } } } } },
+        select: { id: true, journalEntry: { select: { date: true, memo: true, lines: sides, transaction: { select: { description: true, source: true } } } } },
       })
-    ).map((l) => [l.id, { date: l.journalEntry.date, description: l.journalEntry.transaction?.description, source: l.journalEntry.transaction?.source }])
+    ).map((l) => [l.id, { date: l.journalEntry.date, memo: l.journalEntry.memo, lines: l.journalEntry.lines, description: l.journalEntry.transaction?.description, source: l.journalEntry.transaction?.source }])
   );
   const byPayee = new Map<string, PayeeTotal>();
   for (const l of lines) {
@@ -241,17 +263,26 @@ export async function paymentsByPayee(
     const text =
       l.journalEntry.transaction?.description ??
       moved?.description ??
+      moved?.memo ??
       reversed?.transaction?.description ??
       reversed?.memo ??
       l.journalEntry.memo ??
       "";
-    const payee = merchantKey(text) || "(no description)";
+    // The payment itself, when this line corrects or reverses one: what it was
+    // paid from. A card, whichever way it was entered, is the card network's to
+    // report; a payable is a bill, not a payment.
+    const accounts = (moved ?? reversed ?? l.journalEntry).lines.map((x) => x.account);
+    const other = accounts.some(isCashAccount) ? [] : accounts.filter((a) => a.type !== "EXPENSE" && a.type !== "INCOME");
+    if (WISE_CARD.test(text) || other.some(isCardLiability)) continue;
+    const billed = other.length > 0 && !other.some(isPaidFrom);
+    const payee = keyOf(text) || NO_PAYEE;
     let t = byPayee.get(payee);
     if (!t) {
-      t = { payee, example: text, totalCents: 0, payments: 0, codes: [] };
+      t = { payee, example: text, totalCents: 0, payments: 0, codes: [], billedCents: 0 };
       byPayee.set(payee, t);
     }
     t.totalCents += Number(l.debitCents) - Number(l.creditCents);
+    if (billed) t.billedCents += Number(l.debitCents) - Number(l.creditCents);
     if (Number(l.debitCents) > 0) t.payments++;
     if (!t.codes.includes(l.account.code)) t.codes.push(l.account.code);
   }

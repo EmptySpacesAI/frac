@@ -5,6 +5,7 @@ import { ACCOUNT_TYPES } from "@/lib/types";
 import { FAR_PAST, toInputDate, type PresetId } from "@/lib/period";
 import { budgetReport, type BudgetFigures } from "@/lib/budget";
 import { fiscalStartMonth } from "@/lib/settings";
+import { form1099Threshold } from "@/lib/form1099Fields";
 import { taxReport, taxReportNotes } from "@/lib/taxReport";
 import { formatUSD } from "@/lib/money";
 import { changeRatio, profitAndLossCompared } from "@/lib/compare";
@@ -19,7 +20,6 @@ import {
   profitAndLoss,
   profitAndLossByMonth,
   paymentsByPayee,
-  FORM_1099_THRESHOLD_CENTS,
   trialBalance,
   RETAINED_EARNINGS_CODE,
   type CashFlowSection,
@@ -121,7 +121,7 @@ export function claimExport(
 
 type Cell = string | number | null | undefined;
 
-function dollars(cents: number): string {
+export function dollars(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
@@ -260,9 +260,14 @@ async function exportProfitAndLossByMonth(db: TenantDb, slug: string, from: Date
 
 async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
   const r = await paymentsByPayee(db, from, to);
-  const rows: Cell[][] = [["Payee", "Example description", "Accounts", "Payments", "Total", "Over $600"]];
+  // The threshold is a calendar year's, so it says something only of one.
+  const threshold = from.getFullYear() === to.getFullYear() ? form1099Threshold(to.getFullYear()).cents : null;
+  const rows: Cell[][] = [["Payee", "Example description", "Accounts", "Payments", "Total"]];
+  if (threshold !== null) rows[0].push(`$${(threshold / 100).toLocaleString("en-US")} or more`);
   for (const p of r) {
-    rows.push([p.payee, p.example, p.codes.join(" "), p.payments, dollars(p.totalCents), p.totalCents >= FORM_1099_THRESHOLD_CENTS ? "yes" : ""]);
+    const row: Cell[] = [p.payee, p.example, p.codes.join(" "), p.payments, dollars(p.totalCents)];
+    if (threshold !== null) row.push(p.totalCents >= threshold ? "yes" : "");
+    rows.push(row);
   }
   return { filename: name(slug, "payments-by-payee", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
 }

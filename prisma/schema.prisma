@@ -301,6 +301,40 @@ model BudgetLine {
   @@index([workspaceId, accountId])
 }
 
+// Who a 1099-NEC is from and to (lib/form1099.ts): the company's own details
+// (kind PAYER, one a company: a partial unique index) and each contractor's
+// (RECIPIENT). The taxpayer number is only ever stored sealed (lib/crypto.ts),
+// and a CHECK holds the database to it; `tinLast4` is all that is ever shown.
+model TaxParty {
+  id           String   @id @default(cuid())
+  workspaceId  String   @default(dbgenerated("current_workspace_id()"))
+  kind         String
+  // The payees of the books that are this person, as personKey writes them.
+  payeeKeys    String[] @default([])
+  needs1099    Boolean  @default(true)
+  // B: a business name. I: an individual's.
+  nameType     String
+  businessName String   @default("")
+  firstName    String   @default("")
+  middleName   String   @default("")
+  lastName     String   @default("")
+  tinType      String?
+  tinSealed    String?
+  tinLast4     String?
+  address1     String   @default("")
+  address2     String   @default("")
+  city         String   @default("")
+  state        String   @default("")
+  zip          String   @default("")
+  phone        String   @default("")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
 // A tenant: one company's books. Every ledger row belongs to exactly one.
 // Not itself under RLS — read through the system client (auth, the cron, the
 // ops scripts), always by id or by a membership. See docs/workspaces.md.
@@ -330,6 +364,7 @@ model Workspace {
   transactions     Transaction[]
   rules            CategoryRule[]
   budgetLines      BudgetLine[]
+  taxParties       TaxParty[]
   documents        Document[]
   activity         ActivityEvent[]
   documentContents DocumentContent[]

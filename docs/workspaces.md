@@ -3,7 +3,7 @@
 A **workspace** is one company's books. `Workspace`, `Membership` (user ↔ workspace,
 role `OWNER` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
 `Account`, `JournalEntry`, `JournalLine`, `Transaction`, `CategoryRule`, `Document`,
-`DocumentContent`, `ActivityEvent`, `BudgetLine`, `WorkspaceSettings` (the bank tokens) — has a
+`DocumentContent`, `ActivityEvent`, `BudgetLine`, `TaxParty`, `WorkspaceSettings` (the bank tokens) — has a
 `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
 
 Roles are enforced in `lib/auth/workspace.ts` — `requireRenderedOwner`, and
@@ -29,7 +29,7 @@ How a request gets its books:
    `$transaction`, on purpose.
 3. Each ledger table's policy (`prisma/migrations/20260929180000_workspaces`, and
    each later table's own migration — `CategoryRule`, `Document`, `DocumentContent`,
-   `ActivityEvent`, `BudgetLine`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
+   `ActivityEvent`, `BudgetLine`, `TaxParty`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
    when `workspaceId = current_workspace_id()`. `workspaceId` defaults to the same
    function, so inserts never name a workspace.
 
@@ -103,7 +103,8 @@ Self-serve, in the UI ("company" there; "workspace" in the code): a new sign-in
 creates one on `/welcome` (or joins one they were invited to), the sidebar switcher
 adds another (`/companies/new`, at most 10 per creator), and **Team** invites and
 removes people, changes their role, and lets anyone leave. **View only** (`VIEWER`) is
-for a CPA or an advisor: every page and download, no change — server actions call
+for a CPA or an advisor: every page and download but the 1099 file (whole taxpayer
+numbers: an owner's alone), no change — server actions call
 `requireEditor()` or a `requireRendered*` helper, which refuse a viewer; uploads refuse
 too; and a viewer's API or OAuth token only ever reads, whatever it was made with. Only an `OWNER` can
 manage the company and its team, and the last owner can't be removed, demoted or

@@ -29,7 +29,6 @@ import {
   accountLedger,
   balanceSheet,
   cashFlow,
-  FORM_1099_THRESHOLD_CENTS,
   paymentsByPayee,
   profitAndLoss,
   profitAndLossByMonth,
@@ -42,6 +41,8 @@ import { BASELINE_LABEL, NO_BANK, runwayFor, runwayScenarios, type Runway } from
 import { monthlyFlow } from "@/lib/timeseries";
 import { formatUSD, toCents } from "@/lib/money";
 import { budgetReport, type BudgetFigures, type BudgetRow } from "@/lib/budget";
+import { year1099 } from "@/lib/form1099";
+import { form1099Notes, form1099Threshold } from "@/lib/form1099Fields";
 import { taxReport, taxReportNotes } from "@/lib/taxReport";
 import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import { bankSyncState } from "@/lib/setup";
@@ -654,6 +655,51 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
   );
 
   tool(
+    "get_1099_contractors",
+    {
+      title: "1099 contractors",
+      status: ["Listing the year's contractors…", "1099 contractors"],
+      description:
+        "Who the company owes a 1099-NEC for a calendar year, and what is still missing to file it: each contractor paid " +
+        "that year's threshold or more from a bank account, with a status — ready, incomplete (`missing` says what to ask " +
+        "them for, usually a W-9), by-hand (bills or prepayments, this year's or last's, make what was paid in this year " +
+        "uncertain), not-needed (someone marked them a corporation or not a US person) or unnamed (payments " +
+        "whose description names nobody: they may be someone's on the list). Names and totals only: taxpayer numbers and addresses are never returned, and " +
+        "are typed into the 1099s page, not into a chat. The file to file from is downloaded there by an owner. Pass the " +
+        "notes on. Defaults to last calendar year.",
+      input: { year: z.number().int().min(2000).max(2100).optional().describe("The calendar year paid in.") },
+      kind: "read",
+    },
+    async ({ year }) => {
+      const thisYear = (await companyNow(db)).getFullYear();
+      const y = year ?? thisYear - 1;
+      if (y > thisYear) throw new Refused(`${y} hasn't started yet.`);
+      const r = await year1099(db, y);
+      return {
+        calendar_year: y,
+        threshold: usd(r.thresholdCents),
+        ...(y === thisYear ? { to_date: true } : {}),
+        company_details_missing: r.payerMissing,
+        contractors: r.contractors
+          .filter((c) => c.status !== "under")
+          .map((c) => ({
+            name: c.name,
+            total: usd(c.totalCents),
+            payments: c.payments,
+            status: c.status,
+            ...(c.missing.length > 0 ? { missing: c.missing } : {}),
+            paid_as: c.payees.map((p) => p.payee),
+          })),
+        accounts_read: r.accounts.map((a) => `${a.code} ${a.name}`),
+        // A contractor paid from one of these isn't above; update_account's tax_line puts it right.
+        accounts_with_no_tax_line: r.unread.map((a) => `${a.code} ${a.name}`),
+        paid_less: r.contractors.filter((c) => c.status === "under" && c.totalCents > 0).length,
+        notes: form1099Notes(y, formatUSD),
+      };
+    }
+  );
+
+  tool(
     "get_year_end",
     {
       title: "Year-end summary",
@@ -662,9 +708,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         "What a tax preparer asks for, for one fiscal year (named for the calendar year it ends in; " +
         "get_company_overview says which month it starts): net income, total gross assets on its last day (the " +
         "figure Delaware's franchise tax asks for), how many of the year's transactions still wait for a " +
-        "category (still_uncategorized: counts, not dollars — money out and money in), who was paid $600 or " +
-        "more on contractors and professional fees (1099s go by calendar year whatever the fiscal year: " +
-        "paid_600_or_more_in says which), and whether the books are closed. Defaults to the last year that " +
+        "category (still_uncategorized: counts, not dollars — money out and money in), who was paid enough " +
+        "on contractors and professional fees to get a 1099-NEC (form_1099: 1099s go by calendar year whatever the " +
+        "fiscal year, and the threshold is $600 through 2025 and $2,000 for 2026), and whether the books are closed. Defaults to the last year that " +
         "has ended. The statements themselves are get_profit_and_loss and get_balance_sheet.",
       input: { year: z.number().int().min(2000).max(2100).optional() },
       kind: "read",
@@ -676,7 +722,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       const [ye, lock, payees] = await Promise.all([
         yearEnd(db, y),
         booksLock(db),
-        paymentsByPayee(db, new Date(payeeYear, 0, 1), endOfDay(new Date(payeeYear, 11, 31))),
+        year1099(db, payeeYear),
       ]);
       return {
         year: y,
@@ -684,12 +730,16 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         to: toInputDate(ye.to),
         net_income: usd(ye.pnl.netIncome),
         total_gross_assets_at_year_end: usd(ye.totalAssets),
-        paid_600_or_more_in: payeeYear,
         // Counts of transactions, so not named like the dollar fields.
         still_uncategorized: { transactions_out: ye.uncategorized.out, transactions_in: ye.uncategorized.in },
-        paid_600_or_more: payees
-          .filter((p) => p.totalCents >= FORM_1099_THRESHOLD_CENTS)
-          .map((p) => ({ payee: p.payee, total: usd(p.totalCents), payments: p.payments })),
+        form_1099: {
+          calendar_year: payeeYear,
+          threshold: usd(payees.thresholdCents),
+          // As get_1099_contractors has them: one person under two spellings is one.
+          paid_at_least_that: payees.contractors
+            .filter((c) => c.status !== "under")
+            .map((c) => ({ name: c.name, total: usd(c.totalCents), payments: c.payments, status: c.status })),
+        },
         books_closed_through: lock ? day(lock.through) : null,
       };
     }
@@ -895,7 +945,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       description:
         "What each payee was paid on 5300 Contractors and 5800 Professional Fees (or the accounts given) over a " +
         "period, largest first, grouped the way a learned rule keys a counterparty. The starting list for 1099-NEC " +
-        "filings: a US contractor paid $600+ in a year by bank transfer usually needs one (not a corporation). Card " +
+        "filings: a US contractor paid the year's threshold or more by bank transfer usually needs one (not a corporation); the " +
+        "threshold is $600 through 2025 and $2,000 for 2026, and a payee at or over it is marked when the period is " +
+        "inside one calendar year. get_1099_contractors has who still owes their details. Card " +
         "payments are left out — the card network reports those — and a reversed payment nets out. Defaults to " +
         "last calendar year.",
       input: {
@@ -911,6 +963,8 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           ? periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db))
           : { from: new Date(lastYear, 0, 1), to: endOfDay(new Date(lastYear, 11, 31)), presetId: null, label: String(lastYear) };
       const r = await paymentsByPayee(db, period.from, period.to, args.account_codes);
+      const oneYear = period.from.getFullYear() === period.to.getFullYear();
+      const threshold = form1099Threshold(period.to.getFullYear()).cents;
       return {
         period: periodOut(period),
         payees: r.map((p) => ({
@@ -919,7 +973,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           accounts: p.codes,
           payments: p.payments,
           total: usd(p.totalCents),
-          ...(p.totalCents >= FORM_1099_THRESHOLD_CENTS ? { over_1099_threshold: true } : {}),
+          ...(oneYear && p.totalCents >= threshold ? { over_1099_threshold: true } : {}),
         })),
       };
     }
