@@ -6,15 +6,16 @@ import { lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { fail, Refused } from "@/lib/result";
 import { withSyncLock } from "@/lib/syncWorkspace";
-import { accountsFor, type SlotAccount } from "@/lib/tools/accounts";
+import { accountsFor, NET_PAY, type SlotAccount } from "@/lib/tools/accounts";
 import type { ToolDef } from "@/lib/tools/formats";
+import { readPayrollFile } from "@/lib/tools/payroll";
 import { MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
 import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 
-// Books a sales tool's export (lib/tools/read.ts) as journal entries, one a
-// sale, against the tool's own clearing account. They are entries, not bank
-// rows: the bank's side is the payout, which the bank's feed or statement
-// brings, and which belongs on the same clearing account (lib/tools/deposits.ts).
+// Books a tool's export as journal entries, one a sale (lib/tools/read.ts) or
+// one a payroll (lib/tools/payroll.ts), against the tool's own clearing account. They are entries, not bank
+// rows: the bank's side is the payout or the withdrawal, which the bank's
+// feed or statement brings, and which belongs on the same clearing account (lib/tools/deposits.ts).
 
 export const MAX_TOOL_FILE_BYTES = 10 * 1024 * 1024;
 /** Entries written per database transaction, as a ledger import has (lib/quickbooksImport.ts). */
@@ -23,11 +24,11 @@ const WRITE_WAIT = { maxWait: 10_000, timeout: 30_000 };
 /** Room above the row limit for a title and a glossary over the headings. */
 const READ_ROWS = MAX_TOOL_ROWS + 100;
 
-export type ToolImportInput = { name: string; bytes: Uint8Array; choices?: Choices; salesId?: string | null };
+export type ToolImportInput = { name: string; bytes: Uint8Array; choices?: Choices; intoId?: string | null };
 
 export type ToolPreview = Omit<ToolFile, "entries"> & {
   imported: boolean;
-  /** Sales this import would book, or did. */
+  /** Entries this import would book, or did. */
   entries: number;
   alreadyThere: number;
   from: string | null;
@@ -72,7 +73,8 @@ export async function importToolFile(db: WorkspaceDb, tool: ToolDef, input: Tool
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
 async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput, write: boolean): Promise<ToolImportResult> {
-  const file = readSalesFile(tool, toolRows(input), input.choices);
+  const payroll = tool.kind === "payroll";
+  const file = (payroll ? readPayrollFile : readSalesFile)(tool, toolRows(input), input.choices);
   if (!file.ok) return file;
   const { entries: planned, ...shown } = file;
   const days = planned.map((e) => e.date.getTime());
@@ -88,13 +90,16 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
   if (otherwise.length) {
     const days = otherwise.map(isoDay).sort();
     problems.push(
-      `Sales from ${tool.name} between ${days[0]} and ${days[days.length - 1]} were imported before from another report, or with another date or number column picked. Importing this file too would count them twice. Remove what was imported for those days below, or export only the days after.`
+      `${payroll ? "Payroll" : "Sales"} from ${tool.name} between ${days[0]} and ${days[days.length - 1]} were imported before from another report, or with another date or number column picked. Importing this file too would count them twice. Remove what was imported for those days below, or export only the days after.`
     );
   }
   if (changed.length) {
     const days = changed.map((c) => isoDay(c.date)).sort();
+    const named = `${[...new Set(days)].slice(0, 6).join(", ")}${new Set(days).size > 6 ? "…" : ""}`;
     problems.push(
-      `${changed.length === 1 ? "One sale was" : `${changed.length.toLocaleString("en-US")} sales were`} imported before with other figures (${[...new Set(days)].slice(0, 6).join(", ")}${new Set(days).size > 6 ? "…" : ""}): a tip, a refund or a fee has changed since, another choice was made on this screen, or this file leaves some of that day's rows out. Importing them again would count them twice. Remove what was imported from ${days[0]} to ${days[days.length - 1]} below, then import this file.`
+      payroll
+        ? `A payroll was imported before with other figures (${named}): it was corrected since, or this is a second one for the same day. Importing it again would count it twice. Remove what was imported from ${days[0]} to ${days[days.length - 1]} below, then import one file with every payroll of those days in it.`
+        : `${changed.length === 1 ? "One sale was" : `${changed.length.toLocaleString("en-US")} sales were`} imported before with other figures (${named}): a tip, a refund or a fee has changed since, another choice was made on this screen, or this file leaves some of that day's rows out. Importing them again would count them twice. Remove what was imported from ${days[0]} to ${days[days.length - 1]} below, then import this file.`
     );
   }
   const firstFresh = fresh.reduce<Date | null>((d, e) => (d && d <= e.date ? d : e.date), null);
@@ -102,7 +107,7 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
   if (locked) problems.push(locked);
 
   const slots = [...new Set(fresh.flatMap((e) => Object.keys(e.amounts) as Slot[]))];
-  const found = await accountsFor(db, tool, slots, input.salesId);
+  const found = await accountsFor(db, tool, slots, input.intoId);
   if (!found.ok) return found;
   const totals = new Map<Slot, number>();
   for (const e of fresh) for (const [slot, cents] of Object.entries(e.amounts) as Array<[Slot, number]>) totals.set(slot, (totals.get(slot) ?? 0) + cents);
@@ -127,7 +132,21 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
   return book(db, tool, fresh, firstFresh, found.accounts, preview);
 }
 
-const ORDER: Slot[] = ["sales", "shipping", "returns", "tax", "tips", "gift", "fees", "cash", "clearing"];
+const ORDER: Slot[] = [
+  "sales", "shipping", "returns", "tax", "tips", "gift", "fees", "cash",
+  "wages", "tipsPaid", "reimbursed", "employerTaxes", "benefits", "taxesOwed", "deductionsOwed",
+  "clearing",
+];
+/** What a payroll's lines say, as one entry has them all. */
+const LINE_MEMO: Partial<Record<Slot, string>> = {
+  wages: "Gross pay",
+  tipsPaid: "Tips paid out",
+  reimbursed: "Reimbursements",
+  employerTaxes: "Employer taxes",
+  benefits: "Employer benefits",
+  taxesOwed: "Withheld and employer taxes",
+  deductionsOwed: "Deductions and employer benefits",
+};
 
 /**
  * Which planned entries are new, which are in the books already, which are
@@ -196,7 +215,13 @@ async function book(
         for (const e of batch) {
           // Two slots can be one account (no shipping account of its own): one line.
           const byAccount = new Map<string, number>();
-          for (const [slot, cents] of Object.entries(e.amounts) as Array<[Slot, number]>) byAccount.set(idOf(slot), (byAccount.get(idOf(slot)) ?? 0) + cents);
+          const memos = new Map<string, string>();
+          for (const [slot, cents] of Object.entries(e.amounts) as Array<[Slot, number]>) {
+            const id = idOf(slot);
+            byAccount.set(id, (byAccount.get(id) ?? 0) + cents);
+            const memo = slot === "clearing" && tool.kind === "payroll" ? NET_PAY : LINE_MEMO[slot];
+            if (memo && !memos.has(id)) memos.set(id, memo);
+          }
           const lines = [...byAccount].filter(([, cents]) => cents !== 0);
           if (lines.length < 2) continue;
           await createJournalEntry(
@@ -204,7 +229,7 @@ async function book(
               date: e.date,
               memo: e.memo,
               clientReference: e.reference,
-              lines: lines.map(([accountId, cents]) => ({ accountId, debitCents: Math.max(cents, 0), creditCents: Math.max(-cents, 0) })),
+              lines: lines.map(([accountId, cents]) => ({ accountId, memo: memos.get(accountId), debitCents: Math.max(cents, 0), creditCents: Math.max(-cents, 0) })),
             },
             tx
           );

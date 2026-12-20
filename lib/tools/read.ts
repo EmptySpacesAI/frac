@@ -12,14 +12,15 @@ import {
   presetColumns,
   presetFor,
   recognise,
-  ROLE_KEYS,
   rolesOf,
+  SALES_ROLE_KEYS,
   SALES_ROLES,
   type Mapping,
   type Role,
   type ToolDef,
   type Treatment,
 } from "@/lib/tools/formats";
+import { payrollJournalTable } from "@/lib/tools/payrollJournal";
 import type { Preset, Reading } from "@/lib/tools/presets";
 
 // Reads a sales tool's export — Square, Stripe, Shopify and the rest — into
@@ -32,7 +33,9 @@ import type { Preset, Reading } from "@/lib/tools/presets";
 // sale: the bank shows the payout, so here it is left out.
 
 /** The accounts an entry books to, by what each is for (lib/tools/accounts.ts finds them). */
-export type Slot = "clearing" | "cash" | "gift" | "fees" | "returns" | "sales" | "shipping" | "tax" | "tips";
+export type Slot =
+  | "clearing" | "cash" | "gift" | "fees" | "returns" | "sales" | "shipping" | "tax" | "tips"
+  | "wages" | "tipsPaid" | "reimbursed" | "employerTaxes" | "benefits" | "taxesOwed" | "deductionsOwed";
 
 export type PlannedEntry = {
   date: Date;
@@ -50,6 +53,8 @@ export type Choices = {
   types?: Record<string, Treatment>;
   statuses?: Record<string, "in" | "out">;
   includes?: { tax?: boolean; tips?: boolean; shipping?: boolean };
+  /** The pay date, for a payroll file that has no column with one: "YYYY-MM-DD". */
+  payDay?: string;
 };
 
 export type WordCount<T> = { value: string; rows: number; is: T | null };
@@ -65,6 +70,8 @@ export type ToolFile = {
   statuses: WordCount<"in" | "out">[];
   /** Asked only when the file has no net to check against. */
   asksIncludes: boolean;
+  /** Asked only of a payroll file with no pay date in it. */
+  asksPayDay: boolean;
   includes: Reading["includes"];
   entries: PlannedEntry[];
   leftOut: LeftOut[];
@@ -78,11 +85,11 @@ export type ToolFileResult = ToolFile | { ok: false; error: string };
 export const MAX_TOOL_ROWS = 20_000;
 /** How far down the headings may start: some exports open with a title and a glossary. */
 const HEADING_ROWS = 40;
-const MAX_COLUMNS = 300;
+export const MAX_COLUMNS = 300;
 /** Rows named in one refusal. */
 const NAMED = 6;
 
-const some = <T>(xs: T[], say: (x: T) => string) =>
+export const some = <T>(xs: T[], say: (x: T) => string) =>
   `${xs.slice(0, NAMED).map(say).join("; ")}${xs.length > NAMED ? `; and ${(xs.length - NAMED).toLocaleString("en-US")} more` : ""}`;
 
 /**
@@ -130,7 +137,7 @@ export function toolDay(raw: string, order: DateOrder = "mdy"): Date | null {
 }
 
 /** Which way slashed dates read, judged on the whole file; null when it reads both ways. Nothing over 12 anywhere reads the US way. */
-function dateOrder(values: string[]): DateOrder | null {
+export function dateOrder(values: string[]): DateOrder | null {
   let first = false;
   let second = false;
   for (const v of values) {
@@ -145,14 +152,14 @@ function dateOrder(values: string[]): DateOrder | null {
 const filled = (row: string[]) => row.filter((c) => c.trim() !== "").length;
 
 /** The heading row: the one this tool's export is known by, else the row near the top with the most columns a guess recognises. */
-function findHeadings(tool: ToolDef, rows: string[][]): number {
+export function findHeadings(tool: ToolDef, rows: string[][]): number {
   const top = rows.slice(0, HEADING_ROWS);
   const known = top.findIndex((r) => presetFor(tool.id, r));
   if (known >= 0) return known;
   let best = -1;
   let score = 1;
   top.forEach((r, i) => {
-    const n = Object.keys(guessColumns(r)).length;
+    const n = Object.keys(guessColumns(r, tool.kind)).length;
     if (n > score) [best, score] = [i, n];
   });
   if (best >= 0) return best;
@@ -171,7 +178,7 @@ type Row = {
   is: Treatment;
   money: Record<Money, number>;
 };
-const MONEY = ROLE_KEYS.filter((r) => SALES_ROLES[r].money);
+const MONEY = SALES_ROLE_KEYS.filter((r) => SALES_ROLES[r].money);
 type Money = "gross" | "discounts" | "refunds" | "shipping" | "tax" | "tips" | "giftSold" | "fees" | "cash" | "giftUsed" | "net";
 
 /** What each column does to the net, for one row read one way. */
@@ -264,7 +271,7 @@ function amountsOf(r: Row, how: Reading): PlannedEntry["amounts"] | null {
   return Object.keys(out).length ? out : null;
 }
 
-const hash = (...said: unknown[]) => createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 20);
+export const hash = (...said: unknown[]) => createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 20);
 
 /** What marks an entry as imported from a tool: its clientReference starts with this. */
 export const TOOL_REFERENCE_PREFIX = "tool:";
@@ -316,35 +323,59 @@ function turnUnsigned(rows: Row[]): string | null {
   return turned.length ? `${turned.join(" and ")} have no minus in this file. They are booked as money out.` : null;
 }
 
-/** Reads one export and plans its entries. `choices` is what the screen sent back: columns, and what each type and status is. */
-export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices = {}): ToolFileResult {
+/** Where a file's headings are, what is under them, and which column is which. The same for sales and payroll. */
+export function openFile(tool: ToolDef, file: string[][], choices: Choices) {
+  const rows = payrollJournalTable(file) ?? file;
+  const refuse = (error: string) => ({ ok: false as const, error });
   const at = findHeadings(tool, rows);
-  if (at < 0) return { ok: false, error: "There are no columns to read in that file. Export it again as CSV or Excel, with its headings." };
+  if (at < 0) return refuse("There are no columns to read in that file. Export it again as CSV or Excel, with its headings.");
   const headings = rows[at].slice(0, MAX_COLUMNS);
   const preset = presetFor(tool.id, headings);
   const other = preset ? null : recognise(headings);
-  if (other && other.id !== tool.id) return { ok: false, error: `That is ${other.name}'s export, not ${tool.name}'s. Pick ${other.name} above, then import it.` };
+  if (other && other.id !== tool.id) return refuse(`That is ${other.name}'s export, not ${tool.name}'s. Pick ${other.name} above, then import it.`);
   const said = rows.slice(0, at).flat().join(" ").match(/\ball amounts in ([A-Z]{3})\b/i)?.[1].toUpperCase();
-  if (said && said !== "USD") return { ok: false, error: `That file is in ${said}. Only US dollar exports can be imported.` };
+  if (said && said !== "USD") return refuse(`That file is in ${said}. Only US dollar exports can be imported.`);
 
   const body = rows.slice(at + 1);
-  if (body.length === 0) return { ok: false, error: "That file has headings and no rows under them." };
+  if (body.length === 0) return refuse("That file has headings and no rows under them.");
   if (body.length > MAX_TOOL_ROWS) {
-    return { ok: false, error: `That file has more than ${MAX_TOOL_ROWS.toLocaleString("en-US")} rows. Export a shorter period at a time and import each; they can overlap.` };
+    return refuse(`That file has more than ${MAX_TOOL_ROWS.toLocaleString("en-US")} rows. Export a shorter period at a time and import each; they can overlap.`);
   }
   const columns = headings.map((heading, i) => ({
     heading: heading.trim() || `Column ${i + 1}`,
     sample: (body.find((r) => (r[i] ?? "").trim() !== "")?.[i] ?? "").trim().slice(0, 40),
   }));
-
   const mapping: Mapping = {};
-  const chosen = choices.columns ?? (preset ? presetColumns(preset, headings) : guessColumns(headings));
-  for (const { role } of rolesOf(tool.kind)) {
+  const chosen = choices.columns ?? (preset ? presetColumns(preset, headings) : guessColumns(headings, tool.kind));
+  const roles = rolesOf(tool.kind);
+  for (const { role } of roles) {
     const cols = [...new Set(chosen[role] ?? [])].filter((i) => Number.isInteger(i) && i >= 0 && i < headings.length);
     if (cols.length) mapping[role] = cols;
   }
-  const cell = (r: string[], role: Role) =>
-    (mapping[role] ?? []).map((i) => (r[i] ?? "").trim()).filter(Boolean).join(" ");
+  const twice = roles.filter((r) => r.money).flatMap((r) => mapping[r.role] ?? []).find((c, i, all) => all.indexOf(c) !== i);
+  const problems = twice === undefined ? [] : [`${columns[twice].heading} is picked for two things. Each amount can count once.`];
+  const cell = (r: string[], role: Role) => (mapping[role] ?? []).map((i) => (r[i] ?? "").trim()).filter(Boolean).join(" ");
+  return { ok: true as const, headings, preset, body, columns, mapping, problems, cell };
+}
+
+/**
+ * Whether a row doesn't line up with the headings: a quote never closed ran
+ * the rows after it into one cell, or a comma inside a name moved every cell
+ * along. Its amounts are another column's, or gone.
+ */
+export function outOfLine(r: string[], headings: string[], needed: number, dated: boolean): boolean {
+  if (r.length < headings.length && r.some((c) => /[\r\n]/.test(c.trim()))) return true;
+  return r.slice(headings.length).some((c) => c.trim() !== "") || (r.length < needed && dated);
+}
+export const misreadProblem = (rows: string[]) =>
+  `These rows don't line up with the headings: ${some(rows, String)}. A quote or a comma inside a name is usually why. Fix those rows, or export the file again as Excel.`;
+export const MIXED_DATES = "The dates read day first on some rows and month first on others. Export the file again without opening it in a spreadsheet.";
+
+/** Reads one export and plans its entries. `choices` is what the screen sent back: columns, and what each type and status is. */
+export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices = {}): ToolFileResult {
+  const opened = openFile(tool, rows, choices);
+  if (!opened.ok) return opened;
+  const { headings, preset, body, columns, mapping, cell } = opened;
 
   const file: ToolFile = {
     ok: true,
@@ -353,6 +384,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     mapping,
     types: [],
     statuses: [],
+    asksPayDay: false,
     asksIncludes: !preset && !mapping.net && !!(mapping.tax || mapping.tips || mapping.shipping),
     includes: { tax: false, tips: false, shipping: false, ...preset?.reading.includes, ...choices.includes },
     entries: [],
@@ -362,13 +394,12 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
   };
   if (!mapping.date) file.problems.push("Pick the column with the date.");
   if (!mapping.gross) file.problems.push("Pick the column with the sales.");
-  const twice = MONEY.flatMap((r) => mapping[r] ?? []).filter((c, i, all) => all.indexOf(c) !== i);
-  if (twice.length) file.problems.push(`${columns[twice[0]].heading} is picked for two things. Each amount can count once.`);
+  file.problems.push(...opened.problems);
   if (file.problems.length) return file;
 
   const order = dateOrder(body.flatMap((r) => cell(r, "date")));
   if (!order) {
-    file.problems.push("The dates read day first on some rows and month first on others. Export the file again without opening it in a spreadsheet.");
+    file.problems.push(MIXED_DATES);
     return file;
   }
 
@@ -413,11 +444,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     if (/^((grand|report|sub) ?)?totals?:?$/i.test((r.find((c) => c.trim() !== "") ?? "").trim())) return;
     if (blank && !raw) return;
     const where = `row ${i + 1}${raw ? ` (${raw.slice(0, 24)})` : ""}`;
-    // A row that doesn't line up with the headings: a quote never closed ran the
-    // rows after it into one cell, or a comma inside a name moved every cell
-    // along. Its amounts are another column's, or gone.
-    const broken = r.length < headings.length && r.some((c) => /[\r\n]/.test(c.trim()));
-    if (broken || r.slice(headings.length).some((c) => c.trim() !== "") || (r.length < needed && toolDay(raw, order))) return void misread.push(where);
+    if (outOfLine(r, headings, needed, !!toolDay(raw, order))) return void misread.push(where);
     const type = cell(r, "type");
     const status = cell(r, "status");
     const is = typeIs(type);
@@ -458,7 +485,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
   ask(file.statuses, file.statuses.filter((t) => t.is === null).length === 1 ? "status" : "statuses");
   if (foreign.length) file.problems.push(`Only US dollars can be imported, and these rows aren't: ${some(foreign, String)}. Export the US dollar rows on their own.`);
   if (rounded.length) file.problems.push(`The transaction numbers were rounded by a spreadsheet, so one can't be told from another: ${some(rounded, String)}. Export the file again and import it without opening it first.`);
-  if (misread.length) file.problems.push(`These rows don't line up with the headings: ${some(misread, String)}. A quote or a comma inside a name is usually why. Fix those rows, or export the file again as Excel.`);
+  if (misread.length) file.problems.push(misreadProblem(misread));
   if (undated.length) file.problems.push(`These dates can't be read: ${some(undated, String)}.`);
   if (unread.length) file.problems.push(`These amounts can't be read: ${some(unread, String)}.`);
 

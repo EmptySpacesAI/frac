@@ -29,12 +29,28 @@ export const SALES_ROLES = {
 export type SalesRole = keyof typeof SALES_ROLES;
 export const SALES_ROLE_KEYS = Object.keys(SALES_ROLES) as SalesRole[];
 
+/** What a column of a payroll report is. A row is one person's pay. */
+export const PAYROLL_ROLES = {
+  date: { label: "Pay date", hint: "The day people were paid, not the period worked.", money: false },
+  employee: { label: "Employee", hint: "Only counted. No name is kept in the books.", money: false },
+  gross: { label: "Gross pay", hint: "Wages before anything is taken off.", money: true },
+  tips: { label: "Tips inside gross pay", hint: "Paid out of the tips you owe, not a wage.", money: true },
+  reimbursements: { label: "Reimbursements", hint: "Paid on top of wages, for what they spent.", money: true },
+  employeeTaxes: { label: "Taxes withheld", hint: "The employee's: federal, state, Social Security, Medicare.", money: true },
+  deductions: { label: "Deductions", hint: "The employee's share of health, 401(k), garnishments.", money: true },
+  net: { label: "Net pay", hint: "What reached the employee. Every row is checked against it.", money: true },
+  employerTaxes: { label: "Employer taxes", hint: "Your share, on top of wages.", money: true },
+  employerBenefits: { label: "Employer benefits", hint: "Your share of health, 401(k) match.", money: true },
+  cost: { label: "Total cost to you", hint: "If the file has it, your taxes and benefits are checked against it.", money: true },
+} as const;
+export type PayrollRole = keyof typeof PAYROLL_ROLES;
+
 /** Every role a file's column can have, whatever its kind. */
-export type Role = SalesRole;
-export const ROLE_KEYS: Role[] = SALES_ROLE_KEYS;
+export type Role = SalesRole | PayrollRole;
+export const ROLE_KEYS = [...new Set([...SALES_ROLE_KEYS, ...Object.keys(PAYROLL_ROLES)])] as Role[];
 
 export function rolesOf(kind: ToolKind): Array<{ role: Role; label: string; hint: string; money: boolean }> {
-  return kind === "sales" ? SALES_ROLE_KEYS.map((role) => ({ role, ...SALES_ROLES[role] })) : [];
+  return Object.entries(kind === "sales" ? SALES_ROLES : PAYROLL_ROLES).map(([role, r]) => ({ role: role as Role, ...r }));
 }
 
 /** The columns each role is read from, by their place in the header row. Several are added up. */
@@ -56,7 +72,7 @@ export type ToolDef = {
   kind: ToolKind;
   /** Where to find the export. */
   where: string;
-  /** How the bank writes this tool's payouts, as whole words (lib/categorize/normalize.ts → containsPhrase). */
+  /** How the bank writes this tool's payouts, or its payroll debits, as whole words (lib/categorize/normalize.ts → containsPhrase). */
   bank: string[];
   /** A balance that is spent from as well: a negative row that isn't a refund is a purchase. */
   wallet?: boolean;
@@ -80,6 +96,10 @@ export const TOOLS = [
   { id: "servicetitan", name: "ServiceTitan", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["servicetitan"] },
   { id: "freshbooks", name: "FreshBooks", kind: "sales", where: "Reports, Invoice Details, Export; or the Invoices page's own export.", bank: ["freshbooks"] },
   { id: "honeybook", name: "HoneyBook", kind: "sales", where: "Any report of payments, exported.", bank: ["honeybook"] },
+  { id: "gusto", name: "Gusto", kind: "payroll", where: "Reports, Payroll journal, as CSV.", bank: ["gusto"] },
+  { id: "adp", name: "ADP", kind: "payroll", where: "A payroll register or summary with a row for each employee, as CSV or Excel.", bank: ["adp"] },
+  { id: "paychex", name: "Paychex", kind: "payroll", where: "A payroll register or journal with a row for each employee, as CSV or Excel.", bank: ["paychex"] },
+  { id: "onpay", name: "OnPay", kind: "payroll", where: "A payroll register with a row for each employee, as CSV or Excel.", bank: ["onpay"] },
 ] as const satisfies readonly ToolDef[];
 
 export function toolOf(id: unknown): ToolDef | null {
@@ -93,7 +113,7 @@ export function headingKey(heading: string): string {
 
 // What a column is likely to be, by its heading, most telling first. A guess
 // to start from: the screen shows every one and any can be changed.
-const SALES_GUESSES: Partial<Record<Role, string[]>> = {
+const SALES_GUESSES: Partial<Record<SalesRole, string[]>> = {
   date: [
     "payment date", "paid date", "date paid", "transaction date", "marked paid date", "paid on", "created utc", "created",
     "date time", "datetime", "date", "order date", "invoice date", "date issued",
@@ -117,13 +137,28 @@ const SALES_GUESSES: Partial<Record<Role, string[]>> = {
   net: ["net total", "net", "net amount", "net payout", "payout amount", "net deposit", "amount received", "total", "invoice total", "line total"],
 };
 
+const PAYROLL_GUESSES: Partial<Record<PayrollRole, string[]>> = {
+  date: ["pay day", "pay date", "check date", "payment date", "paid date", "payday", "date paid", "date"],
+  employee: ["employee", "employee name", "name", "payee", "payee name", "worker", "last name", "employee id"],
+  gross: ["gross pay", "gross earnings", "gross wages", "gross", "total gross", "total gross pay", "total earnings", "earnings"],
+  tips: ["paycheck tips", "tips", "charged tips", "credit card tips"],
+  reimbursements: ["reimbursements", "reimbursement", "expense reimbursement", "total reimbursements"],
+  employeeTaxes: ["employee taxes", "taxes withheld", "total employee taxes", "employee tax", "withholdings", "total taxes withheld", "total taxes", "taxes"],
+  deductions: ["employee deductions", "deductions", "total deductions", "total employee deductions", "voluntary deductions"],
+  net: ["check amount", "net pay", "net", "total net pay", "net amount", "take home"],
+  employerTaxes: ["employer taxes", "total employer taxes", "employer tax", "company taxes", "total employer tax"],
+  employerBenefits: ["employer contributions", "employer benefits", "company contributions", "total employer contributions", "employer deductions"],
+  cost: ["employer cost", "total employer cost", "total cost", "company cost", "total payroll cost"],
+};
+
 /** The columns a heading row seems to hold. Money roles are never given the same column twice. */
-export function guessColumns(headings: string[]): Mapping {
+export function guessColumns(headings: string[], kind: ToolKind = "sales"): Mapping {
   const keys = headings.map(headingKey);
   const used = new Set<number>();
   const mapping: Mapping = {};
-  for (const role of ROLE_KEYS) {
-    for (const name of SALES_GUESSES[role] ?? []) {
+  const guesses: Partial<Record<Role, string[]>> = kind === "sales" ? SALES_GUESSES : PAYROLL_GUESSES;
+  for (const { role } of rolesOf(kind)) {
+    for (const name of guesses[role] ?? []) {
       const at = keys.findIndex((k, i) => k === name && !used.has(i));
       if (at < 0) continue;
       used.add(at);
@@ -151,8 +186,8 @@ export function presetColumns(preset: Preset, headings: string[]): Mapping {
   const mapping: Mapping = {};
   for (const [role, names] of Object.entries(preset.columns) as Array<[Role, string[]]>) {
     const at = names.map((n) => keys.indexOf(headingKey(n))).filter((i) => i >= 0);
-    // Amounts add up; any other role is the first of its headings the file has.
-    if (at.length) mapping[role] = SALES_ROLES[role].money ? at : at.slice(0, 1);
+    // Amounts add up and a name can be in two. A date is the first of its headings the file has.
+    if (at.length) mapping[role] = role === "date" ? at.slice(0, 1) : at;
   }
   return mapping;
 }

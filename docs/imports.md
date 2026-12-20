@@ -1,15 +1,16 @@
-# Importing sales from other tools
+# Importing sales and payroll from other tools
 
 A card payment reaches the bank as a payout: the fees are already gone, and the
 sales tax and tips are mixed in. Booked from the bank alone, sales are too low,
-the fees are invisible and tax owed to the state reads as income. **Import
-sales** takes the file a sales or invoicing tool exports and books each part
-where it belongs.
+the fees are invisible and tax owed to the state reads as income. A payroll
+leaves the bank as one withdrawal, or three, with wages, taxes and benefits in
+it. **Imports** takes the file the sales, invoicing or payroll tool exports and
+books each part where it belongs.
 
 Pick the tool, pick its file (CSV or .xlsx), look at what would be booked, then
 import. Nothing is written before that.
 
-## What is booked
+## What is booked for sales
 
 One journal entry a row (`lib/tools/read.ts` plans it, `lib/tools/write.ts`
 books it):
@@ -33,6 +34,36 @@ company until its payout arrives.
 
 Rows that aren't sales are left out and listed: payouts and transfers (the bank
 brings those), failed and unpaid rows, rows with no date paid.
+
+## What is booked for a payroll
+
+A payroll file has a row for each employee. `lib/tools/payroll.ts` adds them up
+into one entry for each pay date; no name is kept.
+
+| Part | Account |
+|---|---|
+| Gross pay | Payroll (`5200`), or the expense account you pick |
+| Tips inside gross pay | Tips Payable, if the chart has it: they were owed already. Otherwise with the wages |
+| Reimbursements | Employee Reimbursements (`5230`) |
+| Employer taxes | Payroll Taxes (`5220`) |
+| Employer benefits | Employee Benefits (`6170`) |
+| Taxes withheld, and the employer's | Payroll Taxes Payable (`2210`) |
+| Deductions, and the employer's benefits | Payroll Deductions Payable (`2220`) |
+| Net pay | The tool's own clearing account, "Gusto Clearing" (`2230`–`2299`), a liability |
+
+The withdrawal for net pay then pays off the clearing account, and the one for
+taxes pays off Payroll Taxes Payable. Neither is an expense a second time.
+
+Every row must come to its own net pay: gross, less taxes withheld and
+deductions, plus reimbursements. When the file has a total cost, the employer's
+taxes and benefits are checked against it. A file with no pay date in it asks
+for one.
+
+Gusto's Payroll journal is the one payroll export that is known: several
+payrolls in one file are read together, and one entry is booked for each. ADP,
+Paychex and OnPay reports are laid out by each company, so their columns are
+picked by hand. Any report works that has a row for each employee with gross and
+net pay.
 
 ## Which column is which
 
@@ -98,5 +129,9 @@ reversed.
 
 A file can hold 20,000 rows and be 10 MB; past that, export a shorter period at
 a time.
+
+A pay date is one entry. If it was imported before with other figures, because a
+payroll was corrected or a second one ran the same day, it is refused: remove
+that day and import one file with every payroll of it.
 
 `pnpm run verify:tools` covers all of it, on made-up files.

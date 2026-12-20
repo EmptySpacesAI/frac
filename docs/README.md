@@ -12,7 +12,7 @@ New here? Start with the [README](../README.md), or [run Frac yourself](quicksta
 | [Sign-in](sign-in.md) | Google, GitHub and email, sessions, invitations |
 | [Bookkeeping](bookkeeping.md) | The categorizer, reports, closing the books, paperwork |
 | [Moving in](moving-in.md) | Importing a company's accounts and history from QuickBooks Online, QuickBooks Desktop or GnuCash |
-| [Importing sales](sales-imports.md) | Bringing in sales from the file a sales or invoicing tool exports |
+| [Imports](imports.md) | Bringing in sales and payroll from the file another tool exports |
 | [Connected banks](banks.md) | What each feed books and how transfers are matched. Deeper notes: [Wise](wise.md), [Mercury](mercury/DECISIONS.md) |
 | [AI access (MCP)](mcp.md) | The tools, tokens and OAuth |
 | [ChatGPT plugin](chatgpt-plugin.md) | The plugin package and how it is submitted |

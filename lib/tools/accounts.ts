@@ -5,7 +5,7 @@ import { CASH_ON_HAND_CODE, isRevenueCode, isWiseAccountCode } from "@/lib/accou
 import { toolPrefix, type Slot } from "@/lib/tools/read";
 import type { ToolDef } from "@/lib/tools/formats";
 
-// Which account each part of an imported sale books to. A company's own
+// Which account each part of an imported sale or payroll books to. A company's own
 // account for it is used when there is one — a shop's "Sales Tax Payable", a
 // restaurant's "Tips Payable" (lib/companyProfile.ts) — and one is added
 // only for a part the file really has.
@@ -27,17 +27,30 @@ type Wanted = {
 const named = (pattern: RegExp) => (a: { name: string }) => pattern.test(a.name);
 const coded = (code: string) => (a: { code: string }) => a.code === code;
 
+/** What a payroll's net pay line says. Its clearing account is found again by it, whatever it is called by then. */
+export const NET_PAY = "Net pay";
+
 /** 1210–1299: current assets that aren't banks, clear of 1200 Treasury and of the codes a QuickBooks import hands out (1100–1199 banks, 1300 and up). */
 const CLEARING = { code: 1210, to: 1299 };
+/** 2230–2299 owed for pay, beside Payroll Taxes Payable and Payroll Deductions Payable. Clear of 2300 and up, Wise cards and feeds. */
+const PAYROLL_CLEARING = { code: 2230, to: 2299 };
 
 function wanted(tool: ToolDef): Record<Slot, Wanted> {
   return {
     clearing: {
-      type: "ASSET",
       is: (a) => a.name.toLowerCase() === `${tool.name} clearing`.toLowerCase(),
       name: `${tool.name} Clearing`,
-      description: `What ${tool.name} holds for the company: sales come in from its export, and its payouts to the bank take them out. What is left is on its way, or not imported yet.`,
-      ...CLEARING,
+      ...(tool.kind === "sales"
+        ? {
+            type: "ASSET",
+            description: `What ${tool.name} holds for the company: sales come in from its export, and its payouts to the bank take them out. What is left is on its way, or not imported yet.`,
+            ...CLEARING,
+          }
+        : {
+            type: "LIABILITY",
+            description: `Net pay owed to employees: each ${tool.name} payroll adds it, and the withdrawals from the bank pay it. What is left hasn't left the bank yet.`,
+            ...PAYROLL_CLEARING,
+          }),
     },
     cash: {
       type: "ASSET",
@@ -83,6 +96,52 @@ function wanted(tool: ToolDef): Record<Slot, Wanted> {
       to: 2199,
     },
     fees: { type: "EXPENSE", is: (a) => /\b(merchant|marketplace|(card|payment) processing)\b.*\bfees?\b/i.test(a.name) && !/payroll|loan/i.test(a.name), name: "Bank & Card Fees", description: "", code: 5900, to: 5900 },
+    wages: { type: "EXPENSE", is: coded("5200"), name: "Payroll", description: "What employees earn, before anything is withheld.", taxLine: "wages", code: 5200, to: 5209 },
+    // Tips paid through payroll come out of the tips owed. Without such an account they were never set aside, and are a wage.
+    tipsPaid: { type: "LIABILITY", is: named(/\btips\b/i), name: "Tips Payable", description: "", code: 2110, to: 2199, else: "wages" },
+    reimbursed: {
+      type: "EXPENSE",
+      is: named(/\breimbursements?\b/i),
+      name: "Employee Reimbursements",
+      description: "What employees spent for the company and got back with their pay.",
+      taxLine: "other",
+      code: 5230,
+      to: 5239,
+    },
+    employerTaxes: {
+      type: "EXPENSE",
+      is: named(/\bpayroll tax/i),
+      name: "Payroll Taxes",
+      description: "The employer's share: Social Security, Medicare, federal and state unemployment.",
+      taxLine: "taxes_licenses",
+      code: 5220,
+      to: 5229,
+    },
+    benefits: {
+      type: "EXPENSE",
+      is: named(/\bemployee benefits?\b/i),
+      name: "Employee Benefits",
+      description: "Health insurance and other benefits for employees.",
+      taxLine: "employee_benefits",
+      code: 6170,
+      to: 6179,
+    },
+    taxesOwed: {
+      type: "LIABILITY",
+      is: named(/\bpayroll tax(es)?\b.*\b(payable|owed)\b|\bpayroll liabilit/i),
+      name: "Payroll Taxes Payable",
+      description: "Taxes withheld from employees and the employer's share, until they are paid to the IRS and the state. Paying them isn't an expense.",
+      code: 2210,
+      to: 2219,
+    },
+    deductionsOwed: {
+      type: "LIABILITY",
+      is: named(/\bpayroll deductions?\b/i),
+      name: "Payroll Deductions Payable",
+      description: "Held back from pay for health insurance, a 401(k) and the like, with the employer's share, until it is paid over.",
+      code: 2220,
+      to: 2229,
+    },
   };
 }
 
@@ -93,7 +152,9 @@ type Existing = { id: string; code: string; name: string; type: string; isArchiv
 export async function clearingAccountOf(db: TenantDb, tool: ToolDef): Promise<{ id: string; code: string; name: string } | null> {
   const line = await db.journalLine.findFirst({
     where: {
-      account: { type: "ASSET", isCash: false, isArchived: false, code: { gte: "1200", lte: "1499" } },
+      ...(tool.kind === "sales"
+        ? { account: { type: "ASSET", isCash: false, isArchived: false, code: { gte: "1200", lte: "1499" } } }
+        : { account: { type: "LIABILITY", isArchived: false }, memo: NET_PAY }),
       journalEntry: { clientReference: { startsWith: toolPrefix(tool.id) } },
     },
     select: { account: { select: { id: true, code: true, name: true } } },
@@ -103,22 +164,23 @@ export async function clearingAccountOf(db: TenantDb, tool: ToolDef): Promise<{ 
 
 /**
  * The account for each slot a file needs: the company's own, or one to add
- * (`id` null). `salesId` is the person's pick of an income account for what
- * was sold.
+ * (`id` null). `intoId` is the person's pick of an account for what was sold,
+ * or for the wages.
  */
 export async function accountsFor(
   db: TenantDb,
   tool: ToolDef,
   slots: Slot[],
-  salesId?: string | null
+  intoId?: string | null
 ): Promise<{ ok: true; accounts: Map<Slot, SlotAccount> } | { ok: false; error: string }> {
   const all: Existing[] = await db.account.findMany({ select: { id: true, code: true, name: true, type: true, isArchived: true }, orderBy: { code: "asc" } });
   const taken = new Set(all.map((a) => a.code));
   const wants = wanted(tool);
   const out = new Map<Slot, SlotAccount>();
   const clearing = slots.includes("clearing") ? await clearingAccountOf(db, tool) : null;
-  if (salesId && !all.some((a) => a.id === salesId && a.type === "INCOME" && !a.isArchived)) {
-    return { ok: false, error: "The account picked for sales isn't an income account on your chart. Pick another." };
+  const main: Slot = tool.kind === "sales" ? "sales" : "wages";
+  if (intoId && !all.some((a) => a.id === intoId && a.type === wants[main].type && !a.isArchived)) {
+    return { ok: false, error: `The account picked for ${main} isn't ${main === "sales" ? "an income" : "an expense"} account on your chart. Pick another.` };
   }
   const use = (slot: Slot, a: Existing, taxLine: string | null = null) =>
     out.set(slot, { slot, id: a.id, code: a.code, name: a.name, type: a.type as AccountType, description: "", taxLine });
@@ -129,7 +191,7 @@ export async function accountsFor(
     const w = wants[slot];
     const own =
       (slot === "clearing" && clearing && all.find((a) => a.id === clearing.id)) ||
-      (slot === "sales" && salesId && all.find((a) => a.id === salesId)) ||
+      (slot === main && intoId && all.find((a) => a.id === intoId)) ||
       all.find((a) => a.type === w.type && !a.isArchived && w.is(a)) ||
       // Fees go to 5900, which every chart has, when no account is for them alone.
       (slot === "fees" && all.find((a) => a.code === "5900" && a.type === "EXPENSE" && !a.isArchived));

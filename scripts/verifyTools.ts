@@ -1,5 +1,5 @@
-// Importing sales from the tools that take them: reading an export through a
-// column mapping, and booking it.
+// Importing sales and payroll from the tools that run them: reading an export
+// through a column mapping, and booking it.
 //
 //   pnpm run verify:tools
 //
@@ -8,6 +8,7 @@
 // a local database (CI's db-check has one). Workspaces are deleted afterwards.
 import { parseCsv } from "@/lib/csvImport";
 import { guessColumns, guessStatus, guessTreatment, toolOf, TOOLS, type ToolDef } from "@/lib/tools/formats";
+import { readPayrollFile } from "@/lib/tools/payroll";
 import { PRESETS } from "@/lib/tools/presets";
 import { readSalesFile, toolCents, toolDay, type Choices, type Slot, type ToolFile } from "@/lib/tools/read";
 
@@ -23,7 +24,7 @@ const csv = (...lines: string[]) => lines.join("\r\n");
 const tool = (id: string): ToolDef => toolOf(id)!;
 /** The file read, or a throw: for the cases that are about what it says. */
 function read(id: string, text: string, choices?: Choices): ToolFile {
-  const f = readSalesFile(tool(id), parseCsv(text), choices);
+  const f = (tool(id).kind === "payroll" ? readPayrollFile : readSalesFile)(tool(id), parseCsv(text), choices);
   if (!f.ok) throw new Error(f.error);
   return f;
 }
@@ -51,6 +52,27 @@ const PAYMENTS = csv(
 // ── the exports Frac knows ───────────────────────────────────────────────────
 // Each tool's own heading row, with made-up sales under it: what is in the file,
 // and what every account should get.
+const JOURNAL = csv(
+  '"Payroll Journal Report"',
+  "",
+  '"Corner Shop, LLC"',
+  "",
+  '"Employee Earnings"',
+  '"Weekly Payroll payroll period"," 06/22/2026 - 06/28/2026"',
+  '"Pay day"," 07/02/2026"',
+  '"Last Name","First Name","Work Address","Employee Type","Payment","Regular (Hours)","Regular (Rate)","Regular (Amount)","Additional Earnings","Paycheck Tips","Gross Earnings","Employee Taxes","Federal Income Tax (Employee)","Social Security (Employee)","Medicare (Employee)","Additional Medicare (Employee)","NY State Tax (Employee)","Employer Taxes","Social Security (Employer)","Medicare (Employer)","FUTA (Employer)","NY Unemployment Tax (Employer)","Net Pay","Reimbursements","Donations","Check Amount","Employer Cost"',
+  '"Okafor","Faye","1 Main St, Albany, NY 12207","Paid by the hour","Direct Deposit","40.00","20.00","800.00","0.00","50.00","850.00","115.03","40.00","52.70","12.33","0.00","10.00","70.43","52.70","12.33","5.40","0.00","734.97","24.50","5.00","754.47","920.43"',
+  '"Lind","Dov","1 Main St, Albany, NY 12207","Paid by the hour","Check","10.00","18.00","180.00","0.00","","180.00","13.77","0.00","11.16","2.61","0.00","0.00","14.85","11.16","2.61","1.08","0.00","166.23","0.00","0.00","166.23","194.85"',
+  '"Payroll Totals","","","","","50.00","38.00","980.00","0.00","50.00","1,030.00","128.80","40.00","63.86","14.94","0.00","10.00","85.28","63.86","14.94","6.48","0.00","901.20","24.50","5.00","920.70","1,115.28"',
+  "",
+  '"Employee Earnings"',
+  '"Regular (Weekly Payroll)"',
+  '"Pay period"," 06/29/2026 - 07/05/2026"',
+  '"Pay day"," 07/09/2026"',
+  '"Last Name","First Name","Work Address","Employee Type","Payment","Regular (Hours)","Regular (Rate)","Regular (Amount)","Additional Earnings","Gross Earnings","Employee Taxes","Federal Income Tax (Employee)","Employer Taxes","Social Security (Employer)","Net Pay","Reimbursements","Donations","Check Amount","Employer Cost"',
+  '"Okafor","Faye","1 Main St, Albany, NY 12207","Paid by the hour","Direct Deposit","40.00","20.00","800.00","0.00","800.00","101.20","40.00","66.40","61.20","698.80","0.00","0.00","698.80","866.40"',
+  '"Payroll Totals","","","","","40.00","20.00","800.00","0.00","800.00","101.20","40.00","66.40","61.20","698.80","0.00","0.00","698.80","866.40"'
+);
 type Case = { id: string; file: string; totals: Partial<Record<Slot, number>>; entries: number; leftOut?: string[] };
 const KNOWN: Case[] = [
   {
@@ -201,6 +223,12 @@ const KNOWN: Case[] = [
     leftOut: ["sent"],
     totals: { clearing: 66125, sales: -62000, tax: -4125 },
   },
+  {
+    id: "gusto",
+    file: JOURNAL,
+    entries: 2,
+    totals: { wages: 98000 + 80000, tipsPaid: 5000, reimbursed: 2450, employerTaxes: 8528 + 6640, taxesOwed: -(12880 + 8528 + 10120 + 6640), deductionsOwed: -500, clearing: -(92070 + 69880) },
+  },
 ];
 
 function knownExports() {
@@ -210,8 +238,8 @@ function knownExports() {
     const name = tool(c.id).name;
     check(`${name}: known by its headings, and every row adds up`, f.known && f.problems.length === 0 && balanced(f) && f.entries.length === c.entries, [f.known, f.problems, f.entries.length]);
     check(`${name}: each part goes where it belongs`, same(totals(f), c.totals), totals(f));
-    check(`${name}: what isn't a sale is left out and listed`, JSON.stringify(f.leftOut.map((l) => l.why).sort()) === JSON.stringify([...(c.leftOut ?? [])].sort()), f.leftOut);
-    check(`${name}: no other tool's export looks like it`, TOOLS.every((t) => t.id === c.id || !readSalesFile(t, parseCsv(c.file)).ok));
+    if (tool(c.id).kind === "sales") check(`${name}: what isn't a sale is left out and listed`, JSON.stringify(f.leftOut.map((l) => l.why).sort()) === JSON.stringify([...(c.leftOut ?? [])].sort()), f.leftOut);
+    check(`${name}: no other tool's export looks like it`, TOOLS.every((t) => t.id === c.id || !(t.kind === "payroll" ? readPayrollFile : readSalesFile)(t, parseCsv(c.file)).ok));
   }
   check("every known export has a file here", Object.keys(PRESETS).sort().join() === KNOWN.map((c) => c.id).sort().join());
   const square = KNOWN.find((c) => c.id === "square")!.file;
@@ -320,6 +348,41 @@ function pure() {
   check("a tip added since is the same row with other figures", tipped.entries[1].rowKey === f.entries[1].rowKey && tipped.entries[1].reference !== f.entries[1].reference);
 }
 
+// A register as a payroll company's report builder writes one.
+const REGISTER = csv(
+  "Employee Name,Check Date,Gross Pay,Total Taxes,Total Deductions,Net Pay,Employer Taxes,Employer Contributions",
+  "Department 100,,,,,,,",
+  '"Okafor, Faye",07/02/2026,"2,000.00",400.00,150.00,"1,450.00",153.00,100.00',
+  '"Lind, Dov",,"1,000.00",180.00,0.00,820.00,76.50,0.00',
+  'Totals for Department 100,,"3,000.00",580.00,150.00,"2,270.00",229.50,100.00',
+  '"Roy, Ines",07/16/2026,500.00,60.00,0.00,440.00,38.25,0.00',
+  'Grand Total,,"3,500.00",640.00,150.00,"2,710.00",267.75,100.00'
+);
+
+function payroll() {
+  console.log("\n— payroll —");
+  const g = read("gusto", JOURNAL);
+  check("Gusto: one entry a pay day, and nobody's name in it", g.entries.map((e) => `${e.date.toISOString().slice(0, 10)} ${e.memo}`).join("|") === "2026-07-02 Gusto payroll, 2 people|2026-07-09 Gusto payroll, 1 person", g.entries.map((e) => e.memo));
+  const cut = read("gusto", JOURNAL.replace('"24.50","5.00","754.47"', '"24.50","5.00","704.47"'));
+  check("a row whose deduction isn't in a picked column is refused, by its row and not its name", cut.problems.length === 1 && /row 1 comes to \$754\.47, the file says \$704\.47/.test(cut.problems[0]) && !/Okafor/.test(cut.problems[0]), cut.problems);
+  const cost = read("gusto", JOURNAL.replace('"920.43"', '"1,020.43"'));
+  check("an employer cost that isn't covered is refused", cost.problems.length === 1 && /total cost/.test(cost.problems[0]), cost.problems);
+
+  const r = read("adp", REGISTER);
+  check("a register read by its headings: totals and department lines aren't people", !r.known && r.problems.length === 0 && r.entries.length === 2 && balanced(r), [r.problems, r.entries.length]);
+  check(
+    "wages, taxes and benefits are costs; withheld, deducted and net pay are owed",
+    same(totals(r), { wages: 350000, employerTaxes: 26775, benefits: 10000, taxesOwed: -(64000 + 26775), deductionsOwed: -(15000 + 10000), clearing: -271000 }),
+    totals(r)
+  );
+  const minus = read("adp", REGISTER.replace(",400.00,150.00,", ",-400.00,-150.00,").replace(",180.00,0.00,", ",-180.00,0.00,").replace(",60.00,0.00,", ",-60.00,0.00,"));
+  check("withheld amounts written as a minus read the same", minus.problems.length === 0 && same(totals(minus), totals(r)), [minus.problems, totals(minus)]);
+  const undated = csv("Employee,Gross Pay,Taxes,Net Pay", "A. Park,100.00,20.00,80.00");
+  check("a file with no pay date asks for one", read("paychex", undated).asksPayDay && read("paychex", undated).problems.length === 1 && read("paychex", undated, { payDay: "2026-07-02" }).entries[0]?.date.toISOString().slice(0, 10) === "2026-07-02");
+  check("net pay has to be in the file", read("onpay", csv("Employee,Pay Date,Gross Pay", "A. Park,07/02/2026,100.00")).problems.some((p) => /net pay/.test(p)));
+  check("the same payroll exported in another order is the same entry", read("adp", REGISTER.split("\r\n").filter((l) => !/Roy|Dep|Total,/.test(l)).join("\r\n")).entries[0].reference === r.entries[0].reference);
+}
+
 const SLUG = "zz-verify-tools";
 const OWNER = "zz-verify-tools@example.com";
 const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
@@ -409,6 +472,25 @@ async function withDatabase() {
     const so = await importedTools(db);
     check("what has been imported is listed", so.length === 1 && so[0].tool.id === "housecall" && so[0].entries === 5 && so[0].from.toISOString().slice(0, 10) === "2026-07-01" && so[0].to.toISOString().slice(0, 10) === "2026-07-09", so);
 
+    console.log("\n— database: payroll —");
+    const catering = await db.account.findFirstOrThrow({ where: { code: "4020" } });
+    const gusto = tool("gusto");
+    const tipsBefore = await balanceOf("2110");
+    const paid = await importToolFile(db, gusto, input(JOURNAL), true);
+    check("a payroll imports, one entry a pay day", paid.ok && paid.imported && paid.entries === 2, paid);
+    const owed = await db.account.findFirstOrThrow({ where: { name: "Gusto Clearing" } });
+    check("net pay is owed on a clearing account of its own, taxes and deductions on theirs", owed.type === "LIABILITY" && owed.code === "2230" && (await balanceOf("2230")) === -161950 && (await balanceOf("2210")) === -38168 && (await balanceOf("2220")) === -500);
+    check("wages are gross less the tips, which come out of Tips Payable", (await balanceOf("5200")) === 178000 && (await balanceOf("2110")) === tipsBefore + 5000, await balanceOf("2110"));
+    const twice = await importToolFile(db, gusto, input(JOURNAL), true);
+    check("the same payroll again adds nothing", twice.ok && twice.entries === 0 && twice.alreadyThere === 2, twice);
+    await db.account.update({ where: { id: owed.id }, data: { name: "Net pay owed", code: "2290" } });
+    const next = await importToolFile(db, gusto, input(JOURNAL.replace("07/02/2026", "07/16/2026")), false);
+    check("a clearing account renamed since is still the one used", next.ok && next.accounts.some((a) => a.slot === "clearing" && a.code === "2290" && !a.isNew), next);
+    const fixed = await importToolFile(db, gusto, input(JOURNAL.replace('"0.00","0.00","698.80","866.40"\r\n"Pay', '"10.00","0.00","708.80","866.40"\r\n"Pay')), true);
+    check("a payroll corrected since is refused, not added", !fixed.ok && /A payroll was imported before with other figures \(2026-07-09\)/.test(fixed.error), fixed);
+    check("wages can only go to an expense", !(await importToolFile(db, gusto, { ...input(JOURNAL), intoId: catering.id }, false)).ok);
+    check("…and the import can be taken back", await removeToolEntries(db, gusto, day("2026-07-01"), day("2026-07-31")).then((r) => r.ok && r.removed === 2));
+
     console.log("\n— database: refusals —");
     const short = await importToolFile(db, hcp, input(PAYMENTS.replace("219.15", "218.15").replace(/1001/g, "2001")), true);
     check("a file that doesn't add up writes nothing", !short.ok && /add up/.test(short.error) && (await db.journalEntry.count({ where: { reversesId: null } })) === 5, short);
@@ -418,9 +500,8 @@ async function withDatabase() {
     const future = await importToolFile(db, hcp, input(csv("Date,Amount", `${ahead},10.00`)), true);
     check("a sale dated ahead is refused", !future.ok && /future/.test(future.error), future);
     const expense = await db.account.findFirstOrThrow({ where: { type: "EXPENSE" } });
-    check("sales can only go to an income account", !(await importToolFile(db, hcp, { ...input(longer), salesId: expense.id }, false)).ok);
-    const catering = await db.account.findFirstOrThrow({ where: { code: "4020" } });
-    const picked = await importToolFile(db, hcp, { ...input(longer.replace("07/08/2026,1004", "07/08/2026,1006")), salesId: catering.id }, false);
+    check("sales can only go to an income account", !(await importToolFile(db, hcp, { ...input(longer), intoId: expense.id }, false)).ok);
+    const picked = await importToolFile(db, hcp, { ...input(longer.replace("07/08/2026,1004", "07/08/2026,1006")), intoId: catering.id }, false);
     check("…the one picked is used", picked.ok && picked.accounts.some((a) => a.slot === "sales" && a.code === "4020"), picked);
     check("a PDF is told to be exported as CSV", await importToolFile(db, hcp, input("%PDF-1.4", "report.pdf"), false).then((r) => !r.ok && /Export it as CSV/.test(r.error)));
     check("the books are closed", (await closeBooks(db, day("2026-07-31"))).ok);
@@ -437,6 +518,7 @@ async function withDatabase() {
 Promise.resolve()
   .then(pure)
   .then(knownExports)
+  .then(payroll)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

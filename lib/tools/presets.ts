@@ -30,7 +30,9 @@ const SIGNED = { discounts: 1, refunds: 1, fees: 1, includes: NOTHING_INSIDE } a
 // Each from the vendor's own field reference, or from a real export's heading
 // row read by more than this project. A tool without an entry has no export
 // whose headings are published, or lets people choose the columns: its
-// columns are picked by hand. docs/sales-imports.md says which is which.
+// columns are picked by hand. docs/imports.md says which is which.
+// Gusto's payroll journal is in sections, one a payroll: lib/tools/payroll.ts
+// lays them out as one table first, with the pay day on every row.
 export const PRESETS: Record<string, Preset[]> = {
   // Transactions CSV. A service charge is the shop's own income; a tip isn't.
   square: [
@@ -317,6 +319,26 @@ export const PRESETS: Record<string, Preset[]> = {
         "An invoice is booked on the day it was paid, and FreshBooks' processing fees aren't in this file.",
         "Invoices paid by cash, check or bank transfer are in it too. Their deposits go to FreshBooks Clearing like the rest.",
       ],
+    },
+  ],
+  gusto: [
+    {
+      needs: ["Pay day", "Last Name", "First Name", "Gross Earnings", "Employee Taxes", "Employer Taxes", "Net Pay", "Check Amount"],
+      columns: {
+        date: ["Pay day"],
+        employee: ["Last Name", "First Name"],
+        gross: ["Gross Earnings"],
+        tips: ["Paycheck Tips"],
+        reimbursements: ["Reimbursements"],
+        employeeTaxes: ["Employee Taxes"],
+        deductions: ["Employee Deductions", "Donations"],
+        net: ["Check Amount"],
+        employerTaxes: ["Employer Taxes"],
+        employerBenefits: ["Employer Contributions"],
+        cost: ["Employer Cost"],
+      },
+      reading: SIGNED,
+      notes: ["Gusto pays contractors outside payroll, so they aren't in this file. Their payments are booked from the bank."],
     },
   ],
 };

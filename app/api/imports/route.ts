@@ -19,10 +19,11 @@ const Choices = z.object({
   types: Words(Object.keys(TREATMENTS) as [Treatment, ...Treatment[]]).optional(),
   statuses: Words(["in", "out"]).optional(),
   includes: z.object({ tax: z.boolean(), tips: z.boolean(), shipping: z.boolean() }).partial().optional(),
-  salesId: z.string().max(64).nullish(),
+  payDay: z.string().max(10).optional(),
+  intoId: z.string().max(64).nullish(),
 });
 
-// A sales tool's export (lib/tools/write.ts): a multipart form with `tool`,
+// A sales or payroll tool's export (lib/tools/write.ts): a multipart form with `tool`,
 // `file`, and `choices`, the columns and answers the screen holds, as JSON.
 // Without `write=1` it only previews. A route, as the statement upload is:
 // the files are past a server action's 1 MB.
@@ -65,9 +66,9 @@ export async function POST(req: Request) {
   }
   const choices = Choices.safeParse(said);
   if (!choices.success) return NextResponse.json({ ok: false, error: "Those column choices couldn't be read. Reload the page and try again." }, { status: 400 });
-  const { salesId, ...chosen } = choices.data;
+  const { intoId, ...chosen } = choices.data;
 
-  const work = importToolFile(ctx.db, tool, { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), choices: chosen, salesId }, form.get("write") === "1");
+  const work = importToolFile(ctx.db, tool, { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), choices: chosen, intoId }, form.get("write") === "1");
   const noted = async (r: ToolImportResult) => {
     const entries = r.ok ? (r.imported ? r.entries : 0) : (r.partial?.entries ?? 0);
     if (!entries) return;

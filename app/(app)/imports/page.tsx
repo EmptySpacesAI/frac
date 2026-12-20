@@ -11,30 +11,31 @@ import RemoveImportButton from "./RemoveImportButton";
 
 export const dynamic = "force-dynamic";
 
-export const metadata = { title: "Import sales" };
+export const metadata = { title: "Imports" };
 
 const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
 
-// Sales from the tools that take them — Square, Stripe, Shopify and the rest —
-// from the file each exports (lib/tools). The bank only shows the payout, with
-// the fees gone and the tax and tips mixed in.
+// Sales and payroll from the tools that run them — Square, Stripe, Gusto and the
+// rest — from the file each exports (lib/tools). The bank only shows a payout
+// with the fees gone and the tax mixed in, or a withdrawal for a whole payroll.
 export default async function ImportsPage() {
   const { db, workspace, role, demo } = await requireWorkspace();
-  const [income, imported] = await Promise.all([
-    db.account.findMany({ where: { type: "INCOME", isArchived: false }, orderBy: { code: "asc" }, select: { id: true, code: true, name: true, type: true } }),
+  const [accounts, imported] = await Promise.all([
+    db.account.findMany({ where: { type: { in: ["INCOME", "EXPENSE"] }, isArchived: false }, orderBy: { code: "asc" }, select: { id: true, code: true, name: true, type: true } }),
     importedTools(db),
   ]);
+  const ofType = (type: string) => accounts.filter((a) => a.type === type).map(accountOption);
   const canEdit = role !== "VIEWER" && !demo;
 
   return (
     <div>
-      <PageHeader title="Import sales" subtitle="From the file your sales or invoicing tool exports" />
+      <PageHeader title="Imports" subtitle="Sales and payroll, from the file another tool exports" />
       <ReportIntro>
-        A payout reaches the bank with the fees already taken and the sales tax and tips mixed in. Import the tool&rsquo;s own export and
-        each part books where it belongs: sales, refunds, fees, the tax and tips you owe. Nothing is saved until you have seen it.
+        A payout reaches the bank with the fees already taken and the sales tax and tips mixed in, and a payroll leaves it as one
+        withdrawal. Import the tool&rsquo;s own export and each part books where it belongs. Nothing is saved until you have seen it.
       </ReportIntro>
 
-      {canEdit && <ImportTool workspaceId={workspace.id} income={income.map(accountOption)} />}
+      {canEdit && <ImportTool workspaceId={workspace.id} income={ofType("INCOME")} expenses={ofType("EXPENSE")} />}
 
       {imported.length > 0 && (
         <section className="mt-8">

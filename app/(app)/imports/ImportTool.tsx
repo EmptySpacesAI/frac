@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ChevronsUpDown, CircleAlert, Info } from "lucide-react";
 import AccountCombobox, { type AccountOption } from "@/components/AccountCombobox";
+import DatePicker from "@/components/DatePicker";
 import Money from "@/components/Money";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +14,7 @@ import { Card } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatInputDate } from "@/lib/period";
@@ -23,12 +24,16 @@ import type { Choices } from "@/lib/tools/read";
 import type { ToolPreview } from "@/lib/tools/write";
 
 type Answer = ToolPreview | { ok: true; background: true } | { ok: false; error: string; partial?: { entries: number } };
-type Picked = Choices & { salesId?: string };
+type Picked = Choices & { intoId?: string };
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
-/** Roles a file may keep in several columns, which add up: Amazon has three fees. */
-const ADDS_UP = (r: { role: Role; money: boolean }) => r.money || r.role === "description";
+/** Roles a file may keep in several columns: amounts add up (Amazon has three fees), and a name can be in two. */
+const ADDS_UP = (r: { role: Role; money: boolean }) => r.money || r.role === "description" || r.role === "employee";
+const KINDS = [
+  { kind: "sales", label: "Sales and invoicing" },
+  { kind: "payroll", label: "Payroll" },
+] as const;
 
 /** The columns picked for a tool whose export isn't known, kept in this browser by heading: next month's file reads the same way. */
 type Remembered = { headings: Partial<Record<Role, Array<[heading: string, nth: number]>>>; types?: Choices["types"]; statuses?: Choices["statuses"]; includes?: Choices["includes"] };
@@ -60,7 +65,7 @@ function remember(ws: string, tool: string, p: ToolPreview, picked: Picked) {
   }
 }
 
-export default function ImportTool({ workspaceId, income }: { workspaceId: string; income: AccountOption[] }) {
+export default function ImportTool({ workspaceId, income, expenses }: { workspaceId: string; income: AccountOption[]; expenses: AccountOption[] }) {
   const id = useId();
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
@@ -131,6 +136,11 @@ export default function ImportTool({ workspaceId, income }: { workspaceId: strin
   const includes = { ...preview?.includes, ...picked.includes };
   const ready = current && busy === null && !!preview && preview.entries > 0 && preview.problems.length === 0;
 
+  const into =
+    tool?.kind === "payroll"
+      ? ({ label: "Wages go to", accounts: expenses, code: "5200", type: "EXPENSE" } as const)
+      : ({ label: "Sales go to", accounts: income, code: "4000", type: "INCOME" } as const);
+
   function change(next: Partial<Picked>) {
     if (!file || !tool || !preview || busy === "write") return;
     const merged = { ...picked, ...next };
@@ -175,10 +185,15 @@ export default function ImportTool({ workspaceId, income }: { workspaceId: strin
               <SelectValue placeholder="Pick a tool" />
             </SelectTrigger>
             <SelectContent>
-              {TOOLS.map((t) => (
-                <SelectItem key={t.id} value={t.id}>
-                  {t.name}
-                </SelectItem>
+              {KINDS.map(({ kind, label }) => (
+                <SelectGroup key={kind}>
+                  <SelectLabel>{label}</SelectLabel>
+                  {TOOLS.filter((t) => t.kind === kind).map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               ))}
             </SelectContent>
           </Select>
@@ -253,6 +268,13 @@ export default function ImportTool({ workspaceId, income }: { workspaceId: strin
                   />
                 ))}
               </div>
+            )}
+            {preview.asksPayDay && (
+              <Field className="mt-5 w-full sm:w-72">
+                <FieldLabel htmlFor={`${id}-payday`}>Pay date</FieldLabel>
+                <DatePicker id={`${id}-payday`} value={picked.payDay ?? ""} onChange={(payDay) => change({ payDay })} aria-label="Pay date" />
+                <FieldDescription className="text-xs">The file has no column with it, so every row is this one payroll.</FieldDescription>
+              </Field>
             )}
             {preview.asksIncludes && (
               <fieldset className="mt-5">
@@ -374,19 +396,17 @@ export default function ImportTool({ workspaceId, income }: { workspaceId: strin
           )}
 
           <div className="flex flex-wrap items-end justify-between gap-4">
-            {tool.kind === "sales" && income.length > 0 && (
-              <Field className="w-full sm:w-72">
-                <FieldLabel htmlFor={`${id}-sales`}>Sales go to</FieldLabel>
-                <AccountCombobox
-                  id={`${id}-sales`}
-                  accounts={income}
-                  value={picked.salesId ?? income.find((a) => a.code === "4000")?.id ?? ""}
-                  onChange={(salesId) => change({ salesId })}
-                  groups={[{ type: "INCOME" }]}
-                  aria-label="Sales go to"
-                />
-              </Field>
-            )}
+            <Field className="w-full sm:w-72">
+              <FieldLabel htmlFor={`${id}-into`}>{into.label}</FieldLabel>
+              <AccountCombobox
+                id={`${id}-into`}
+                accounts={into.accounts}
+                value={picked.intoId ?? into.accounts.find((a) => a.code === into.code)?.id ?? ""}
+                onChange={(intoId) => change({ intoId })}
+                groups={[{ type: into.type }]}
+                aria-label={into.label}
+              />
+            </Field>
             <Button
               className="ml-auto"
               onClick={() => void write()}
