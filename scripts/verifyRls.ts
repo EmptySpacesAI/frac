@@ -241,6 +241,24 @@ async function main() {
     /Foreign key constraint|violates foreign key/i
   );
 
+  console.log("\n— loans: A's stay A's, on A's accounts —");
+  const [owedA, owedB] = await Promise.all([dbA, dbB].map((db) => db.account.findFirstOrThrow({ where: { code: "2600" } })));
+  const day = new Date("2026-01-15");
+  const loanData = { name: "Van", amountCents: 1_000_000, rateMilli: 6_000, termMonths: 12, startedOn: day, firstPaymentOn: day };
+  const loanA = await dbA.loan.create({ data: { ...loanData, liabilityAccountId: owedA.id, interestAccountId: A.expense.id } });
+  const loanB = await dbB.loan.create({ data: { ...loanData, liabilityAccountId: owedB.id, interestAccountId: B.expense.id } });
+  await dbA.loanPayment.create({ data: { loanId: loanA.id, transactionId: A.txn.id, entryId: A.entry.id, interestCents: 5, decidedBy: "TERMS" } });
+  check("each sees only its own loan, and B none of A's payments", (await dbA.loan.count()) === 1 && (await dbB.loan.findMany()).every((l) => l.id === loanB.id) && (await dbB.loanPayment.count()) === 0);
+  check("an unscoped read sees none", (await systemDb.loan.count()) === 0 && (await systemDb.loanPayment.count()) === 0);
+  check("B can't change or remove A's", (await dbB.loan.updateMany({ where: { id: loanA.id }, data: { name: "x" } })).count === 0 && (await dbB.loan.deleteMany({ where: { id: loanA.id } })).count === 0);
+  await rejects("a loan in A can't be owed on B's account", () => dbA.loan.create({ data: { ...loanData, liabilityAccountId: owedB.id, interestAccountId: A.expense.id } }), /foreign key/i);
+  await rejects("…nor book its interest to B's", () => dbA.loan.update({ where: { id: loanA.id }, data: { interestAccountId: B.expense.id } }), /foreign key/i);
+  await rejects("a payment in A can't be on B's loan", () => dbA.loanPayment.updateMany({ data: { loanId: loanB.id } }), /foreign key/i);
+  await rejects("…nor be B's transaction", () => dbA.loanPayment.updateMany({ data: { transactionId: B.txn.id } }), /foreign key/i);
+  await rejects("the database refuses a loan of nothing", () => dbA.loan.update({ where: { id: loanA.id }, data: { amountCents: 0 } }), /check constraint/i);
+  await rejects("…and a half opening balance", () => dbA.loan.update({ where: { id: loanA.id }, data: { openingOn: day } }), /check constraint/i);
+  await rejects("an account a loan is owed on can't be deleted", () => dbA.account.delete({ where: { id: owedA.id } }), /foreign key/i);
+
   console.log("\n— the activity log: what changed in A stays A's (S87) —");
   await recordActivity(dbA, { userId: null, who: "Alice", via: "web" }, "Categorised", "something in A");
   await recordActivity(dbB, { userId: null, who: "Bob", via: "assistant", client: "Claude" }, "Categorised", "something in B");

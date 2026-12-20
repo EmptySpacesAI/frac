@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerLoanTools } from "./loanTools";
 import { registerReadTools } from "./readTools";
 import { registerWriteTools } from "./writeTools";
 import { registrar, type McpContext } from "./shared";
@@ -60,5 +61,6 @@ export function buildMcpServer(ctx: McpContext): McpServer {
   const tool = registrar(server, ctx);
   registerReadTools(tool, ctx);
   registerWriteTools(tool, ctx);
+  registerLoanTools(tool, ctx);
   return server;
 }

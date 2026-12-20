@@ -117,6 +117,12 @@ async function feedHolds(db: WorkspaceDb, code: string): Promise<string | null> 
   return booked > 0 ? `${code} is where the ${feed.name} feed books, so it can't be re-coded or removed.` : null;
 }
 
+/** An account a loan is owed on or books its interest to can't go while the loan is on the register. */
+async function registerHolds(db: WorkspaceDb, id: string, code: string): Promise<string | null> {
+  const loan = await db.loan.findFirst({ where: { OR: [{ liabilityAccountId: id }, { interestAccountId: id }] }, select: { name: true } });
+  return loan ? `${code} is used by the loan “${loan.name}”. Change or remove the loan on Loans first.` : null;
+}
+
 function isUniqueViolation(e: unknown): boolean {
   return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 }
@@ -239,7 +245,7 @@ export async function removeAccount(
   const existing = await db.account.findUnique({ where: { id }, select: { code: true } });
   if (!existing) return { ok: false, error: "Account not found." };
   if (isReservedCode(existing.code)) return { ok: false, error: reservedMessage(existing.code) };
-  const held = await feedHolds(db, existing.code);
+  const held = (await feedHolds(db, existing.code)) ?? (await registerHolds(db, id, existing.code));
   if (held) return { ok: false, error: held };
 
   const archive = (tx: TenantDb) =>

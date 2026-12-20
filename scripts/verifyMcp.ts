@@ -199,7 +199,7 @@ async function main() {
   const owTools = await ow.tools();
   check("every tool has a description and a schema", owTools.every((t) => (t.description?.length ?? 0) > 40 && t.inputSchema.type === "object"));
   check("destructive tools are marked", owTools.find((t) => t.name === "delete_journal_entry")?.annotations?.destructiveHint === true);
-  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
+  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "split_loan_payment", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
   check("read tools are marked read-only", owTools.find((t) => t.name === "get_balance_sheet")?.annotations?.readOnlyHint === true);
 
   // What ChatGPT reads off the tool list (docs/chatgpt-plugin.md).
@@ -735,6 +735,24 @@ async function main() {
   check("…and can't read this company's paperwork", !theirDoc.ok && /not found/i.test(theirDoc.error), theirDoc);
   const removedDoc = await ow.call("remove_document", { document_id: docId });
   check("remove_document removes the file too", removedDoc.ok && (await db.documentContent.count({ where: { documentId: docId } })) === 0, removedDoc);
+
+  console.log("\n— loans —");
+  const addedLoan = await ow.call("add_loan", { name: "Van loan", amount: 10000, rate_percent: 6, term_months: 12, first_payment_on: "2025-02-15" });
+  check("add_loan puts one on the register, with an account of its own", addedLoan.ok && addedLoan.data.file_payments_to === "2501 Van loan" && (await db.loan.count()) === 1, addedLoan);
+  const badRate = await ow.call("add_loan", { name: "x", amount: 100, rate_percent: 6.12345, term_months: 12, first_payment_on: "2025-02-15" });
+  check("…and refuses a rate it can't hold", !badRate.ok && /three decimals/.test(badRate.error), badRate);
+  const loanPayment = await ow.call("add_transaction", { direction: "out", date: "2025-02-15", description: "Van loan payment", amount: 860.66, bank_account_code: "2600", category_account_code: "2501" });
+  const loanId = addedLoan.ok ? addedLoan.data.loan_id : "";
+  const splitAll = await ow.call("split_loan_payment", { loan_id: loanId });
+  const loanList = await ow.call("list_loans", { loan_id: loanId });
+  const paidRow = loanList.ok ? loanList.data.loans[0]?.payments[0] : null;
+  check("split_loan_payment splits by the terms, and list_loans shows it", loanPayment.ok && splitAll.ok && loanList.ok && splitAll.data.split === 1 && paidRow?.interest === 50 && paidRow?.principal === 810.66 && paidRow?.status === "SPLIT" && loanList.data.loans[0].schedule.length === 11, { splitAll, loanList });
+  const byStatement = await ow.call("split_loan_payment", { loan_id: loanId, transaction_id: paidRow?.transaction_id, interest: 48.2 });
+  check("…or with the lender's own figure", byStatement.ok && byStatement.data.interest === 48.2 && byStatement.data.principal === 812.46, byStatement);
+  const whose = await ow.call("split_loan_payment", { loan_id: loanId, interest: 5 });
+  check("…but not a figure for no payment in particular", !whose.ok && /which payment/.test(whose.error), whose);
+  const theirLoan = await st.call("list_loans", { loan_id: loanId });
+  check("another company can't see the loan", !theirLoan.ok, theirLoan);
 
   console.log("\n— tokens end when access does —");
   const ownerView = await listApiTokens(ws.id, { userId: owner.id, role: "OWNER" });

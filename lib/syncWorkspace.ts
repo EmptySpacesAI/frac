@@ -17,6 +17,7 @@ import { fail, publicMessage } from "@/lib/result";
 import { bankOfAccount } from "@/lib/accounts";
 import { ensureDefaultAccountCodes } from "@/lib/workspaces";
 import { recategorizeUncategorized } from "@/lib/categorize/recategorize";
+import { splitLoanPayments } from "@/lib/loans";
 import { autoMatchTransfers, pairMercuryInternalTransfers } from "@/lib/transfers";
 import { rebookMercuryIoPayments } from "@/lib/rebuild";
 
@@ -108,6 +109,8 @@ export type SyncSummary = {
   recategorized?: number;
   /** Transfers between the company's own banks paired up. */
   transfersPaired?: number;
+  /** Loan payments split into principal and interest. */
+  loanPaymentsSplit?: number;
   /** The feed booked, but the pairing/recategorising pass after it failed (A3-22). */
   finishError?: string;
 };
@@ -488,14 +491,17 @@ export async function withinBudget<T>(
  * line to categorise. Then anything still uncategorised gets another look: a
  * rule learned since the last sync, a teammate added since, a vendor the
  * table gained since — all apply to old transactions too, not just new ones.
+ * Last, the loan payments all of that filed to a loan are split into principal
+ * and interest (lib/loans.ts).
  */
 export async function finishSync(
   db: WorkspaceDb
-): Promise<{ recategorized: number; transfersPaired: number }> {
+): Promise<{ recategorized: number; transfersPaired: number; loanPaymentsSplit: number }> {
   const mercury = await pairMercuryInternalTransfers(db);
   const { paired } = await autoMatchTransfers(db);
   const { recategorized } = await recategorizeUncategorized(db);
-  return { recategorized, transfersPaired: mercury.paired + paired };
+  const loans = await splitLoanPayments(db);
+  return { recategorized, transfersPaired: mercury.paired + paired, loanPaymentsSplit: loans.split };
 }
 
 export const ALREADY_SYNCING = "A sync is already running for this company — give it a moment.";

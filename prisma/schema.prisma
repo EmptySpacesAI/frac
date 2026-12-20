@@ -69,6 +69,8 @@ model Account {
   workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lines     JournalLine[]
   rules     CategoryRule[]
+  loan          Loan?  @relation("LoanPrincipal")
+  loansInterest Loan[] @relation("LoanInterest")
 
   @@unique([workspaceId, code])
   // Target of JournalLine's composite foreign key; `id` alone is the PK.
@@ -200,6 +202,7 @@ model Transaction {
 
   workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   documents Document[]
+  loanPayment LoanPayment?
 
   // Per workspace: two workspaces connecting the same bank account must not
   // collide on each other's transaction ids.
@@ -280,6 +283,79 @@ model CategoryRule {
   @@index([workspaceId, accountId])
 }
 
+// A loan the company pays back in instalments: its terms, and the two accounts
+// its payments split between. The bank only ever says "payment, $500"; the
+// terms say how much of it was interest (lib/loanMath.ts, lib/loans.ts). What
+// was borrowed and what has been paid are in the ledger, not here.
+model Loan {
+  id          String @id @default(cuid())
+  workspaceId String @default(dbgenerated("current_workspace_id()"))
+  name        String
+  amountCents BigInt
+  // The yearly rate in thousandths of a percent: 6.875% is 6875.
+  rateMilli   Int
+  termMonths  Int
+  // The day it was borrowed, and the day the first payment is due; both at UTC midnight.
+  startedOn      DateTime
+  firstPaymentOn DateTime
+  // What the lender asks each month when it isn't what the terms work out to.
+  paymentCents   BigInt?
+  // LoanInterestMethod: MONTHLY (a twelfth of the year's rate each month) |
+  // DAILY (simple interest for the days since the last payment, over 365).
+  interestMethod String  @default("MONTHLY")
+  // A loan already under way when the books began: what was owed at the end of
+  // openingOn, by the lender's statement. Payments through that day are not ours.
+  openingBalanceCents BigInt?
+  openingOn           DateTime?
+  // Whether a sync splits its payments by itself.
+  autoSplit Boolean @default(true)
+
+  liabilityAccountId String
+  interestAccountId  String
+  // Where its interest went before interestAccountId was changed, so the
+  // payments split to those are still read as principal and interest.
+  pastInterestAccountIds String[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // NoAction: an account carrying a loan isn't deleted (lib/accountEdits.ts
+  // says so first), while deleting the whole company still takes both.
+  liabilityAccount Account   @relation("LoanPrincipal", fields: [workspaceId, liabilityAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  interestAccount  Account   @relation("LoanInterest", fields: [workspaceId, interestAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  payments         LoanPayment[]
+
+  @@unique([workspaceId, id])
+  // One loan per liability account: that is how a payment filed there is known to be this loan's.
+  @@unique([workspaceId, liabilityAccountId])
+  @@index([workspaceId, interestAccountId])
+}
+
+// A payment whose interest has been settled. By a person: a sync leaves it
+// alone from then on, even when the decision was "all principal", which leaves
+// nothing in the entry to show for it. By the terms: worked out again when an
+// older payment turns up. The amounts in force are the entry's own lines.
+model LoanPayment {
+  id            String   @id @default(cuid())
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  loanId        String
+  transactionId String
+  // The entry as it was split. A rebuild books the payment afresh under
+  // another id, whole on the loan again, and this split is put back.
+  entryId       String
+  interestCents BigInt
+  // TERMS | PERSON
+  decidedBy     String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  loan        Loan        @relation(fields: [workspaceId, loanId], references: [workspaceId, id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, transactionId])
+  @@index([workspaceId, loanId])
+}
+
 // A tenant: one company's books. Every ledger row belongs to exactly one.
 // Not itself under RLS — read through the system client (auth, the cron, the
 // ops scripts), always by id or by a membership. See docs/workspaces.md.
@@ -308,6 +384,8 @@ model Workspace {
   entries          JournalEntry[]
   transactions     Transaction[]
   rules            CategoryRule[]
+  loans            Loan[]
+  loanPayments     LoanPayment[]
   documents        Document[]
   activity         ActivityEvent[]
   documentContents DocumentContent[]

@@ -61,7 +61,8 @@ transfers between the company's own banks (`lib/transfers.ts` — same amount in
 same currency, opposite sign, different banks, within three days, and one side
 saying "transfer", "top up", "funding" or the company's name; card charges are never
 candidates), then re-run the categoriser over whatever is still uncategorised, so a
-rule learned today applies to last year too. A rebuild replays the feeds through the
+rule learned today applies to last year too, and last split the payments filed to a
+loan into principal and interest ([Loans](loans-and-deductions.md#loans)). A rebuild replays the feeds through the
 same categoriser, so learned rules survive it — pairings between two feed
 transactions, hand re-categorisations of *categorised* lines, splits, memos edited by
 hand and the category a merged hand-added duplicate brought are reset (the payload
