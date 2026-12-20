@@ -301,6 +301,18 @@ async function main() {
   await rejects("a trip in A can't be booked in B's entry", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { journalEntryId: B.entry.id } }), /foreign key/i);
   await rejects("the database refuses a trip of no miles", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { milesTenths: 0 } }), /check constraint/i);
 
+  console.log("\n— recurring entries: A's stay A's, on A's accounts —");
+  const recurringData = { name: "Rent", frequency: "MONTHLY", firstOn: day, auto: true };
+  const recurringA = await dbA.recurringEntry.create({ data: recurringData });
+  const recurringB = await dbB.recurringEntry.create({ data: recurringData });
+  const recurringLine = { recurringId: recurringA.id, position: 0, accountId: A.expense.id, debitCents: 100 };
+  const rentLineA = await dbA.recurringLine.create({ data: recurringLine });
+  check("B sees none of A's, nor can change one, nor does an unscoped read", (await dbB.recurringEntry.updateMany({ where: { id: recurringA.id }, data: { name: "x" } })).count === 0 && (await dbB.recurringLine.count()) === 0 && (await systemDb.recurringEntry.count()) === 0 && (await systemDb.recurringLine.count()) === 0);
+  await rejects("a line in A can't be on B's account", () => dbA.recurringLine.update({ where: { id: rentLineA.id }, data: { accountId: B.expense.id } }), /foreign key/i);
+  await rejects("…nor on B's recurring entry", () => dbA.recurringLine.update({ where: { id: rentLineA.id }, data: { recurringId: recurringB.id } }), /foreign key/i);
+  await rejects("the database refuses a line that is both a debit and a credit", () => dbA.recurringLine.update({ where: { id: rentLineA.id }, data: { creditCents: 100 } }), /check constraint/i);
+  await rejects("…and one that ends before it starts", () => dbA.recurringEntry.update({ where: { id: recurringA.id }, data: { lastOn: new Date(day.getTime() - 86_400_000) } }), /check constraint/i);
+
   console.log("\n— home offices: A's stay A's —");
   const homeA = await dbA.homeOffice.create({ data: { year: 2025, basis: "SCHEDULE_C", method: "SIMPLIFIED", officeSqft: 100 } });
   check("B sees none of A's, nor can change it, nor does an unscoped read", (await dbB.homeOffice.count()) === 0 && (await dbB.homeOffice.updateMany({ where: { id: homeA.id }, data: { officeSqft: 1 } })).count === 0 && (await systemDb.homeOffice.count()) === 0);

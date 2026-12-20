@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { after, NextResponse } from "next/server";
 import { systemDb, workspaceDb } from "@/lib/db";
-import { syncAllProviders, withSyncLock } from "@/lib/syncWorkspace";
+import { anyBankConnected, booksBySchedule, syncAllProviders, withSyncLock } from "@/lib/syncWorkspace";
 import { revalidateBooks } from "@/lib/cache";
 
 export const runtime = "nodejs";
@@ -23,8 +23,8 @@ export const dynamic = "force-dynamic";
 // Two workspaces at a time, each through its own scoped client; one's failure
 // doesn't stop the rest. A workspace already syncing (the button, an
 // assistant) is skipped — the lease is in the database (S43). Workspaces
-// with no bank connected, or nobody left in them, are skipped, and so are
-// dormant ones — nobody signed in and no assistant called in DORMANT_DAYS — so
+// with no bank connected and nothing to book by its date, or nobody left in them, are
+// skipped, and so are dormant ones — nobody signed in and no assistant called in DORMANT_DAYS — so
 // a company that left keeps no bank credentials in use; the next sign-in
 // resumes it, and Sync works any time (S94, A3-33).
 const DORMANT_DAYS = 90;
@@ -78,21 +78,7 @@ export async function POST(req: Request) {
       for (let w = queue.shift(); w; w = queue.shift()) {
         const db = workspaceDb(w.id);
         try {
-          // Whether any bank is connected, asked of the columns without
-          // reading them: no token is decrypted for a company with none.
-          const connected = await db.workspaceSettings.count({
-            where: {
-              OR: [
-                { brexUserToken: { not: null } },
-                { meowApiKey: { not: null } },
-                { wiseApiToken: { not: null } },
-                { rampClientSecret: { not: null } },
-                { mercuryApiToken: { not: null } },
-                { simplefinAccessUrl: { not: null } },
-              ],
-            },
-          });
-          if (connected === 0) continue;
+          if (!(await anyBankConnected(db)) && !(await booksBySchedule(db))) continue;
           // The tokens are read under the lease, before each bank: a sync or
           // a disconnect that finished since moved the cursors or took one away.
           const out = await withSyncLock(db, () => syncAllProviders(db));

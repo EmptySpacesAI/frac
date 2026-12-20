@@ -24,6 +24,7 @@ import { closingEntryIds } from "@/lib/balances";
 import { RETAINED_EARNINGS_CODE } from "@/lib/accounts";
 import { RECLASS_PREFIX } from "@/lib/reclassify";
 import { companyNow } from "@/lib/companyClock";
+import { canRecur } from "@/lib/recurring";
 import {
   Empty,
   EmptyDescription,
@@ -269,6 +270,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                               alreadyReversed={alreadyReversed}
                               isReversal={isReversal}
                               isTransfer={!!e.transaction?.transferPairId}
+                              canRecur={canRecur(e)}
                               // Date and amount too: a payee's rows share its words,
                               // and every hand-written one is "Manual".
                               label={`${e.memo ?? fallbackLabel}, ${formatDate(new Date(e.date))}, ${formatUSD(e.lines.reduce((n, x) => n + x.debitCents, 0))}`}

@@ -10,7 +10,7 @@ New here? Start with the [README](../README.md), or [run Frac yourself](quicksta
 | [Database](database.md) | The two roles, TLS, secrets at rest, schema changes |
 | [Workspaces and row-level security](workspaces.md) | How companies are kept apart, adding a ledger model, the admin command line |
 | [Sign-in](sign-in.md) | Google, GitHub and email, sessions, invitations |
-| [Bookkeeping](bookkeeping.md) | The categorizer, reports, closing the books, paperwork |
+| [Bookkeeping](bookkeeping.md) | The categorizer, reports, closing the books, recurring entries, paperwork |
 | [Invoices](invoices.md) | Customers, invoices, the public link, email, and how a deposit pays one |
 | [Bills](bills.md) | What you owe, and how a bank payment pays one |
 | [Cash and accrual](accrual.md) | The accrual switch on the statements, and what it counts |

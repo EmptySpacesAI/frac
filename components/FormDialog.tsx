@@ -15,7 +15,7 @@ import { runAction } from "@/lib/runAction";
 
 /**
  * A dialog with a form in it: add or edit a row of a register (Loans, Assets,
- * Mileage, Home office). The fields live in the caller; what is the same each
+ * Mileage, Recurring, Home office). The fields live in the caller; what is the same each
  * time is here: the draft is kept until it's saved, a refusal is said inline,
  * a save that is running can't be dismissed, and Save is never disabled.
  *
@@ -30,6 +30,8 @@ export default function FormDialog({
   onOpen,
   onSubmit,
   wide,
+  startOpen = false,
+  onClosed,
   children,
 }: {
   trigger: React.ReactNode;
@@ -40,14 +42,23 @@ export default function FormDialog({
   onOpen?: () => void;
   onSubmit: () => (() => Promise<{ ok: true } | { ok: false; error: string }>) | null;
   wide?: boolean;
+  /** Open as the page loads, for a link that asks for the form. */
+  startOpen?: boolean;
+  /** Saved, or put away. */
+  onClosed?: () => void;
   children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const body = useRef<HTMLFormElement>(null);
   // A save can move its row (a date, a name) and its button with it.
   const keep = useFocusFallback();
+
+  function close() {
+    setOpen(false);
+    onClosed?.();
+  }
 
   function submit() {
     if (pending) return;
@@ -63,7 +74,7 @@ export default function FormDialog({
     }
     start(async () => {
       const r = await runAction(send, { quiet: true });
-      if (r.ok) setOpen(false);
+      if (r.ok) close();
       else setError(r.error);
     });
   }
@@ -73,11 +84,10 @@ export default function FormDialog({
       open={open}
       onOpenChange={(o) => {
         if (pending) return;
-        if (o) {
-          setError(null);
-          onOpen?.();
-        }
-        setOpen(o);
+        if (!o) return close();
+        setError(null);
+        onOpen?.();
+        setOpen(true);
       }}
     >
       <DialogTrigger asChild ref={keep}>
@@ -105,7 +115,7 @@ export default function FormDialog({
             </Alert>
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => !pending && setOpen(false)} aria-disabled={pending}>
+            <Button type="button" variant="outline" onClick={() => !pending && close()} aria-disabled={pending}>
               Cancel
             </Button>
             <Button type="submit" aria-disabled={pending}>

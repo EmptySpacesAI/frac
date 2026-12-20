@@ -3,6 +3,7 @@ import { registerAssetTools } from "./assetTools";
 import { registerHomeOfficeTools } from "./homeOfficeTools";
 import { registerMileageTools } from "./mileageTools";
 import { registerLoanTools } from "./loanTools";
+import { registerRecurringTools } from "./recurringTools";
 import { registerReadTools } from "./readTools";
 import { registerWriteTools } from "./writeTools";
 import { registrar, type McpContext } from "./shared";
@@ -67,6 +68,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
   registerLoanTools(tool, ctx);
   registerAssetTools(tool, ctx);
   registerMileageTools(tool, ctx);
+  registerRecurringTools(tool, ctx);
   registerHomeOfficeTools(tool, ctx);
   return server;
 }
