@@ -6,7 +6,7 @@ import type { Basis } from "@/lib/accrual";
 import { accountBalances, STATEMENT_ENTRY_SQL, statementEntries, windowedBalances, type AccountBalance } from "@/lib/balances";
 import { asDebitCredit, DUE_TO_FOUNDERS_CODE, foreignCashNote, isCardCode, isCashAccount, isCurrentAsset, isLongTermLiability, RAMP_CLEARING_CODE, RETAINED_EARNINGS_CODE, signedBalanceCents, UNCATEGORIZED_CODE, UNCATEGORIZED_INCOME_CODE, WISE_CLEARING_CODE } from "@/lib/accounts";
 import { needsReview } from "@/lib/transactions";
-import { likeText } from "@/lib/search";
+import { likeText } from "@/lib/likeText";
 import { merchantKey } from "@/lib/categorize/normalize";
 import { ACCOUNT_TYPES, asAccountType, type AccountType } from "@/lib/types";
 import { endOfDay } from "@/lib/period";
@@ -411,6 +411,32 @@ export async function balanceSheet(db: TenantDb, asOf: Date, basis?: Basis): Pro
     balanced: drift === 0,
     fxNote: foreignCashNote(balances),
   };
+}
+
+// ── The chart of accounts ────────────────────────────────────────────────────
+
+/**
+ * Every account with its balance, closed at each year end as the trial balance
+ * and the balance sheet are (R-M23): income and expense show this fiscal year,
+ * 3900 every earlier year's net income besides what's booked to it. On the
+ * account's normal side, so positive is the usual state for its type.
+ */
+export async function chartBalances(db: TenantDb, asOf: Date): Promise<Array<AccountBalance & { balanceCents: number }>> {
+  const { all, prior } = await windowedBalances(db, [
+    { key: "all", to: asOf },
+    { key: "prior", to: new Date(fiscalYearStart(asOf, await fiscalStartMonth(db)).getTime() - 1) },
+  ]);
+  const pnl = (b: { type: string }) => b.type === "INCOME" || b.type === "EXPENSE";
+  const priorById = new Map(prior.map((b) => [b.id, b]));
+  const priorNetIncome = prior.filter(pnl).reduce((t, b) => t + b.creditCents - b.debitCents, 0);
+  return all.map((b) => ({
+    ...b,
+    balanceCents: pnl(b)
+      ? b.signedCents - (priorById.get(b.id)?.signedCents ?? 0)
+      : b.code === RETAINED_EARNINGS_CODE
+        ? b.signedCents + priorNetIncome
+        : b.signedCents,
+  }));
 }
 
 // ── Trial balance ────────────────────────────────────────────────────────────

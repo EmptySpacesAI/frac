@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ApiTokenContext } from "@/lib/apiTokens";
 import type { TenantDb } from "@/lib/db";
-import { UNCATEGORIZED_CODES, isBalanceSheetType, pickBankLine } from "@/lib/accounts";
+import { UNCATEGORIZED_CODES } from "@/lib/accounts";
+import { bankLineIds } from "@/lib/transactions";
 import { plainMoney } from "@/lib/currency";
 import { shownFilename } from "@/lib/documents";
 import { moneyWentOut } from "@/lib/feedSigns";
@@ -144,7 +145,7 @@ export function registrar(server: McpServer, ctx: McpContext): Registrar {
         // the pages must not tell the assistant it didn't — it would retry and
         // book the thing twice. The activity log records it as that person's,
         // through this assistant (S87); recordActivity never throws.
-        if (def.kind !== "read" && def.logged !== false && !(typeof out === "object" && out !== null && UNCHANGED in out)) {
+        if (def.kind !== "read" && def.logged !== false && !isUnchanged(out)) {
           await recordActivity(
             ctx.db,
             { userId: ctx.userId, who: ctx.userName?.trim() || ctx.email, via: "assistant", client: ctx.tokenName ?? null },
@@ -178,6 +179,7 @@ const UNCHANGED = Symbol("unchanged");
 export function unchanged<T extends object>(out: T): T {
   return Object.assign(out, { [UNCHANGED]: true });
 }
+export const isUnchanged = (out: unknown): boolean => typeof out === "object" && out !== null && UNCHANGED in out;
 
 /**
  * A tool result that is not JSON — a file an assistant should see as a file
@@ -364,26 +366,6 @@ type Txn = {
   journalEntry: { id: string; reversedBy: { id: string } | null; lines: Line[] } | null;
   documents: Array<{ id: string; filename: string; contentType: string }>;
 };
-
-/**
- * The lines of a transaction's entry that are its bank side: the one the feed
- * reported, or both banks of a matched transfer. The rest say what it was for.
- */
-export function bankLineIds(t: {
-  source: string;
-  amountCents?: number;
-  transferPairId: string | null;
-  journalEntry: {
-    lines: Array<{ id: string; debitCents?: number; creditCents?: number; account: { code: string; type: string } }>;
-  } | null;
-}): Set<string> {
-  const lines = t.journalEntry?.lines ?? [];
-  if (t.transferPairId) {
-    return new Set(lines.filter((l) => isBalanceSheetType(l.account.type)).map((l) => l.id));
-  }
-  const bank = pickBankLine(t.source, lines, t.amountCents);
-  return new Set(bank ? [bank.id] : []);
-}
 
 export function transactionOut(t: Txn, lockedThrough: Date | null, knowledge?: Knowledge, bankCategoryCode?: string) {
   const lines = t.journalEntry?.lines ?? [];

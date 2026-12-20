@@ -466,5 +466,33 @@ cp "$TMP/deep" "$TMP/both"; printf 'localhost\tFALSE\t/\tFALSE\t0\trbk_demo\t1\n
 both=$(curl -s -b "$TMP/both" "$B/")
 check "someone signed in keeps their own company, cookie or not" "$(printf '%s' "$both" | grep -c 'Acme Test') $(printf '%s' "$both" | grep -c 'This is a demo company')" "1 0"
 
+echo "10. The REST API: a token, and nothing else"
+api1() { curl -s -w ' %{http_code}' "$@"; }                     # <body> <status>
+tok() { Q "INSERT INTO \"ApiToken\" (id, \"userId\", \"workspaceId\", name, access, \"tokenHash\", \"lastFour\", \"expiresAt\") VALUES ('$1', 'u_existing', 'ws_acme', 'Shop $1', '$2', encode(sha256('rbk_$1'::bytea), 'hex'), 'abcd', $3)" >/dev/null; }
+Q "INSERT INTO \"Account\" (id, \"workspaceId\", code, name, type, \"normalBalance\", \"updatedAt\") VALUES ('acc_api1', 'ws_acme', '2690', 'Owed to the owner', 'LIABILITY', 'CREDIT', now()), ('acc_api2', 'ws_acme', '5990', 'Domains', 'EXPENSE', 'DEBIT', now())" >/dev/null
+tok t_read READ NULL; tok t_write WRITE NULL; tok t_old WRITE "now() - interval '1 minute'"
+code() { python3 -c 'import sys,json; b,s=sys.stdin.read().rsplit(" ",1); d=json.loads(b); print(s, d.get("error",{}).get("code") or d.get("name") or d.get("repeated"))'; }
+check "no token: 401, in the API's own words" "$(api1 "$B/api/v1/company" | code)" "401 unauthorized"
+check "…nor does being signed in open it" "$(api1 -b "$TMP/deep" "$B/api/v1/company" | code)" "401 unauthorized"
+check "…nor being in the demo, to read or to write" "$(api1 -H 'cookie: rbk_demo=1' "$B/api/v1/transactions" | code) $(api1 -H 'cookie: rbk_demo=1' -X POST -d '{}' "$B/api/v1/transactions" | code)" "401 unauthorized 401 unauthorized"
+check "the token's company, whatever cookie comes with it" "$(api1 -H 'cookie: rbk_demo=1' -H 'authorization: Bearer rbk_t_read' "$B/api/v1/company" | code)" "200 Acme Test"
+check "an expired token" "$(api1 -H 'authorization: Bearer rbk_t_old' "$B/api/v1/company" | code)" "401 unauthorized"
+check "the demo company's transaction isn't there for it" "$(api1 -H 'authorization: Bearer rbk_t_write' "$B/api/v1/transactions/$(Q "SELECT t.id FROM \"Transaction\" t JOIN \"Workspace\" w ON w.id = t.\"workspaceId\" WHERE w.\"isDemo\" LIMIT 1")" | code)" "404 not_found"
+sale='{"direction":"out","date":"2026-01-05","description":"Domain","amountCents":1250,"bankAccountCode":"2690","categoryAccountCode":"5990","clientReference":"dom-1"}'
+post1() { api1 -H "authorization: Bearer $1" -H 'content-type: application/json' -d "$2" "$B/api/v1/transactions" | code; }
+check "a read-only token doesn't write" "$(post1 rbk_t_read "$sale")" "403 read_only"
+check "one that writes does, from no page and no origin" "$(post1 rbk_t_write "$sale")" "201 False"
+check "…once" "$(post1 rbk_t_write "$sale") $(Q "SELECT count(*) FROM \"JournalEntry\" WHERE \"clientReference\" = 'dom-1'")" "200 True 1"
+check "…and Activity says the API did it, by which token" "$(Q "SELECT string_agg(via || ' ' || client, ',') FROM \"ActivityEvent\" WHERE \"workspaceId\" = 'ws_acme' AND detail LIKE '%dom-1%'")" "api Shop t_write"
+check "a wrong amount: 422" "$(post1 rbk_t_write '{"amountCents":1.5}')" "422 invalid_request"
+# The words, from the server's own bundle: zod's are a side effect a bundler can drop.
+check "…that says what is wrong with it" "$(api1 -H 'authorization: Bearer rbk_t_write' -d '{"direction":"sideways"}' "$B/api/v1/transactions" | grep -o 'expected one of' | head -1)" "expected one of"
+check "not JSON: 400" "$(post1 rbk_t_write '{')" "400 invalid_json"
+check "a method nobody takes: 405" "$(api1 -H 'authorization: Bearer rbk_t_write' -X DELETE "$B/api/v1/transactions" | code)" "405 method_not_allowed"
+Q "DELETE FROM \"ApiToken\" WHERE id = 't_write'" >/dev/null
+check "a revoked token stops at once" "$(post1 rbk_t_write "$sale")" "401 unauthorized"
+check "the document needs no token" "$(curl -s "$B/api/v1/openapi.json" | python3 -c 'import sys,json; print(json.load(sys.stdin)["openapi"])')" "3.1.0"
+check "…and any site can show it" "$(curl -s -o /dev/null -D - "$B/api/v1/openapi.json" | tr -d '\r' | grep '^access-control-allow-origin:')" "access-control-allow-origin: *"
+
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

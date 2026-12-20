@@ -95,6 +95,9 @@ only AI that sees your books is the one you connect, unless you turn on Frac's o
 help](docs/ai.md): a chat inside the app that answers from your books, and a suggested
 category for payees no rule knows. It can't change anything.
 
+Programs have a door too: [a REST API](docs/api.md) with the same read-only or read-and-write
+tokens, so a shop can book its own sales.
+
 ## Ready when someone asks for the numbers
 
 Your investors, your co-founder and your tax preparer all want something different, and it's

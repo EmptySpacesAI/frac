@@ -36,6 +36,7 @@
     "verify:ledger": "TZ=UTC tsx scripts/verifyLedger.ts",
     "verify:auth": "bash scripts/verifyAuth.sh",
     "verify:mcp": "TZ=UTC tsx scripts/verifyMcp.ts",
+    "verify:api": "TZ=UTC tsx scripts/verifyApi.ts",
     "verify:oauth": "TZ=UTC tsx scripts/verifyOAuth.ts",
     "render:og": "tsx scripts/renderOg.tsx",
     "workspace": "TZ=UTC tsx scripts/workspace.ts",
@@ -75,7 +76,7 @@
     "recharts": "3.8.0",
     "sonner": "^2.0.8",
     "tw-animate-css": "^1.4.0",
-    "zod": "^3.23.8"
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",

@@ -46,7 +46,7 @@ import { SelectAll, SelectionProvider } from "./Selection";
 import SuggestButton from "./SuggestButton";
 import { parseMoneyInput } from "@/lib/money";
 import { pageParam, single } from "@/lib/searchParams";
-import { likeText } from "@/lib/search";
+import { likeText } from "@/lib/likeText";
 import { companyNow } from "@/lib/companyClock";
 import { shownFilename } from "@/lib/documents";
 

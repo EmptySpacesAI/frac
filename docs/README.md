@@ -20,6 +20,7 @@ New here? Start with the [README](../README.md), or [run Frac yourself](quicksta
 | [Imports](imports.md) | Bringing in sales and payroll from the file another tool exports |
 | [Connected banks](banks.md) | What each feed books and how transfers are matched. Deeper notes: [Wise](wise.md), [Mercury](mercury/DECISIONS.md) |
 | [AI access (MCP)](mcp.md) | The tools, tokens and OAuth |
+| [The REST API](api.md) | Reading and adding to the books from a program, with an API token |
 | [AI in the app](ai.md) | The chat and the category suggestions: what is sent to Anthropic, the limits, turning it on |
 | [ChatGPT plugin](chatgpt-plugin.md) | The plugin package and how it is submitted |
 | [UI](ui.md) and [brand](brand.md) | Theme, shared components, the logo kit |

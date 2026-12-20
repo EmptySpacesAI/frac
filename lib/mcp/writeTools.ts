@@ -13,7 +13,7 @@ import { companyNow } from "@/lib/companyClock";
 import { fiscalStartMonth } from "@/lib/settings";
 import { forgetRule } from "@/lib/categorize/rules";
 import { attachDocument, removeDocument } from "@/lib/documents";
-import { deleteEntry, editEntryMemo, reclassifyLine, recategorizeLine, reverseEntry, splitTransaction } from "@/lib/journalEdits";
+import { categorizeTransaction, deleteEntry, editEntryMemo, reclassifyLine, recategorizeLine, reverseEntry, splitTransaction } from "@/lib/journalEdits";
 import { booksLockedThrough, closeBooks, setBooksLock } from "@/lib/lock";
 import { addTransaction, createManualEntry } from "@/lib/manual";
 import { toCents } from "@/lib/money";
@@ -22,6 +22,7 @@ import { bookResidual } from "@/lib/close";
 import { importStatement } from "@/lib/csvImport";
 import { Refused } from "@/lib/result";
 import { syncEverything, syncOne, withinBudget, type SyncSummary } from "@/lib/syncWorkspace";
+import { bankLineIds } from "@/lib/transactions";
 import { pairTransfer, unpairTransfer } from "@/lib/transfers";
 import { teachRule } from "@/lib/categorize/rules";
 import { merchantKey } from "@/lib/categorize/normalize";
@@ -33,7 +34,6 @@ import {
   Dollars,
   accountByCode,
   accountsByCode,
-  bankLineIds,
   parseDay,
   unchanged,
   unwrap,
@@ -124,42 +124,8 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       idempotent: true,
     },
     async ({ transaction_id, account_code, line_id }) => {
-      const [txn, account] = await Promise.all([
-        db.transaction.findUnique({
-          where: { id: transaction_id },
-          select: {
-            source: true,
-            amountCents: true,
-            transferPairId: true,
-            journalEntry: {
-              select: {
-                id: true,
-                lines: {
-                  select: { id: true, debitCents: true, creditCents: true, account: { select: { code: true, name: true, type: true, isCash: true } } },
-                },
-              },
-            },
-          },
-        }),
-        accountByCode(db, account_code),
-      ]);
-      if (!txn?.journalEntry) throw new Refused("Transaction not found.");
-      const banks = bankLineIds(txn);
-      const categoryLines = txn.journalEntry.lines.filter((l) => !banks.has(l.id));
-      let line = categoryLines[0];
-      if (line_id) {
-        const chosen = txn.journalEntry.lines.find((l) => l.id === line_id);
-        if (!chosen) throw new Refused("That line isn't part of this transaction.");
-        line = chosen;
-      } else if (categoryLines.length > 1) {
-        throw new Refused(
-          `This transaction is split across ${categoryLines.length} lines. Pass line_id for the one to move: ` +
-            categoryLines.map((l) => `${l.id} (${l.account.code} ${l.account.name})`).join(", ")
-        );
-      }
-      // A matched transfer has no category line; recategorizeLine says why.
-      if (!line) line = txn.journalEntry.lines[0];
-      const r = unwrap(await recategorizeLine(db, line.id, account.id));
+      const account = await accountByCode(db, account_code);
+      const r = unwrap(await categorizeTransaction(db, { transactionId: transaction_id, accountId: account.id, lineId: line_id }));
       const out = {
         moved_to: `${account.code} ${account.name}`,
         rule_learned: r.learned,

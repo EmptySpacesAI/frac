@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bot, History } from "lucide-react";
+import { Bot, Code, History } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
 import { requireWorkspace } from "@/lib/auth/workspace";
@@ -22,7 +22,7 @@ const PAGE = 100;
 type SP = Promise<{ before?: string; id?: string }>;
 
 // Who changed the books, and how — a person in the app, or an assistant over
-// MCP acting as one (lib/activity.ts, sweep S87). Syncs aren't listed: the
+// MCP or a program over the REST API acting as one (lib/activity.ts, sweep S87). Syncs aren't listed: the
 // bank's rows are the bank's; this is what people and their assistants did.
 export default async function ActivityPage({ searchParams }: { searchParams: SP }) {
   const { db } = await requireWorkspace();
@@ -42,7 +42,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: SP 
         <Link href="/mcp" className="underline underline-offset-3">
           MCP
         </Link>{" "}
-        on someone&rsquo;s behalf — newest first. Bank syncs aren&rsquo;t listed: those rows are the bank&rsquo;s.
+        or a program through the API on someone&rsquo;s behalf — newest first. Bank syncs aren&rsquo;t listed: those rows are the bank&rsquo;s.
       </ReportIntro>
 
       {rows.length === 0 ? (
@@ -82,10 +82,10 @@ export default async function ActivityPage({ searchParams }: { searchParams: SP 
                     <div className="truncate" title={r.who}>
                       {r.who}
                     </div>
-                    {r.via === "assistant" && (
+                    {r.via !== "web" && (
                       <Badge variant="secondary" className="mt-0.5">
-                        <Bot />
-                        {r.client ?? "An assistant"}
+                        {r.via === "api" ? <Code /> : <Bot />}
+                        {r.client ?? (r.via === "api" ? "The API" : "An assistant")}
                       </Badge>
                     )}
                   </TableCell>

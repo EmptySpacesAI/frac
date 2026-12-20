@@ -332,7 +332,11 @@ export default function AiAccess({
               Create
             </Button>
             <p className="basis-full text-xs text-muted-foreground">
-              For a client that can&rsquo;t sign you in with OAuth. The token is shown once.
+              For a client that can&rsquo;t sign you in with OAuth, or a program of your own that uses the{" "}
+              <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer" className="underline underline-offset-3">
+                REST API
+              </a>
+              . The token is shown once.
             </p>
           </form>
         </CardFooter>

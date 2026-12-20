@@ -562,6 +562,7 @@ model Workspace {
   homeOffices      HomeOffice[]
   documents        Document[]
   activity         ActivityEvent[]
+  apiCategorizations ApiCategorization[]
   aiSuggestions    AiSuggestion[]
   aiUsage          AiUsage[]
   documentContents DocumentContent[]
@@ -938,9 +939,9 @@ model ActivityEvent {
   // user is deleted it points at nobody; `who` keeps the name (R-L98).
   userId      String?
   who         String
-  // "web" or "assistant".
+  // "web", "assistant" (MCP) or "api" (REST).
   via         String
-  // The assistant's name (the token's or the OAuth app's), when via assistant.
+  // The token's name, or the OAuth app's, when not via web.
   client      String?
   // What was done, as a short verb phrase ("Categorised", "Closed the books").
   action      String
@@ -950,6 +951,25 @@ model ActivityEvent {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, at])
+}
+
+// A categorization the REST API did for a caller who named it, so a retried
+// call gets that answer instead of moving the line again (lib/journalEdits.ts
+// → categorizeTransaction). What it names is as it was asked for: no foreign
+// keys, a reference stays used when its transaction is gone.
+model ApiCategorization {
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  reference     String
+  transactionId String
+  accountId     String
+  lineId        String?
+  learned       Boolean
+  siblingsFixed Int
+  createdAt     DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, reference])
 }
 
 // Invoices sit beside the books, not in them: none of these tables writes a

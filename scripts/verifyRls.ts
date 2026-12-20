@@ -322,6 +322,13 @@ async function main() {
   await rejects("the app can't rewrite its own company's log (R-M10)", () =>
     dbA.activityEvent.updateMany({ data: { who: "Mallory" } }), /permission denied/);
   await rejects("…nor delete from it (R-M10)", () => dbA.activityEvent.deleteMany({}), /permission denied/);
+  const named = { reference: "order-1", transactionId: "t", accountId: "a", learned: false, siblingsFixed: 0 };
+  await dbA.apiCategorization.create({ data: named });
+  await dbB.apiCategorization.create({ data: { ...named, transactionId: "theirs" } });
+  check(
+    "an API reference is one company's: both can use it, and each finds its own",
+    (await dbA.apiCategorization.findMany({})).map((r) => r.transactionId).join() === "t" && (await systemDb.apiCategorization.count()) === 0
+  );
   // L64: a bulk change is several rows at one instant; paging between them
   // by time alone skipped the rest.
   const at = new Date(Date.UTC(2026, 0, 5, 12));

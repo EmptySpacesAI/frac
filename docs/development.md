@@ -6,7 +6,7 @@ and are kept because renaming them breaks sessions and tokens.
 
 ## Stack
 
-- **Next.js 15 (App Router, SSR)** — `app/` with a `(app)/` route group that needs a signed-in user, public `/login` and `/api/auth/*`, and `/api/mcp` for AI assistants ([AI access](mcp.md)).
+- **Next.js 15 (App Router, SSR)** — `app/` with a `(app)/` route group that needs a signed-in user, public `/login` and `/api/auth/*`, `/api/mcp` for AI assistants ([AI access](mcp.md)) and `/api/v1` for programs ([the REST API](api.md)).
 - **Prisma + Postgres** — `rebase_books` on Postgres 16, owned by role `books`; the app connects as `books_app`. The app's containers hold no data. See [Database](database.md) and [Workspaces and row-level security](workspaces.md).
 - **Better Auth** — sign in with Google, GitHub, or an email and a password; users and sessions in the same Postgres. See [Sign-in](sign-in.md).
 - **shadcn/ui on Tailwind CSS 4** — every screen is built from `components/ui/*` and themed by CSS variables. See [UI](ui.md).
@@ -113,12 +113,12 @@ production's environment regardless.
 on every pull request and every push to `main`, in parallel:
 
 - **`check`** — `tsc`, `verify:wise`, `verify:categorize`, `verify:sync`,
-  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:tools`, `verify:invoices`, `verify:bills`, `verify:accrual`, `verify:inventory`, `verify:loans`, `verify:assets`, `verify:mileage`, `verify:homeoffice`, `verify:demo`, `verify:reports`, `verify:ai`, `plugin:package` (the ChatGPT plugin's skills still
+  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:tools`, `verify:invoices`, `verify:bills`, `verify:accrual`, `verify:inventory`, `verify:loans`, `verify:assets`, `verify:mileage`, `verify:homeoffice`, `verify:demo`, `verify:reports`, `verify:ai`, `verify:api`, `plugin:package` (the ChatGPT plugin's skills still
   name tools the server has), `next build`, and `scripts/checkClientBundle.mjs` (no
   server code reached a browser chunk).
 - **`db-check`** — `scripts/ciDbCheck.sh`: a throwaway Postgres in Docker, every new
   migration checked for a `lock_timeout`, all of them applied from empty and diffed
-  against `schema.prisma`, the seed, then `verify:rls`, `ledger`, `mcp` and `oauth`;
+  against `schema.prisma`, the seed, then `verify:rls`, `ledger`, `mcp`, `api` and `oauth`;
   the database halves of `verify:mercury`, `verify:ramp` and `verify:simplefin`, which play each bank's API
   in its documented shapes (their sandbox halves run only by hand); `verify:company`'s, `verify:fiscal`'s, `verify:quickbooks`'s, `verify:movein`'s, `verify:tools`'s, `verify:invoices`'s, `verify:bills`'s, `verify:accrual`'s, `verify:inventory`'s, `verify:loans`'s, `verify:assets`'s, `verify:mileage`'s, `verify:homeoffice`'s, `verify:demo`'s, `verify:reports`'s and `verify:ai`'s (against a stand-in for Anthropic's API); and last
   `verify:auth`, the one suite over sign-in, the middleware, password reset, the

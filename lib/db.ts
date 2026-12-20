@@ -177,6 +177,7 @@ const TENANT_TABLES = [
   "Document",
   "DocumentContent",
   "ActivityEvent",
+  "ApiCategorization",
   "Customer",
   "InvoiceSettings",
   "Invoice",
@@ -232,6 +233,7 @@ export type TenantDb = Pick<
   | "document"
   | "documentContent"
   | "activityEvent"
+  | "apiCategorization"
   | "customer"
   | "invoiceSettings"
   | "invoice"

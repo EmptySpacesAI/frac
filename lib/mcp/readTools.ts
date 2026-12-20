@@ -1,11 +1,11 @@
 import { BRAND } from "@/lib/brand";
-import { FISCAL_MONTHS, fiscalYearChoice, fiscalYearDays, fiscalYearOf, fiscalYearStart, form1099Year } from "@/lib/fiscalYear";
+import { FISCAL_MONTHS, fiscalYearChoice, fiscalYearDays, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { ENTITY_TYPES, INDUSTRIES, taxFormOf } from "@/lib/companyProfile";
 import { TAX_FORMS, isTaxCategory, taxCategoryLabel } from "@/lib/taxForms";
 import { profileOf } from "@/lib/workspaces";
 import { createHash } from "node:crypto";
-import { likeText } from "@/lib/search";
+import { likeText } from "@/lib/likeText";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { AccountCode } from "@/lib/accountEdits";
@@ -14,11 +14,9 @@ import {
   UNCATEGORIZED_INCOME_CODE,
   isCashAccount,
   isReservedCode,
-  RETAINED_EARNINGS_CODE,
 } from "@/lib/accounts";
-import { windowedBalances } from "@/lib/balances";
 import { changeRatio, profitAndLossCompared } from "@/lib/compare";
-import { MONEY_OUT, moneyWentOut } from "@/lib/feedSigns";
+import { moneyWentOut } from "@/lib/feedSigns";
 import { mercuryCategoryCodes } from "@/lib/syncMercury";
 import { documentFile } from "@/lib/documents";
 import { booksLock, booksLockedThrough, isLocked } from "@/lib/lock";
@@ -29,6 +27,7 @@ import {
   accountLedger,
   balanceSheet,
   cashFlow,
+  chartBalances,
   paymentsByPayee,
   profitAndLoss,
   profitAndLossByMonth,
@@ -44,7 +43,7 @@ import { budgetReport, type BudgetFigures, type BudgetRow } from "@/lib/budget";
 import { year1099 } from "@/lib/form1099";
 import { form1099Notes, form1099Threshold } from "@/lib/form1099Fields";
 import { taxReport, taxReportNotes } from "@/lib/taxReport";
-import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
+import { transactionFilter } from "@/lib/transactions";
 import { bankSyncState } from "@/lib/setup";
 import type { SyncTarget } from "@/lib/syncWorkspace";
 import { reconciliation } from "@/lib/reconcile";
@@ -333,22 +332,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     async ({ as_of, include_archived }) => {
       const asOf = asOfDate(as_of, await companyNow(db));
       const taxForm = taxFormOf((await db.workspaceSettings.findFirst({ select: { entityType: true } }))?.entityType);
-      // Closed at each year end, as the trial balance and balance sheet are
-      // (R-M23): income and expense show this fiscal year, 3900 every earlier
-      // year's net income besides what's booked to it.
-      const { all: balances, prior } = await windowedBalances(db, [
-        { key: "all", to: asOf },
-        { key: "prior", to: new Date(fiscalYearStart(asOf, await fiscalStartMonth(db)).getTime() - 1) },
-      ]);
-      const pnl = (b: { type: string }) => b.type === "INCOME" || b.type === "EXPENSE";
-      const priorById = new Map(prior.map((b) => [b.id, b]));
-      const priorNetIncome = prior.filter(pnl).reduce((t, b) => t + b.creditCents - b.debitCents, 0);
-      const balanceOf = (b: (typeof balances)[number]) =>
-        pnl(b)
-          ? b.signedCents - (priorById.get(b.id)?.signedCents ?? 0)
-          : b.code === RETAINED_EARNINGS_CODE
-            ? b.signedCents + priorNetIncome
-            : b.signedCents;
+      const balances = await chartBalances(db, asOf);
       return {
         as_of: toInputDate(asOf),
         accounts: balances
@@ -357,7 +341,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
             code: b.code,
             name: b.name,
             type: b.type,
-            balance: usd(balanceOf(b)),
+            balance: usd(b.balanceCents),
             ...(b.description ? { description: b.description } : {}),
             ...(b.currency !== "USD" ? { held_in: b.currency } : {}),
             ...(b.type === "ASSET" && isCashAccount(b) ? { bank_account: true } : {}),
@@ -409,40 +393,23 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     async (args) => {
       const period = periodOf(args, "all", await companyNow(db), await fiscalStartMonth(db));
       const lockedThrough = await booksLockedThrough(db, { view: true });
-      const and: Prisma.TransactionWhereInput[] = [
-        VISIBLE_TRANSACTIONS,
-        { date: { gte: period.from, lte: period.to } },
-      ];
-      if (args.search) {
-        and.push({
-          OR: [
-            // `%` and `_` as typed, not wildcards (R-L78).
-            { description: { contains: likeText(args.search), mode: "insensitive" } },
-            { journalEntry: { memo: { contains: likeText(args.search), mode: "insensitive" } } },
-          ],
-        });
-      }
-      if (args.account_code) {
-        and.push({ journalEntry: { lines: { some: { account: { code: args.account_code } } } } });
-      }
-      // What "To review" means everywhere (lib/transactions.ts → needsReview,
-      // S68): reversed rows and the closed period are not waiting for anything.
-      if (args.uncategorized_only) and.push(needsReview(lockedThrough));
-      if (args.source) and.push({ source: args.source });
-      // Amounts either way: money out is negative on every feed but the card (S73).
-      const cents = (d: number) => Math.round(d * 100);
-      if (args.amount !== undefined) and.push({ amountCents: { in: [cents(args.amount), -cents(args.amount)] } });
-      if (args.min_amount !== undefined || args.max_amount !== undefined) {
-        const lo = args.min_amount !== undefined ? cents(args.min_amount) : 0;
-        const hi = args.max_amount !== undefined ? cents(args.max_amount) : Number.MAX_SAFE_INTEGER;
-        and.push({ OR: [{ amountCents: { gte: lo, lte: hi } }, { amountCents: { gte: -hi, lte: -lo } }] });
-      }
-      if (args.has_documents !== undefined) and.push({ documents: args.has_documents ? { some: {} } : { none: {} } });
-      // The card feed is signed the other way round (lib/feedBooking.ts).
-      // Money between the company's own banks is neither in nor out, as on
-      // the Transactions page (R-M24).
-      if (args.direction) and.push({ transferPairId: null, ...(args.direction === "out" ? MONEY_OUT : { NOT: MONEY_OUT }) });
-      const where = { AND: and };
+      const cents = (dollars: number | undefined) => (dollars === undefined ? undefined : toCents(dollars));
+      const where = transactionFilter(
+        {
+          from: period.from,
+          to: period.to,
+          search: args.search,
+          accountCode: args.account_code,
+          uncategorizedOnly: args.uncategorized_only,
+          direction: args.direction,
+          source: args.source,
+          amountCents: cents(args.amount),
+          minAmountCents: cents(args.min_amount),
+          maxAmountCents: cents(args.max_amount),
+          hasDocuments: args.has_documents,
+        },
+        lockedThrough
+      );
       const limit = args.limit ?? 50;
       const offset = args.offset ?? 0;
       const [total, rows, knowledge] = await Promise.all([
@@ -884,7 +851,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           id: r.id,
           at: r.at.toISOString(),
           who: r.who,
-          via: r.via === "assistant" ? `assistant (${r.client ?? "unnamed"})` : "app",
+          via: r.via === "web" ? "app" : `${r.via === "api" ? "API" : "assistant"} (${r.client ?? "unnamed"})`,
           action: r.action,
           detail: r.detail,
         })),

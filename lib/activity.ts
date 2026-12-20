@@ -3,7 +3,7 @@ import { formatUSD } from "@/lib/money";
 import { toInputDate } from "@/lib/period";
 
 // Who changed the books, and how (sweep S87): a person in the app, or an
-// assistant over MCP with that person's token. Written after a change has
+// assistant over MCP, or a program over the REST API, with that person's token. Written after a change has
 // committed, so it never blocks one: a failure to record is logged, not
 // thrown. Read on the Activity page and by list_activity.
 
@@ -11,8 +11,8 @@ export type Actor = {
   userId: string | null;
   /** A name to show: the person's name, else their email. */
   who: string;
-  via: "web" | "assistant";
-  /** The assistant's name, for an MCP change. */
+  via: "web" | "assistant" | "api";
+  /** The token's name, for a change made with one. */
   client?: string | null;
 };
 
@@ -64,7 +64,7 @@ export type ActivityRow = {
   id: string;
   at: Date;
   who: string;
-  via: "web" | "assistant";
+  via: Actor["via"];
   client: string | null;
   action: string;
   detail: string;
@@ -90,7 +90,7 @@ export async function listActivity(
   return rows.map((r) => ({ ...r, via: r.via as ActivityRow["via"] }));
 }
 
-/** An MCP tool's arguments as a line of text: big values (a file, a CSV) named, not copied. */
+/** A tool's or an API call's arguments as a line of text: big values (a file, a CSV) named, not copied. */
 export function describeArgs(args: unknown): string {
   if (!args || typeof args !== "object") return "";
   return Object.entries(args as Record<string, unknown>)

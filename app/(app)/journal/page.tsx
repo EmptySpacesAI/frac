@@ -16,7 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Card } from "@/components/ui/card";
 import { pageParam, single } from "@/lib/searchParams";
-import { likeText } from "@/lib/search";
+import { likeText } from "@/lib/likeText";
 import Link from "next/link";
 import Search from "../transactions/Search";
 import { accountOption } from "@/lib/accounts";
