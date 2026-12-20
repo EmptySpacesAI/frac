@@ -18,6 +18,10 @@ import {
   Rows3,
   type LucideIcon,
   History,
+  Landmark,
+  Truck,
+  Car,
+  House,
 } from "lucide-react";
 
 // `keywords` are the other words someone types for a page in the ⌘K palette
@@ -44,6 +48,37 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["entries", "journal entry", "debits", "credits"],
       },
       { href: "/accounts", label: "Chart of accounts", icon: ListTree, keywords: ["coa", "accounts"] },
+    ],
+  },
+  {
+    // What the company owes, owns and can deduct: registers a person keeps,
+    // which book to the ledger or work out a figure for the tax return.
+    label: "Loans & deductions",
+    items: [
+      {
+        href: "/loans",
+        label: "Loans",
+        icon: Landmark,
+        keywords: ["loan", "mortgage", "principal", "interest", "amortization", "debt", "lender"],
+      },
+      {
+        href: "/assets",
+        label: "Assets",
+        icon: Truck,
+        keywords: ["equipment", "vehicle", "depreciation", "fixed assets", "van", "computer", "sold", "disposal"],
+      },
+      {
+        href: "/mileage",
+        label: "Mileage",
+        icon: Car,
+        keywords: ["miles", "car", "driving", "trips", "standard rate", "vehicle"],
+      },
+      {
+        href: "/home-office",
+        label: "Home office",
+        icon: House,
+        keywords: ["deduction", "8829", "square feet", "rent", "working from home", "schedule c"],
+      },
     ],
   },
   {

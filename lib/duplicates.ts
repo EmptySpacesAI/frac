@@ -188,6 +188,13 @@ export async function mergeManualIntoFeed(
         })),
       });
       await moveDocuments(tx, manual.id, feed.id);
+      // What was decided about a loan payment's interest goes with the lines it
+      // is about (lib/loans.ts). The bank's row had been split as a second
+      // payment that month: that goes with the lines it had.
+      if (decided) {
+        await tx.loanPayment.deleteMany({ where: { transactionId: feed.id } });
+        await tx.loanPayment.updateMany({ where: { transactionId: manual.id }, data: { transactionId: feed.id, entryId: feed.journalEntryId! } });
+      }
       await tx.transaction.delete({ where: { id: manual.id } });
       if (manual.journalEntryId) await tx.journalEntry.delete({ where: { id: manual.journalEntryId } });
     });
