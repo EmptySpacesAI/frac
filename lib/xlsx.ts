@@ -18,6 +18,12 @@ import { inflateRawSync } from "node:zlib";
 const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
 /** A worksheet's last column, XFD. */
 const MAX_COLUMNS = 16_384;
+/**
+ * Cells in all, counting the empty ones a row is filled out with: the most
+ * lines an import takes, at some twenty columns. One cell at XFD on each of
+ * 400,000 rows is a small file, and was billions of them.
+ */
+const MAX_CELLS = 10_000_000;
 /** The workbook and its relationships name the sheets: a few KB. */
 const MAX_INDEX_BYTES = 1024 * 1024;
 
@@ -140,7 +146,7 @@ function columnOf(ref: string): number {
  * leaves out come back empty, so a blank line between two blocks is still one.
  * Throws NotASpreadsheet when the bytes aren't a workbook.
  */
-export function readXlsx(bytes: Uint8Array, maxRows = Infinity): string[][] {
+export function readXlsx(bytes: Uint8Array, maxRows = Infinity, maxColumns = MAX_COLUMNS): string[][] {
   let entries: Map<string, (max: number) => Buffer>;
   try {
     entries = zipEntries(bytes);
@@ -182,6 +188,7 @@ export function readXlsx(bytes: Uint8Array, maxRows = Infinity): string[][] {
   if (sst) for (const si of elements(sst, "si")) shared.push(textOf(si.body ?? ""));
 
   const rows: string[][] = [];
+  let cells = 0;
   for (const r of elements(sheet, "row")) {
     const at = Number(r.attrs.match(/\br="(\d+)"/)?.[1] ?? rows.length + 1) - 1;
     if (at >= maxRows) break;
@@ -193,7 +200,7 @@ export function readXlsx(bytes: Uint8Array, maxRows = Infinity): string[][] {
       const ref = attrs.match(/\br="([A-Z]+)\d+"/)?.[1];
       const col = ref ? columnOf(ref) : next;
       // A sheet ends at column XFD. A reference past it ("ZZZZZZZ1") had the row padded out to it, cell by empty cell, into the billions.
-      if (col >= MAX_COLUMNS) continue;
+      if (col >= maxColumns) continue;
       next = col + 1;
       const type = attrs.match(/\bt="([^"]+)"/)?.[1];
       const body = c.body ?? "";
@@ -207,6 +214,8 @@ export function readXlsx(bytes: Uint8Array, maxRows = Infinity): string[][] {
       else if (type === "inlineStr") text = textOf(body);
       else if (v !== undefined) text = unescapeXml(v);
       if (text === "") continue;
+      cells += Math.max(0, col + 1 - row.length);
+      if (cells > MAX_CELLS) throw new NotASpreadsheet("too many cells");
       while (row.length < col) row.push("");
       row[col] = text;
     }

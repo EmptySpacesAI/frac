@@ -65,6 +65,7 @@ jobs:
       - run: pnpm run verify:quickbooks
       - run: pnpm run verify:demo
       - run: pnpm run verify:movein
+      - run: pnpm run verify:tools
       - run: pnpm run verify:reports
       - run: pnpm run verify:loans
       - run: pnpm run verify:assets

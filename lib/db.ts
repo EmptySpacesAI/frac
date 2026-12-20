@@ -162,7 +162,12 @@ const TENANT_TABLES = [
 // Global tables that carry a workspaceId anyway — who belongs where, and the
 // keys into it — read through systemDb by design. Any other table with a
 // workspaceId column is a ledger table someone forgot to list above (R-M11).
-const GLOBAL_TABLES_WITH_WORKSPACE = ["Membership", "Invitation", "ApiToken", "OAuthCode"] as const;
+//
+// InvoiceLink is the next release's: the tokens that open one invoice's public
+// page, looked up before any company is known, so no policy can hold it. Its
+// migration runs while this release is still serving, and a global table it
+// had never heard of is the one thing rlsProblems can't clear by itself.
+const GLOBAL_TABLES_WITH_WORKSPACE = ["Membership", "Invitation", "ApiToken", "OAuthCode", "InvoiceLink"] as const;
 
 /**
  * The client inside an interactive transaction: the extended client minus
