@@ -389,7 +389,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     includes: { tax: false, tips: false, shipping: false, ...preset?.reading.includes, ...choices.includes },
     entries: [],
     leftOut: [],
-    notes: [...(preset?.notes ?? [])],
+    notes: [],
     problems: [],
   };
   if (!mapping.date) file.problems.push("Pick the column with the date.");
@@ -403,11 +403,19 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     return file;
   }
 
+  const at = new Map(headings.map((h, i) => [headingKey(h), i]));
+  /** What a column without a role says on a row. */
+  const other = (r: string[], heading: string) => (r[at.get(headingKey(heading)) ?? -1] ?? "").trim();
+  for (const n of preset?.notes ?? []) {
+    if (typeof n === "string") file.notes.push(n);
+    else if (body.some((r) => n.is.test(other(r, n.column)))) file.notes.push(n.say);
+  }
+
   // What each type and status is: the person's word, the export's, a guess, or a question.
   const tally = new Map<string, number>();
   const statusTally = new Map<string, number>();
   const typeIs = (v: string): Treatment | null =>
-    mapping.type ? (own(choices.types, v) ?? own(preset?.types, v.toLowerCase()) ?? guessTreatment(v)) : "sale";
+    mapping.type ? (own(choices.types, v) ?? own(preset?.types, v.toLowerCase()) ?? (preset?.allTypes ? null : guessTreatment(v))) : "sale";
   const refundsShown = !!mapping.refunds || body.some((r) => GIVES_BACK.test(cell(r, "type")) || (mapping.gross ?? []).some((c) => (toolCents(r[c] ?? "") ?? 0) < 0));
   const statusIs = (v: string) => (mapping.status ? (own(choices.statuses, v) ?? guessStatus(v, refundsShown)) : "in");
 
@@ -422,6 +430,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
   const undated: string[] = [];
   const foreign: string[] = [];
   const rounded: string[] = [];
+  const unequal: Array<{ where: string; got: number; total: number }> = [];
   const misread: string[] = [];
   const needed = Math.max(...Object.values(mapping).flat()) + 1;
   let read: Row[] = [];
@@ -453,8 +462,16 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     if (mapping.type && counts !== "out") tally.set(type, (tally.get(type) ?? 0) + 1);
     if (mapping.status && (is !== "out" || counts === "out")) statusTally.set(status, (statusTally.get(status) ?? 0) + 1);
     const amount = money.net || money.gross || money.fees;
+    const skip = preset?.skip?.find((s) => s.is.test(other(r, s.column)));
+    if (skip) return leave(skip.why, amount);
     if (counts === "out") return leave(`${status || "No status"}`, amount);
-    if (is === "out") return leave(type || "No type", amount);
+    // A payout is the bank's to show. What the tool charged for sending it isn't.
+    const charged = is === "out" && money.gross !== 0 && money.fees !== 0 && !!raw && !bad;
+    if (is === "out") {
+      leave(type || "No type", charged ? money.gross : amount);
+      if (!charged) return;
+      for (const k of MONEY as Money[]) if (k !== "fees") money[k] = k === "net" ? money.net - money.gross : 0;
+    }
     if (!raw) return leave("No date (not paid yet)", amount);
     if (bad) return void unread.push(`${where}: ${bad}`);
     const day = toolDay(raw, order);
@@ -465,12 +482,29 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     // A spreadsheet rounds a long number to 1.9044E+18, and then every one reads the same.
     if (/^\d(\.\d+)?E\+\d+$/i.test(id)) return void rounded.push(where);
     const text = cell(r, "description");
+    const givesBack = GIVES_BACK.test(type) && !COMES_BACK.test(type);
     if (tool.wallet && is === "sale" && money.gross < 0 && !GIVES_BACK.test(type)) {
       return leave(`${type || "Payments"}: money you spent from the balance`, amount);
     }
+    if (tool.wallet && is === "sale" && money.gross > 0 && givesBack && preset) {
+      return leave(`${type}: money given back to you`, amount);
+    }
     if (blank) return;
+    if (preset?.total) {
+      const total = toolCents(other(r, preset.total));
+      if (total !== null && total !== money.gross + money.tips) unequal.push({ where, got: money.gross + money.tips, total });
+    }
+    if (preset?.refund) {
+      const { date, gross, tips } = preset.refund;
+      const back = [toolCents(other(r, gross)), toolCents(other(r, tips))].map((c) => -Math.abs(c ?? 0));
+      const none = {} as Row["money"];
+      for (const k of MONEY as Money[]) none[k] = 0;
+      if (back[0] || back[1]) {
+        read.push({ n: i + 1, day: toolDay(other(r, date), order) ?? day, id, type: "Refund", text, is: is ?? "sale", money: { ...none, gross: back[0] || 0, tips: back[1] || 0 } });
+      }
+    }
     // An unanswered type or status is asked about below; until then its rows read as sales.
-    read.push({ n: i + 1, day, id, type, text, is: is ?? "sale", money });
+    read.push({ n: i + 1, day, id, type, text, is: charged ? "fee" : (is ?? "sale"), money });
   });
 
   file.types = [...tally].map(([value, n]) => ({ value, rows: n, is: typeIs(value) }));
@@ -489,6 +523,11 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
   if (undated.length) file.problems.push(`These dates can't be read: ${some(undated, String)}.`);
   if (unread.length) file.problems.push(`These amounts can't be read: ${some(unread, String)}.`);
 
+  if (unequal.length) {
+    file.problems.push(
+      `${unequal.length === 1 ? "A row doesn't" : `${unequal.length.toLocaleString("en-US")} rows don't`} come to the file's own ${preset!.total}: ${some(unequal, (u) => `${u.where} comes to ${formatUSD(u.got)}, the file says ${formatUSD(u.total)}`)}. If a tip or gratuity is inside the sales amount already, take its column off Tips.`
+    );
+  }
   if (!preset) file.notes.push(...[turnUnsigned(read)].filter((n) => n !== null));
   if (preset?.byId) read = oneRowPerNumber(read);
   const { how, wrong } = readingOf(read, mapping, preset, choices.includes);

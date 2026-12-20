@@ -200,7 +200,7 @@ export function hasPreset(toolId: string): boolean {
 const FEE = /\bfees?\b|advertis|marketing|postage|shipping label|network cost/;
 // A payout by name, or money moved to a bank. "Bank transfer" or "Deposit" on
 // its own is as likely how a customer paid, so those are asked about.
-const OUT = /payout|withdraw|transfer (to|out)\b|(standard|instant) transfer|deposit to\b|\bhold\b|reserve|authori[sz]ation|conversion|top ?up|disbursement|\bdebt\b/;
+const OUT = /payout|withdraw|transfer (to|out)\b|(standard|instant) transfer|deposit to\b|\bhold\b|\breleased?\b|\bfunding\b|reserve|authori[sz]ation|conversion|top ?up|disbursement|\bdebt\b/;
 const EITHER = /transfer|deposit|\bwire\b/;
 const CASH = /^(cash|check|cheque|checks)$/;
 const GIFT = /^(gift ?card|store credit)s?$/;

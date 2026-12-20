@@ -107,11 +107,13 @@ const KNOWN: Case[] = [
       "9001,8001,12,7/3/26 6:30 PM,7/3/26 5:10 PM,7001,12,,Sam L,4,Main,Dinner,Dine In,,100.00,18.00,5.00,123.00,123.00,0.00,0.00,,,,,,,,CAPTURED,Credit,,VISA,,,,1111,3.10,r1,In Store",
       "9002,8002,13,7/3/26 7:00 PM,7/3/26 6:10 PM,7002,13,,Sam L,5,Main,Dinner,Dine In,,40.00,0.00,0.00,40.00,0.00,0.00,50.00,,,,,,,,,Cash,Bar,,,,,,0.00,r2,In Store",
       "9003,8003,14,7/4/26 7:00 PM,7/4/26 6:10 PM,7003,14,,Kim D,6,Main,Dinner,Dine In,,30.00,6.00,0.00,36.00,36.00,0.00,0.00,PARTIAL,7/5/26 9:00 AM,10.00,2.00,,,,CAPTURED,Credit,,MC,,,,2222,1.02,r3,In Store",
+      "9005,8005,16,7/4/26 9:00 PM,7/4/26 8:10 PM,7005,16,,Kim D,8,Main,Dinner,Dine In,,12.00,0.00,0.00,12.00,0.00,0.00,12.00,,,,,Kim D,Kim D,7/4/26 9:05 PM,,Cash,Bar,,,,,,0.00,r5,In Store",
       "9004,8004,15,7/4/26 8:00 PM,7/4/26 7:10 PM,7004,15,,Kim D,7,Main,Dinner,Dine In,,55.00,0.00,0.00,55.00,55.00,0.00,0.00,,,,,Kim D,Kim D,7/4/26 8:05 PM,VOIDED,Credit,,MC,,,,3333,0.00,r4,In Store"
     ),
-    entries: 3,
-    leftOut: ["VOIDED"],
-    totals: { clearing: 12300 - 310 + 3600 - 1200 - 102, cash: 4000, fees: 412, returns: 1200, sales: -17000, tips: -2900 },
+    // The refund is an entry of its own, on its own day, and takes the tip back too.
+    entries: 4,
+    leftOut: ["Voided"],
+    totals: { clearing: 12300 - 310 + 3600 - 1200 - 102, cash: 4000, fees: 412, returns: 1000, sales: -17000, tips: -2900 + 200 },
   },
   {
     id: "shopify",
@@ -131,7 +133,7 @@ const KNOWN: Case[] = [
       "balance_transaction_id,created_utc,created,available_on_utc,available_on,currency,gross,fee,net,reporting_category,source_id,description",
       "txn_a,2026-07-01 14:00:00,2026-07-01 10:00:00,2026-07-03,2026-07-03,usd,250.00,7.55,242.45,charge,ch_a,Invoice 14",
       "txn_b,2026-07-04 14:00:00,2026-07-04 10:00:00,2026-07-04,2026-07-04,usd,-50.00,0.00,-50.00,refund,re_b,REFUND FOR CHARGE",
-      "txn_c,2026-07-05 14:00:00,2026-07-05 10:00:00,2026-07-05,2026-07-05,usd,-4.20,0.00,-4.20,fee,,Billing usage",
+      "txn_c,2026-08-01 01:00:00,2026-07-31 21:00:00,2026-07-05,2026-07-05,usd,-4.20,0.00,-4.20,fee,,Billing usage",
       "txn_d,2026-07-06 14:00:00,2026-07-06 10:00:00,2026-07-06,2026-07-06,usd,-188.25,0.00,-188.25,payout,po_d,STRIPE PAYOUT"
     ),
     entries: 3,
@@ -146,10 +148,16 @@ const KNOWN: Case[] = [
       '"07/02/2026","09:00:00","PDT","Ivy Chen","Payment Refund","Completed","USD","-118.00","4.12","-113.88","shop@example.com","ivy@example.com","PP2","Vase","10.00","8.00","Debit"',
       '"07/03/2026","09:00:00","PDT","Print House","PreApproved Payment Bill User Payment","Completed","USD","-30.00","0.00","-30.00","shop@example.com","print@example.com","PP3","","0.00","0.00","Debit"',
       '"07/04/2026","09:00:00","PDT","","General Withdrawal","Completed","USD","-1,050.00","0.00","-1,050.00","shop@example.com","","PP4","","","","Debit"',
-      '"07/05/2026","09:00:00","PDT","Jo Bell","Mobile Payment","Pending","EUR","20.00","0.00","20.00","jo@example.com","shop@example.com","PP5","","","","Credit"'
+      '"07/05/2026","09:00:00","PDT","Jo Bell","Mobile Payment","Pending","EUR","20.00","0.00","20.00","jo@example.com","shop@example.com","PP5","","","","Credit"',
+      '"07/06/2026","09:00:00","PDT","Print House","Payment Refund","Completed","USD","30.00","0.00","30.00","print@example.com","shop@example.com","PP6","","","","Credit"',
+      '"07/07/2026","09:00:00","PDT","Jo Bell","Invoice Sent","Completed","USD","118.00","0.00","118.00","jo@example.com","shop@example.com","PP7","","","","Memo"',
+      '"07/08/2026","09:00:00","PDT","","Payment Review Release","Completed","USD","500.00","0.00","500.00","","shop@example.com","PP8","","","","Credit"'
     ),
     entries: 2,
-    leftOut: ["General Withdrawal", "Pending", "PreApproved Payment Bill User Payment: money you spent from the balance"],
+    leftOut: [
+      "General Withdrawal", "Pending", "PreApproved Payment Bill User Payment: money you spent from the balance",
+      "Payment Refund: money given back to you", "Memo: the balance didn't change", "Payment Review Release",
+    ],
     totals: { clearing: 11339 - 11388, fees: 461 - 412, returns: 11000, sales: -10000, shipping: -1000 },
   },
   {
@@ -162,11 +170,13 @@ const KNOWN: Case[] = [
       ",4100000000000000001,2026-07-01T12:00:00,Payment,Complete,Candles,Ada Park,Corner Shop,+ $53.00,$3.00,$4.00,$1.11,8%,,,Venmo balance,,,",
       ",4100000000000000002,2026-07-02T12:00:00,Payment,Complete,Lunch,Corner Shop,Deli,- $12.00,0,0,,,,Venmo balance,,,,",
       ",4100000000000000003,2026-07-03T12:00:00,Standard Transfer,Issued,,,,- $40.00,0,0,,,,,Bank,,,",
-      ",,,,,,,,,,,,,,,,,$9.89,$1.11"
+      ",4100000000000000004,2026-07-04T12:00:00,Instant Transfer,Complete,,,,- $40.00,0,0,$0.70,,,,Bank,,,",
+      ",,,,,,,,,,,,,,,,,$9.19,$1.81"
     ),
-    entries: 1,
-    leftOut: ["Payment: money you spent from the balance", "Standard Transfer"],
-    totals: { clearing: 5189, fees: 111, sales: -4600, tax: -400, tips: -300 },
+    // A transfer is the bank's to show; what Venmo charged for it isn't.
+    entries: 2,
+    leftOut: ["Payment: money you spent from the balance", "Standard Transfer", "Instant Transfer"],
+    totals: { clearing: 5189 - 70, fees: 111 + 70, sales: -4600, tax: -400, tips: -300 },
   },
   {
     id: "amazon",
@@ -247,6 +257,15 @@ function knownExports() {
   const wrong = readSalesFile(tool("stripe"), parseCsv(square));
   check("one tool's export under another's name is sent back", !wrong.ok && /Square's export, not Stripe's/.test(wrong.error));
   check("Amazon's euro file is refused by its own preamble", !readSalesFile(tool("amazon"), parseCsv(KNOWN.find((c) => c.id === "amazon")!.file.replace("amounts in USD", "amounts in EUR"))).ok);
+  const fixture = (id: string) => KNOWN.find((c) => c.id === id)!.file;
+  check("Stripe's days are the account's own, not a time zone ahead", read("stripe", fixture("stripe")).entries[2].date.toISOString().slice(0, 10) === "2026-07-31");
+  check("a Stripe type Stripe has and this doesn't know is asked about, not guessed", read("stripe", fixture("stripe").replace(",refund,", ",financing_payout,")).problems.some((p) => /financing_payout/.test(p)));
+  const toast = read("toast", fixture("toast"));
+  check("a Toast refund is on the day it was given", toast.entries.some((e) => e.date.toISOString().slice(0, 10) === "2026-07-05" && e.amounts.returns === 1000 && e.amounts.clearing === -1200));
+  const earlier = read("toast", fixture("toast").replace("PARTIAL,7/5/26 9:00 AM,10.00,2.00", ",,,"));
+  check("…so a month exported again after a refund adds the refund and nothing else", earlier.entries.every((e) => toast.entries.some((t) => t.reference === e.reference)) && earlier.entries.length === toast.entries.length - 1);
+  check("a gratuity inside Toast's amount already is caught by its total", read("toast", fixture("toast").replace("100.00,18.00,5.00,123.00", "105.00,18.00,5.00,123.00")).problems.some((p) => /Toast's own|own Total/.test(p)));
+  check("what a column says is only noted when it says it", !read("square", square).notes.some((n) => /Other Tender/.test(n)) && read("square", square.replace("$10.80,$0.00,$0.00,,", "$0.00,$0.00,$10.80,Gift,")).notes.some((n) => /Other Tender/.test(n)));
   const hand = read("stripe", "Date,Type,Amount\r\n2026-07-01,charge,5.00");
   check("another file from a known tool still has its columns picked by hand", !hand.known && hand.entries.length === 1);
 }
@@ -377,6 +396,15 @@ function payroll() {
   );
   const minus = read("adp", REGISTER.replace(",400.00,150.00,", ",-400.00,-150.00,").replace(",180.00,0.00,", ",-180.00,0.00,").replace(",60.00,0.00,", ",-60.00,0.00,"));
   check("withheld amounts written as a minus read the same", minus.problems.length === 0 && same(totals(minus), totals(r)), [minus.problems, totals(minus)]);
+  const silent = read("adp", `${REGISTER.replace("Grand Total", "")}`);
+  check("a total that doesn't say so is told by its figures, and listed", silent.problems.length === 0 && same(totals(silent), totals(r)) && silent.leftOut[0]?.rows === 2, [silent.problems, silent.leftOut]);
+  const rewards = read("adp", csv("Department,Employee,Check Date,Gross Pay,Net Pay", "Total Rewards,A. Park,07/02/2026,100.00,100.00", "Total Rewards,B. Ortiz,07/02/2026,90.00,90.00", "Ops,,07/02/2026,55.00,55.00"));
+  check("a department called Total Rewards has people in it, and a row with no name is named", totals(rewards).wages === 19000 && rewards.problems.length === 1 && /row 3/.test(rewards.problems[0]), [rewards.problems, totals(rewards)]);
+  const voided = read("adp", csv("Employee,Check Date,Gross Pay,Taxes,Net Pay,Employer Taxes,Total Cost", "A. Park,07/02/2026,500.00,100.00,400.00,38.25,538.25", "A. Park,07/16/2026,-500.00,-100.00,-400.00,-38.25,-538.25"));
+  check("a check voided later takes its own taxes back too", voided.problems.length === 0 && Object.keys(totals(voided)).length === 0 && voided.entries.length === 2, [voided.problems, totals(voided)]);
+  check("read by another date column, it is known for another reading", read("adp", REGISTER.replace("Check Date", "Pay Date")).entries[0].reference.split(":")[2] !== r.entries[0].reference.split(":")[2]);
+  const noDay = read("gusto", JOURNAL.replace('"Pay day"," 07/09/2026"', '"Pay day",""'));
+  check("a Gusto payroll with no pay day is named, not left out", noDay.problems.some((p) => /row 3/.test(p) && /pay date/.test(p)), noDay.problems);
   const undated = csv("Employee,Gross Pay,Taxes,Net Pay", "A. Park,100.00,20.00,80.00");
   check("a file with no pay date asks for one", read("paychex", undated).asksPayDay && read("paychex", undated).problems.length === 1 && read("paychex", undated, { payDay: "2026-07-02" }).entries[0]?.date.toISOString().slice(0, 10) === "2026-07-02");
   check("net pay has to be in the file", read("onpay", csv("Employee,Pay Date,Gross Pay", "A. Park,07/02/2026,100.00")).problems.some((p) => /net pay/.test(p)));

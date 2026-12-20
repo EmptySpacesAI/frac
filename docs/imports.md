@@ -63,7 +63,7 @@ Gusto's Payroll journal is the one payroll export that is known: several
 payrolls in one file are read together, and one entry is booked for each. ADP,
 Paychex and OnPay reports are laid out by each company, so their columns are
 picked by hand. Any report works that has a row for each employee with gross and
-net pay.
+net pay. Totals and subtotals in it are left out and listed.
 
 ## Which column is which
 
@@ -75,7 +75,7 @@ the vendor's own reference, or from real files, is on that list:
 |---|---|
 | Square | Transactions CSV |
 | Clover | Payments export. It has no fees in it |
-| Toast | `PaymentDetails.csv` from the data export, and the Payments report. It has no sales tax column |
+| Toast | `PaymentDetails.csv` from the data export, and the Payments report. It has no sales tax column, and no American Express fees |
 | Shopify | Shopify Payments, the transactions behind the payouts. It has no sales tax column |
 | Stripe | Balance change from activity, itemized. It has no sales tax column |
 | PayPal | Activity download with the default columns |

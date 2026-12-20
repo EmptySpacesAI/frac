@@ -1,5 +1,5 @@
 import { formatUSD } from "@/lib/money";
-import type { ToolDef } from "@/lib/tools/formats";
+import { headingKey, type ToolDef } from "@/lib/tools/formats";
 import { TOTAL } from "@/lib/tools/payrollJournal";
 import {
   dateOrder,
@@ -54,7 +54,7 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     includes: { tax: false, tips: false, shipping: false },
     entries: [],
     leftOut: [],
-    notes: [...(preset?.notes ?? [])],
+    notes: (preset?.notes ?? []).filter((n) => typeof n === "string"),
     problems: [],
   };
   if (!mapping.date && !typedDay) out.problems.push("Pick the column with the pay date, or give the date if the file has none.");
@@ -73,12 +73,18 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
   const misread: string[] = [];
   const undated: string[] = [];
   const unread: string[] = [];
+  const unnamed: string[] = [];
+  const totals: number[] = [];
   const rows: Pay[] = [];
+  const same: string[] = [];
+  /** The people so far, and those since the last subtotal. */
+  const all = { rows: 0, gross: 0, net: 0 };
+  let since = { rows: 0, gross: 0, net: 0 };
   let lastDay = "";
   body.forEach((r, i) => {
     const start = (r.find((c) => c.trim() !== "") ?? "").trim();
     const who = cell(r, "employee");
-    if (!start || TOTAL.test(start) || TOTAL.test(who)) return;
+    if (!start) return;
     const where = `row ${i + 1}`;
     const money = {} as Pay["money"];
     let bad = "";
@@ -92,6 +98,18 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     }
     const nothing = !bad && MONEY.every((k) => money[k] === 0);
     if (outOfLine(r, headings, needed, !nothing)) return void misread.push(where);
+    // A sum of the rows over it: counted, it would double them. Most say so. One
+    // with nobody's name on it is told by its figures, and one that has a name
+    // and such figures is a person, as far as this can tell, and is pointed out.
+    const nameless = !!mapping.employee && !who;
+    const isSum = [all, since].some((s) => s.rows >= (nameless ? 1 : 2) && s.gross === money.gross && s.net === money.net);
+    if (!nothing && !bad && (TOTAL.test(start) || TOTAL.test(who) || (isSum && !who))) {
+      since = { rows: 0, gross: 0, net: 0 };
+      return void totals.push(money.net);
+    }
+    if (TOTAL.test(start) || TOTAL.test(who)) return;
+    if (nameless && !nothing && !bad) return void unnamed.push(where);
+    if (isSum && !nothing) same.push(where);
     const raw = cell(r, "date");
     // A heading between people ("Department 100"), or one who wasn't paid.
     if (nothing) {
@@ -104,8 +122,16 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     const day = typedDay ?? toolDay(lastDay, order);
     if (!day) return void undated.push(where);
     rows.push({ n: i + 1, day, who, money });
+    for (const s of [all, since]) {
+      s.rows++;
+      s.gross += money.gross;
+      s.net += money.net;
+    }
   });
   if (misread.length) out.problems.push(misreadProblem(misread));
+  if (totals.length) out.leftOut.push({ why: "Totals of the rows above them", rows: totals.length, cents: totals.reduce((a, b) => a + b, 0) });
+  if (same.length) out.notes.push(`Paid exactly what the people above come to together, so check it is a person and not a subtotal: ${some(same, String)}.`);
+  if (unnamed.length) out.problems.push(`These rows have amounts and no employee, so they may be subtotals: ${some(unnamed, String)}. Take them out of the file, or pick another column for Employee.`);
   if (undated.length) out.problems.push(`These rows have no pay date that can be read: ${some(undated, String)}.`);
   if (unread.length) out.problems.push(`These amounts can't be read: ${some(unread, String)}.`);
 
@@ -127,7 +153,11 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
       )}. A tax, a deduction or a reimbursement is in a column that isn't picked.`
     );
   }
-  const own = (r: Pay) => Math.abs(r.money.employerTaxes) + Math.abs(r.money.employerBenefits);
+  // The employer's columns have no net to check their signs by: they are costs on a row that pays someone, and come back on one that takes pay back.
+  const paying = rows.filter((r) => r.money.gross > 0);
+  const turn = (k: "employerTaxes" | "employerBenefits") => (paying.reduce((n, r) => n + r.money[k], 0) < 0 ? -1 : 1);
+  for (const k of ["employerTaxes", "employerBenefits"] as const) if (turn(k) < 0) for (const r of rows) r.money[k] = -r.money[k] || 0;
+  const own = (r: Pay) => r.money.employerTaxes + r.money.employerBenefits;
   const short = mapping.cost ? rows.filter((r) => ![0, r.money.reimbursements].some((x) => r.money.gross + own(r) + x === r.money.cost)) : [];
   if (short.length) {
     out.problems.push(
@@ -140,10 +170,12 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
   if (!mapping.employeeTaxes) out.notes.push("No column is picked for taxes withheld.");
   if (!mapping.employerTaxes) out.notes.push("No column is picked for your own payroll taxes. If the file doesn't have them, the cost of this payroll is short by that much.");
 
+  // Read by another date column, the same payrolls would be on other days, and new: lib/tools/write.ts stops that.
+  const readBy = hash("payroll", (mapping.date ?? []).map((i) => headingKey(headings[i]))).slice(0, 8);
   const days = new Map<number, Pay[]>();
   for (const r of rows) days.set(r.day.getTime(), [...(days.get(r.day.getTime()) ?? []), r]);
   for (const pays of days.values()) {
-    const entry = entryFor(tool, pays, signs);
+    const entry = entryFor(tool, readBy, pays, signs);
     if (entry) out.entries.push(entry);
   }
   if (out.problems.length === 0 && out.entries.length === 0) out.problems.push("There is nothing to import in that file: nobody in it was paid.");
@@ -151,12 +183,10 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
 }
 
 /** One pay date's entry. Its key is the date alone: figures that differ are a payroll corrected since, or a second one that day. */
-function entryFor(tool: ToolDef, pays: Pay[], [taxes, deductions]: [1 | -1, 1 | -1]): PlannedEntry | null {
+function entryFor(tool: ToolDef, readBy: string, pays: Pay[], [taxes, deductions]: [1 | -1, 1 | -1]): PlannedEntry | null {
   const sum = (k: Money) => pays.reduce((n, r) => n + r.money[k], 0);
   const withheld = -taxes * sum("employeeTaxes");
   const deducted = -deductions * sum("deductions");
-  // Employer amounts have no net to check their sign by: a cost is a cost, however it is written.
-  const cost = (k: "employerTaxes" | "employerBenefits") => Math.abs(sum(k));
   const amounts: Partial<Record<Slot, number>> = {};
   const put = (slot: Slot, cents: number) => {
     if (cents) amounts[slot] = cents;
@@ -164,15 +194,15 @@ function entryFor(tool: ToolDef, pays: Pay[], [taxes, deductions]: [1 | -1, 1 | 
   put("wages", sum("gross") - sum("tips"));
   put("tipsPaid", sum("tips"));
   put("reimbursed", sum("reimbursements"));
-  put("employerTaxes", cost("employerTaxes"));
-  put("benefits", cost("employerBenefits"));
-  put("taxesOwed", -withheld - cost("employerTaxes"));
-  put("deductionsOwed", -deducted - cost("employerBenefits"));
+  put("employerTaxes", sum("employerTaxes"));
+  put("benefits", sum("employerBenefits"));
+  put("taxesOwed", -withheld - sum("employerTaxes"));
+  put("deductionsOwed", -deducted - sum("employerBenefits"));
   put("clearing", -sum("net"));
   if (Object.keys(amounts).length === 0) return null;
   const day = pays[0].day;
   const people = new Set(pays.map((r) => r.who || `row ${r.n}`)).size;
-  const rowKey = `${toolPrefix(tool.id)}payroll:${hash(day.toISOString().slice(0, 10))}`;
+  const rowKey = `${toolPrefix(tool.id)}${readBy}:${hash(day.toISOString().slice(0, 10))}`;
   return {
     date: day,
     memo: `${tool.name} payroll, ${people} ${people === 1 ? "person" : "people"}`,

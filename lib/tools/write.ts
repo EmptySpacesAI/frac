@@ -38,11 +38,22 @@ export type ToolPreview = Omit<ToolFile, "entries"> & {
 };
 export type ToolImportResult = ToolPreview | { ok: false; error: string; partial?: { entries: number } };
 
-/** A file's rows, whichever of the two it is. */
+/** A file's rows, CSV or Excel. Cut off at the limit, the last payroll or day in it would be half there, so a longer one is refused. */
 export function toolRows(file: { name: string; bytes: Uint8Array }): string[][] {
+  const rows = rowsOf(file);
+  if (rows.length > READ_ROWS) {
+    throw new Refused(`That file has more than ${MAX_TOOL_ROWS.toLocaleString("en-US")} rows. Export a shorter period at a time and import each; they can overlap.`);
+  }
+  return rows;
+}
+
+function rowsOf(file: { name: string; bytes: Uint8Array }): string[][] {
   if (looksLikeXlsx(file.bytes)) {
     try {
-      return readXlsx(file.bytes, READ_ROWS);
+      const rows = readXlsx(file.bytes, READ_ROWS);
+      // A sheet's row ends at its last filled cell. Full width, so an empty last column isn't a row out of line.
+      const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+      return rows.map((r) => (r.length < width ? [...r, ...Array<string>(width - r.length).fill("")] : r));
     } catch (e) {
       if (e instanceof NotASpreadsheet) throw new Refused(`${file.name} couldn't be read as an Excel file. Export it again, or as CSV.`);
       throw e;

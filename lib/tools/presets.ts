@@ -20,9 +20,19 @@ export type Preset = {
   types?: Record<string, Treatment>;
   /** Rows sharing a number and a day are one sale, a line of it each. */
   byId?: boolean;
-  /** What this file can't say, for the person importing it. */
-  notes?: string[];
+  /** The list above is every type there is: one that isn't on it is asked about, never guessed. */
+  allTypes?: boolean;
+  /** Rows that moved no money, by a column that has no role of its own. */
+  skip?: Array<Told & { why: string }>;
+  /** A refund written onto the sale it gives back, with a day of its own: booked as a row of its own, on that day. */
+  refund?: { date: string; gross: string; tips: string };
+  /** A column that sales and tips together must come to, when the file has no net. */
+  total?: string;
+  /** What this file can't say, for the person importing it; or only when a column holds something. */
+  notes?: Array<string | (Told & { say: string })>;
 };
+/** Something a column says on a row. */
+type Told = { column: string; is: RegExp };
 
 const NOTHING_INSIDE = { tax: false, tips: false, shipping: false };
 const SIGNED = { discounts: 1, refunds: 1, fees: 1, includes: NOTHING_INSIDE } as const;
@@ -57,6 +67,14 @@ export const PRESETS: Record<string, Preset[]> = {
       },
       reading: SIGNED,
       types: { payment: "sale", refund: "sale" },
+      allTypes: true,
+      notes: [
+        {
+          column: "Other Tender",
+          is: /[1-9]/,
+          say: "Sales taken as Other Tender are booked to Cash on Hand with the cash. If that was a delivery app or another card reader, move them to where the money is with a journal entry.",
+        },
+      ],
     },
   ],
   // Payments export: a payment's amount has the tax in it and not the tip.
@@ -78,7 +96,7 @@ export const PRESETS: Record<string, Preset[]> = {
       reading: { discounts: "off", refunds: "off", fees: -1, includes: { ...NOTHING_INSIDE, tax: true } },
       notes: [
         "Clover's payments export has no fees in it. They reach the books from the bank, when Clover charges them.",
-        "A refund is booked whole as a return: the file doesn't say how much of it was tax.",
+        "A refund is booked whole as a return, on the day of the sale: the file doesn't say when it was given, or how much of it was tax. One given after you exported a month shows only when you export that month again.",
       ],
     },
   ],
@@ -92,15 +110,18 @@ export const PRESETS: Record<string, Preset[]> = {
         type: ["Type"],
         status: ["Status"],
         gross: ["Amount"],
-        refunds: ["Refund Amount", "Refund Tip Amount"],
         tips: ["Tip", "Gratuity"],
         fees: ["V/MC/D Fees"],
       },
       reading: { discounts: "off", refunds: "off", fees: -1, includes: NOTHING_INSIDE },
       notes: [
         "Toast's payments file has no sales tax column, so the tax you collected is inside Sales. Move it to Sales Tax Payable with a journal entry, from Toast's own sales summary.",
-        "A refund is booked whole as a return, on the day of the sale.",
+        "The fees are Visa, Mastercard and Discover only. American Express fees aren't in the file: they stay in Toast Clearing until you book them from Toast's statement.",
+        "A refund is written on the row of its sale. One given after you exported a month shows only when you export that month again; import it then, and the refund is added on its own day.",
       ],
+      refund: { date: "Refund Date", gross: "Refund Amount", tips: "Refund Tip Amount" },
+      total: "Total",
+      skip: [{ column: "Void Date", is: /\S/, why: "Voided" }],
     },
   ],
   // Shopify Payments, the transactions behind the payouts.
@@ -127,7 +148,13 @@ export const PRESETS: Record<string, Preset[]> = {
         transfer: "out",
         reserved_funds: "out",
       },
+      allTypes: true,
       notes: [
+        {
+          column: "Type",
+          is: /^adjustment$/i,
+          say: "Shopify calls several things an adjustment: chargeback fees, Shopify Capital repayments, credits. They all get the one answer you give here, so leave them out if they are mixed and book each with a journal entry.",
+        },
         "Shopify's payments file has one amount an order, with the shipping and sales tax inside Sales. Move the tax to Sales Tax Payable with a journal entry, from Shopify's own tax report.",
         "Orders paid another way, such as PayPal or cash, aren't in this file.",
       ],
@@ -138,7 +165,8 @@ export const PRESETS: Record<string, Preset[]> = {
     {
       needs: ["balance_transaction_id", "reporting_category", "gross", "fee", "net"],
       columns: {
-        date: ["created_utc", "created"],
+        // In the account's own time zone. The other is hours ahead: an evening's sales, and a year's last, would be the next day's.
+        date: ["created", "created_utc"],
         id: ["balance_transaction_id"],
         description: ["description"],
         type: ["reporting_category"],
@@ -163,7 +191,12 @@ export const PRESETS: Record<string, Preset[]> = {
         payout_reversal: "out",
         topup: "out",
         topup_reversal: "out",
+        risk_reserved_funds: "out",
+        climate_order_purchase: "fee",
+        climate_order_refund: "fee",
+        contribution: "fee",
       },
+      allTypes: true,
       notes: ["Stripe's report doesn't split out sales tax, so any you collected is inside Sales."],
     },
   ],
@@ -185,6 +218,8 @@ export const PRESETS: Record<string, Preset[]> = {
         net: ["Net"],
       },
       reading: { ...SIGNED, includes: { tax: true, tips: false, shipping: true } },
+      // "Memo": an invoice sent, a payment authorized. The balance never moved.
+      skip: [{ column: "Balance Impact", is: /^memo$/i, why: "Memo: the balance didn't change" }],
     },
   ],
   // The month's statement. A heading's "(total)" and the rest are its words.
@@ -247,6 +282,7 @@ export const PRESETS: Record<string, Preset[]> = {
         transfer: "out",
         debt: "out",
       },
+      allTypes: true,
       notes: ["The tax Amazon collects and pays over itself comes to nothing here. Only tax left for you to pay goes to Sales Tax Payable."],
     },
   ],
@@ -276,6 +312,7 @@ export const PRESETS: Record<string, Preset[]> = {
         // The shop's own card, paying Etsy's bill: the bank has it.
         payment: "out",
       },
+      allTypes: true,
       notes: ["Etsy writes the sales tax it collects and pays over itself into a sale, and takes it off again on a line of its own. Both are booked as the statement has them, so that tax is in Sales and in fees alike."],
     },
   ],

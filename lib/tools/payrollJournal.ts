@@ -1,5 +1,5 @@
-/** "Payroll Totals", "Totals for Department 100": a sum of rows that are in the file themselves. */
-export const TOTAL = /\btotals?\b/i;
+/** "Payroll Totals", "Totals for Department 100", "Department 100 total": a sum of rows that are in the file themselves. Not "Total Fitness LLC". */
+export const TOTAL = /^((grand|report|payroll|company|department|dept|employee|sub)[\s-]*)?totals?\s*(:|-|$|for\b|of\b)|\btotals?\s*:?$/i;
 
 /**
  * Gusto's payroll journal as one table. It comes in sections, one a payroll,
@@ -10,13 +10,16 @@ export function payrollJournalTable(rows: string[][]): string[][] | null {
   const first = (r: string[] | undefined) => (r?.[0] ?? "").trim().toLowerCase();
   const headings: string[] = ["Pay day"];
   const out: string[][] = [];
-  let payDay = "";
+  // Never blank: a payroll with no pay day is named, not given the one before it.
+  const NONE = "no pay day";
+  let payDay = NONE;
+  let inside = false;
   let columns: number[] | null = null;
   for (const r of rows) {
     const label = first(r);
-    if (label === "employee earnings") [payDay, columns] = ["", null];
-    else if (label === "pay day") payDay = (r[1] ?? "").trim();
-    else if (label === "last name" && payDay) {
+    if (label === "employee earnings") [payDay, columns, inside] = [NONE, null, true];
+    else if (label === "pay day") payDay = (r[1] ?? "").trim() || NONE;
+    else if (label === "last name" && inside) {
       columns = r.map((h) => {
         const name = h.trim();
         const at = headings.indexOf(name);

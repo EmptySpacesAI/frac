@@ -128,7 +128,7 @@ function wanted(tool: ToolDef): Record<Slot, Wanted> {
     },
     taxesOwed: {
       type: "LIABILITY",
-      is: named(/\bpayroll tax(es)?\b.*\b(payable|owed)\b|\bpayroll liabilit/i),
+      is: named(/\bpayroll tax(es)?\b.*\b(payable|owed)\b|^payroll liabilities$/i),
       name: "Payroll Taxes Payable",
       description: "Taxes withheld from employees and the employer's share, until they are paid to the IRS and the state. Paying them isn't an expense.",
       code: 2210,
