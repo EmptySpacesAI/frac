@@ -49,9 +49,12 @@ const MAX_ROWS = 20_000;
  * after it into one field. Blank rows are dropped as they are read, and
  * reading stops once there are more than `maxRows` rows: a file of nothing
  * but line breaks was an array per line, millions of them, before the row
- * limit was ever checked.
+ * limit was ever checked. Likewise a row's cells past `maxColumns` are dropped:
+ * a file of nothing but commas was one row of millions of them. A field is
+ * taken in runs, not a character at a time: joined one by one, each character
+ * of a 20 MB field held some 40 bytes, most of a task's memory.
  */
-export function parseCsv(text: string, maxRows = Infinity): string[][] {
+export function parseCsv(text: string, maxRows = Infinity, maxColumns = Infinity): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -76,20 +79,32 @@ export function parseCsv(text: string, maxRows = Infinity): string[][] {
           field += '"';
           i++;
         } else quoted = false;
-      } else field += c;
+      } else {
+        const close = s.indexOf('"', i);
+        const to = close < 0 ? s.length : close;
+        field += s.slice(i, to);
+        i = to - 1;
+      }
     } else if (c === '"' && !wasQuoted && field.trim() === "") {
       // Spaces before the opening quote are padding, not part of the value.
       field = "";
       quoted = true;
       wasQuoted = true;
     } else if (c === ",") {
-      row.push(field);
+      if (row.length < maxColumns) row.push(field);
       field = "";
       wasQuoted = false;
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && s[i + 1] === "\n") i++;
       endRow();
-    } else field += c;
+    } else {
+      // Once the field has begun a quote is a character like any other; before that it may open a quoted section.
+      const begun = wasQuoted || c.trim() !== "" || field.trim() !== "";
+      let to = i + 1;
+      while (to < s.length && s[to] !== "," && s[to] !== "\n" && s[to] !== "\r" && (begun || s[to] !== '"')) to++;
+      field += s.slice(i, to);
+      i = to - 1;
+    }
   }
   if (rows.length <= maxRows && (field !== "" || row.length > 0)) endRow();
   return rows;
@@ -135,7 +150,7 @@ const SLASHED_DATE = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})(?:[T ].*)?$/;
  * file reads both ways; one that never says — every day the 12th or before —
  * reads the US way, as US banks write it.
  */
-function statementDateOrder(values: string[]): DateOrder | null {
+export function statementDateOrder(values: string[]): DateOrder | null {
   let dayFirst = false;
   let monthFirst = false;
   for (const v of values) {

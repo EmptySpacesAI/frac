@@ -1,13 +1,16 @@
 "use client";
 
 import { startTransition, useRef, useTransition } from "react";
+import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
 import AccountCombobox from "@/components/AccountCombobox";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { announce } from "@/components/Announcer";
 import { recategorize, undoRecategorize } from "./actions";
 import type { AccountType } from "@/lib/types";
+import type { Suggestion } from "@/lib/ai/suggest";
 
 type Option = { id: string; code: string; name: string; type: AccountType };
 
@@ -30,6 +33,7 @@ export default function CategoryCell({
   options,
   disabled,
   label,
+  suggestion = null,
 }: {
   lineId: string;
   // The line's account — possibly archived since, so not among `options`.
@@ -40,6 +44,8 @@ export default function CategoryCell({
   disabled?: boolean;
   /** Accessible name; the visible text is only the current account. */
   label: string;
+  /** What the model thinks it is (lib/ai/suggest.ts): shown, and booked only by a click here. */
+  suggestion?: Suggestion | null;
 }) {
   const [pending, start] = useTransition();
   const cell = useRef<HTMLSpanElement>(null);
@@ -120,22 +126,48 @@ export default function CategoryCell({
           isUncategorized && "text-warning hover:text-warning aria-expanded:text-warning"
         )}
       />
+      {suggestion && !disabled && (
+        <span className="mt-0.5 mb-1 block max-w-56 pl-2 text-[11px] text-muted-foreground">
+          <Button
+            variant="outline"
+            size="xs"
+            className="max-w-full text-foreground"
+            aria-disabled={pending}
+            aria-label={`Use the suggested category, ${suggestion.name}, for ${label.replace(/^Category for /, "")}`}
+            onClick={() => onChange(suggestion.accountId)}
+          >
+            <Check />
+            <span className="truncate" title={suggestion.name}>{suggestion.name}</span>
+          </Button>
+          <span className="mt-0.5 block whitespace-normal">Suggested by AI{suggestion.reason && `: ${suggestion.reason}`}</span>
+        </span>
+      )}
     </span>
   );
 }
 
 /**
  * Once the re-rendered list is in: if this cell's row is gone, focus the next
- * row's picker (or the table, when it was the last). Polls briefly, since the
+ * row's picker (or the table, when it was the last); if it stays and the
+ * suggestion just accepted has gone from it, its own picker. Polls briefly, since the
  * transition commits after the action's promise settles.
  */
 function followFocus(cell: HTMLElement | null, next: HTMLElement | null) {
   const table = cell?.closest("table") ?? null;
   let tries = 0;
   const tick = () => {
-    if (cell?.isConnected) return; // the row stayed; Radix put focus back
+    const waiting = ++tries < 40;
+    // Somewhere the person has gone meanwhile is theirs to be.
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (cell?.isConnected) {
+      if (lost) cell.querySelector("button")?.focus();
+      // The row stays, or the new list hasn't landed yet: looking once gave up
+      // before a slow page had drawn it.
+      return void (waiting && setTimeout(tick, 50));
+    }
+    if (!lost) return;
     if (next?.isConnected) return next.focus();
-    if (++tries < 40) return void setTimeout(tick, 50);
+    if (waiting) return void setTimeout(tick, 50);
     if (table?.isConnected) {
       table.setAttribute("tabindex", "-1");
       table.focus();

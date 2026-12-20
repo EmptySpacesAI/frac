@@ -3,14 +3,15 @@
 A **workspace** is one company's books. `Workspace`, `Membership` (user ↔ workspace,
 role `OWNER` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
 `Account`, `JournalEntry`, `JournalLine`, `Transaction`, `CategoryRule`, `Document`,
-`DocumentContent`, `ActivityEvent`, `WorkspaceSettings` (the bank tokens) — has a
-`workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
+`DocumentContent`, `ActivityEvent`, `AiSuggestion`, `AiUsage`, `WorkspaceSettings` (the
+bank tokens) — has a `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
 
 Roles are enforced in `lib/auth/workspace.ts` — `requireRenderedOwner`, and
 `requireEditor` for anything that changes the books — and, for assistants, by each MCP
 tool's kind (`lib/mcp/shared.ts`: owner tools, and a viewer's token is read-only) and in
 `lib/apiTokens.ts` (an owner sees every member's connections). Owners rename the
-company, manage the team, connect and disconnect banks, and close or reopen the books.
+company, manage the team, connect and disconnect banks, turn AI on or off, and close or
+reopen the books.
 Everything in the books themselves — categorising, matching, adding, syncing — is every
 member's; a viewer reads them and changes nothing.
 
@@ -29,7 +30,8 @@ How a request gets its books:
    `$transaction`, on purpose.
 3. Each ledger table's policy (`prisma/migrations/20260929180000_workspaces`, and
    each later table's own migration — `CategoryRule`, `Document`, `DocumentContent`,
-   `ActivityEvent`, `Loan`, `FixedAsset`, `MileageTrip`, `HomeOffice`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
+   `ActivityEvent`, `Loan`, `LoanPayment`, `FixedAsset`, `MileageTrip`, `HomeOffice`,
+   `AiSuggestion`, `AiUsage`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
    when `workspaceId = current_workspace_id()`. `workspaceId` defaults to the same
    function, so inserts never name a workspace.
 
@@ -41,7 +43,7 @@ What that buys, all checked by `pnpm run verify:rls`:
   would still take only the workspace's own rows, because RLS says so.
 - **No cross-workspace references.** Foreign-key checks bypass RLS, so every key
   from one ledger row to another — `JournalLine` → account and entry,
-  `CategoryRule` → account, `Transaction` → entry, `JournalEntry` → the entry it
+  `CategoryRule` and `AiSuggestion` → account, `Transaction` → entry, `JournalEntry` → the entry it
   reverses, `Document` → transaction, `DocumentContent` → document — is composite
   `(workspaceId, id)`: a row can't be pointed at another
   workspace's even with a guessed id from a server action.

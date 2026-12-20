@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { fiscalYearDays, fiscalYearLabel, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
+import { fiscalYearDays, fiscalYearLabel, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { Download } from "lucide-react";
@@ -7,7 +7,7 @@ import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
 import YearPicker from "@/components/YearPicker";
 import { requireWorkspace } from "@/lib/auth/workspace";
-import { FORM_1099_THRESHOLD_CENTS, paymentsByPayee, yearEnd } from "@/lib/reports";
+import { FORM_1099_THRESHOLD_CENTS, paymentsByPayee, yearEnd, yearEndYears } from "@/lib/reports";
 import { closeChecks } from "@/lib/close";
 import { booksLock } from "@/lib/lock";
 import { formatUSD } from "@/lib/money";
@@ -36,17 +36,10 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const { db, workspace, role } = await requireWorkspace();
   const sp = single(await searchParams);
   // The company's clock: which year is this one, and its today (R-M17).
-  // The company's fiscal years, each named for the calendar year it ends in
-  // (lib/fiscalYear.ts). The years the books cover, from the first entry's to
-  // this one (to date), most recent six; default to the last full one, or
-  // this year for a company that began in it (A6-27).
-  const [now, fiscalStart, first] = await Promise.all([
-    companyNow(db),
-    fiscalStartMonth(db),
-    db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),
-  ]);
-  const current = fiscalYearOf(now, fiscalStart);
-  const firstYear = Math.min(Math.max(first ? fiscalYearOf(first.date, fiscalStart) : current - 1, 2000), current);
+  // The years the books cover, most recent six; default to the last full one,
+  // or this year for a company that began in it (A6-27).
+  const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);
+  const { first: firstYear, current } = await yearEndYears(db, now, fiscalStart);
   const latest = Math.max(current - 1, firstYear);
   // A whole year the books cover, or the default: "2025.5" from the address
   // bar was a year of its own, with dates no calendar has.

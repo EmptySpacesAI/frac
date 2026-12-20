@@ -150,6 +150,8 @@ const TENANT_TABLES = [
   "FixedAsset",
   "MileageTrip",
   "HomeOffice",
+  "AiSuggestion",
+  "AiUsage",
 ] as const;
 
 // Global tables that carry a workspaceId anyway — who belongs where, and the
@@ -190,6 +192,8 @@ export type TenantDb = Pick<
   | "fixedAsset"
   | "mileageTrip"
   | "homeOffice"
+  | "aiSuggestion"
+  | "aiUsage"
   | "$queryRaw"
   | "$executeRaw"
 >;

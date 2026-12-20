@@ -17,7 +17,7 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { GENERAL, NAV, NAV_FOOTER, currentNavItem, type NavItem } from "./nav";
+import { GENERAL, NAV_FOOTER, currentNavItem, navFor, type NavItem } from "./nav";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
 import NavUser from "./NavUser";
 import { useSettingsDialog } from "./SettingsDialog";
@@ -28,10 +28,13 @@ export default function AppSidebar({
   user,
   workspace,
   workspaces,
+  asks,
 }: {
   user: { email: string; name?: string };
   workspace: Workspace;
   workspaces: Workspace[];
+  /** Whether there is a chat to ask: AI is on here (components/nav.ts → navFor). */
+  asks: boolean;
 }) {
   // Looked up once, not per link.
   const pathname = usePathname();
@@ -56,7 +59,7 @@ export default function AppSidebar({
           sit at the bottom, above the user. */}
       <SidebarContent>
         <nav aria-label="Main" className="flex flex-1 flex-col">
-          {NAV.map((group, i) => (
+          {navFor(asks).map((group, i) => (
             <SidebarGroup key={group.label ?? i}>
               {group.label && <SidebarGroupLabel>{group.label}</SidebarGroupLabel>}
               <SidebarGroupContent>

@@ -11,7 +11,7 @@ import { join } from "node:path";
 const ROOT = ".next/static";
 // Not secret names in general: Better Auth's client names BETTER_AUTH_SECRET in
 // an env getter that holds no value.
-const MARKERS = ["PrismaClient", "set_config('app.workspace_id'", "BOOKS_DATA_KEY"];
+const MARKERS = ["PrismaClient", "set_config('app.workspace_id'", "BOOKS_DATA_KEY", "ANTHROPIC_API_KEY", "api.anthropic.com"];
 
 function* files(dir) {
   for (const name of readdirSync(dir)) {
