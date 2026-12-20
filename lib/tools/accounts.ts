@@ -1,0 +1,153 @@
+import type { TenantDb } from "@/lib/db";
+import type { TaxCategory } from "@/lib/taxForms";
+import type { AccountType } from "@/lib/types";
+import { CASH_ON_HAND_CODE, isRevenueCode, isWiseAccountCode } from "@/lib/accounts";
+import { toolPrefix, type Slot } from "@/lib/tools/read";
+import type { ToolDef } from "@/lib/tools/formats";
+
+// Which account each part of an imported sale books to. A company's own
+// account for it is used when there is one — a shop's "Sales Tax Payable", a
+// restaurant's "Tips Payable" (lib/companyProfile.ts) — and one is added
+// only for a part the file really has.
+
+type Wanted = {
+  type: AccountType;
+  /** The account that is already this, by its name or code. */
+  is: (a: { code: string; name: string }) => boolean;
+  name: string;
+  description: string;
+  taxLine?: TaxCategory;
+  /** The code to add it at, and the range to look in when that is taken. */
+  code: number;
+  to: number;
+  /** Another slot's account does when there is none of its own, rather than adding one. */
+  else?: Slot;
+};
+
+const named = (pattern: RegExp) => (a: { name: string }) => pattern.test(a.name);
+const coded = (code: string) => (a: { code: string }) => a.code === code;
+
+/** 1210–1299: current assets that aren't banks, clear of 1200 Treasury and of the codes a QuickBooks import hands out (1100–1199 banks, 1300 and up). */
+const CLEARING = { code: 1210, to: 1299 };
+
+function wanted(tool: ToolDef): Record<Slot, Wanted> {
+  return {
+    clearing: {
+      type: "ASSET",
+      is: (a) => a.name.toLowerCase() === `${tool.name} clearing`.toLowerCase(),
+      name: `${tool.name} Clearing`,
+      description: `What ${tool.name} holds for the company: sales come in from its export, and its payouts to the bank take them out. What is left is on its way, or not imported yet.`,
+      ...CLEARING,
+    },
+    cash: {
+      type: "ASSET",
+      is: coded(CASH_ON_HAND_CODE),
+      name: "Cash on Hand",
+      description: "Notes and coins: the till and petty cash.",
+      code: Number(CASH_ON_HAND_CODE),
+      to: 1089,
+    },
+    sales: { type: "INCOME", is: coded("4000"), name: "Sales", description: "What customers pay you.", taxLine: "sales", code: 4000, to: 4099 },
+    shipping: { type: "INCOME", is: (a) => isRevenueCode(a.code) && /shipping|delivery/i.test(a.name), name: "Shipping Income", description: "", code: 4010, to: 4099, else: "sales" },
+    returns: {
+      type: "INCOME",
+      is: (a) => isRevenueCode(a.code) && /refund|return|discount/i.test(a.name),
+      name: "Returns & Discounts",
+      description: "Refunds and discounts given. It runs negative: it takes away from sales.",
+      taxLine: "returns",
+      code: 4050,
+      to: 4099,
+    },
+    tax: {
+      type: "LIABILITY",
+      is: named(/\bsales\b.*\btax/i),
+      name: "Sales Tax Payable",
+      description: "Sales tax collected from customers, owed to the state. Not income; paying it over isn't an expense.",
+      code: 2100,
+      to: 2199,
+    },
+    tips: {
+      type: "LIABILITY",
+      is: named(/\btips\b/i),
+      name: "Tips Payable",
+      description: "Tips collected for staff, until they are paid out. Not income.",
+      code: 2110,
+      to: 2199,
+    },
+    gift: {
+      type: "LIABILITY",
+      is: named(/\bgift ?(cards?|certificates?)\b/i),
+      name: "Gift Cards Outstanding",
+      description: "Gift cards sold and not spent yet. Income when one is used, not when it is sold.",
+      code: 2120,
+      to: 2199,
+    },
+    fees: { type: "EXPENSE", is: (a) => /\b(merchant|marketplace|(card|payment) processing)\b.*\bfees?\b/i.test(a.name) && !/payroll|loan/i.test(a.name), name: "Bank & Card Fees", description: "", code: 5900, to: 5900 },
+  };
+}
+
+export type SlotAccount = { slot: Slot; id: string | null; code: string; name: string; type: AccountType; description: string; taxLine: string | null };
+type Existing = { id: string; code: string; name: string; type: string; isArchived: boolean };
+
+/** The account this tool's entries already clear through, whatever it is called or coded by now. */
+export async function clearingAccountOf(db: TenantDb, tool: ToolDef): Promise<{ id: string; code: string; name: string } | null> {
+  const line = await db.journalLine.findFirst({
+    where: {
+      account: { type: "ASSET", isCash: false, isArchived: false, code: { gte: "1200", lte: "1499" } },
+      journalEntry: { clientReference: { startsWith: toolPrefix(tool.id) } },
+    },
+    select: { account: { select: { id: true, code: true, name: true } } },
+  });
+  return line?.account ?? null;
+}
+
+/**
+ * The account for each slot a file needs: the company's own, or one to add
+ * (`id` null). `salesId` is the person's pick of an income account for what
+ * was sold.
+ */
+export async function accountsFor(
+  db: TenantDb,
+  tool: ToolDef,
+  slots: Slot[],
+  salesId?: string | null
+): Promise<{ ok: true; accounts: Map<Slot, SlotAccount> } | { ok: false; error: string }> {
+  const all: Existing[] = await db.account.findMany({ select: { id: true, code: true, name: true, type: true, isArchived: true }, orderBy: { code: "asc" } });
+  const taken = new Set(all.map((a) => a.code));
+  const wants = wanted(tool);
+  const out = new Map<Slot, SlotAccount>();
+  const clearing = slots.includes("clearing") ? await clearingAccountOf(db, tool) : null;
+  if (salesId && !all.some((a) => a.id === salesId && a.type === "INCOME" && !a.isArchived)) {
+    return { ok: false, error: "The account picked for sales isn't an income account on your chart. Pick another." };
+  }
+  const use = (slot: Slot, a: Existing, taxLine: string | null = null) =>
+    out.set(slot, { slot, id: a.id, code: a.code, name: a.name, type: a.type as AccountType, description: "", taxLine });
+
+  let full: string | null = null;
+  const find = (slot: Slot): void => {
+    if (out.has(slot)) return;
+    const w = wants[slot];
+    const own =
+      (slot === "clearing" && clearing && all.find((a) => a.id === clearing.id)) ||
+      (slot === "sales" && salesId && all.find((a) => a.id === salesId)) ||
+      all.find((a) => a.type === w.type && !a.isArchived && w.is(a)) ||
+      // Fees go to 5900, which every chart has, when no account is for them alone.
+      (slot === "fees" && all.find((a) => a.code === "5900" && a.type === "EXPENSE" && !a.isArchived));
+    if (own) return void use(slot, own);
+    if (w.else) {
+      find(w.else);
+      const instead = out.get(w.else);
+      return void (instead && out.set(slot, { ...instead, slot }));
+    }
+    let code = w.code;
+    while (code <= w.to && (taken.has(String(code)) || isWiseAccountCode(String(code)))) code++;
+    // A range that is full starts again from its hundred.
+    if (code > w.to) for (code = Math.floor(w.code / 100) * 100 + 1; code < w.code && taken.has(String(code)); code++);
+    if (taken.has(String(code))) return void (full ??= w.name);
+    taken.add(String(code));
+    out.set(slot, { slot, id: null, code: String(code), name: w.name, type: w.type, description: w.description, taxLine: w.taxLine ?? null });
+  };
+  for (const s of slots) find(s);
+  if (full) return { ok: false, error: `There is no account code left to add ${full} at. Delete an account nothing uses, then import again.` };
+  return { ok: true, accounts: out };
+}

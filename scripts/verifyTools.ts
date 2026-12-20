@@ -1,0 +1,272 @@
+// Importing sales from the tools that take them: reading an export through a
+// column mapping, and booking it.
+//
+//   pnpm run verify:tools
+//
+// Every file here is made up: the layouts are the tools' own, the people and
+// amounts are not. Reading is pure and runs in CI's `check`; the import needs
+// a local database (CI's db-check has one). Workspaces are deleted afterwards.
+import { parseCsv } from "@/lib/csvImport";
+import { guessColumns, guessStatus, guessTreatment, toolOf, type ToolDef } from "@/lib/tools/formats";
+import { readSalesFile, toolCents, toolDay, type Choices, type Slot, type ToolFile } from "@/lib/tools/read";
+
+let pass = 0;
+let fail = 0;
+function check(name: string, ok: boolean, detail: unknown = "") {
+  if (ok) pass++;
+  else fail++;
+  console.log(`  ${ok ? "ok  " : "FAIL"} ${name}${ok || !detail ? "" : `\n       ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+}
+
+const csv = (...lines: string[]) => lines.join("\r\n");
+const tool = (id: string): ToolDef => toolOf(id)!;
+/** The file read, or a throw: for the cases that are about what it says. */
+function read(id: string, text: string, choices?: Choices): ToolFile {
+  const f = readSalesFile(tool(id), parseCsv(text), choices);
+  if (!f.ok) throw new Error(f.error);
+  return f;
+}
+/** What a whole file does to each account, debits positive. */
+function totals(f: ToolFile): Partial<Record<Slot, number>> {
+  const t: Partial<Record<Slot, number>> = {};
+  for (const e of f.entries) for (const [s, c] of Object.entries(e.amounts) as Array<[Slot, number]>) t[s] = (t[s] ?? 0) + c;
+  for (const k of Object.keys(t) as Slot[]) if (t[k] === 0) delete t[k];
+  return t;
+}
+const same = (a: Partial<Record<Slot, number>>, b: Partial<Record<Slot, number>>) =>
+  JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const balanced = (f: ToolFile) => f.entries.every((e) => Object.values(e.amounts).reduce((a, b) => a + b, 0) === 0);
+
+// A payments report as a tool with no known export writes one.
+const PAYMENTS = csv(
+  "Payment Date,Invoice #,Customer,Payment Method,Status,Subtotal,Discount,Tax,Tip,Processing Fee,Net",
+  "07/01/2026,1001,Ada Park,Credit Card,Paid,200.00,0.00,16.00,10.00,-6.85,219.15",
+  "07/02/2026,1002,Ben Ortiz,Credit Card,Paid,100.00,-10.00,7.20,0.00,-3.12,94.08",
+  "07/02/2026,1003,Cleo Marsh,Credit Card,Failed,50.00,0.00,4.00,0.00,0.00,54.00",
+  "07/05/2026,1001,Ada Park,Refund,Paid,-200.00,0.00,-16.00,0.00,0.00,-216.00",
+  "Total,,,,,150.00,-10.00,11.20,10.00,-9.97,151.23"
+);
+
+function pure() {
+  console.log("\n— amounts and dates —");
+  const money: Array<[string, number | null]> = [
+    ["$1,234.56", 123456], ["- $50.00", -5000], ["+ $25.00", 2500], ["$-1.00", -100], ["-$0.04", -4], ["(12.00)", -1200], ["($12.00)", -1200], ["\u22123.50", -350],
+    ["--", 0], ["", 0], [".5", 50], ["2.2999999999999998", 230], ["5.0000000000000001E-2", 5], ["USD 4.00", 400],
+    ["1.234", null], ["12,50", null], ["€5.00", null], ["£5.00", null], ["abc", null], ["--5", null], ["1E9", null],
+  ];
+  const off = money.filter(([raw, want]) => toolCents(raw) !== want);
+  check("US money in every way the tools write it, and nothing else", off.length === 0, off.map(([r]) => [r, toolCents(r)]));
+  const days: Array<[string, string | null]> = [
+    ["2026-12-01 09:14:22 -0500", "2026-12-01"], ["12/01/2026", "2026-12-01"], ["12/01/2026, 9:14 AM", "2026-12-01"], ["July 30, 2026", "2026-07-30"],
+    ["Dec 1, 2026 12:03:04 AM PST", "2026-12-01"], ["23-Aug-2026 09:34 PM EDT", "2026-08-23"], ["Mon, Dec 7, 2026", "2026-12-07"], ["2026-12-01T09:14:22", "2026-12-01"],
+    ["46357", "2026-12-01"], ["Feb 30, 2026", null], ["yesterday", null],
+  ];
+  const wrong = days.filter(([raw, want]) => (toolDay(raw)?.toISOString().slice(0, 10) ?? null) !== want);
+  check("dates in every way the tools write them", wrong.length === 0, wrong.map(([r]) => [r, toolDay(r)]));
+  check("a day-first date when the file says so", toolDay("02/07/2026", "dmy")?.toISOString().slice(0, 10) === "2026-07-02");
+
+  console.log("\n— what a word means —");
+  const types: Array<[string, string | null]> = [["Payout", "out"], ["Transfer to bank", "out"], ["Bank Transfer", null], ["Deposit", null], ["Subscription Payment", "sale"], ["Debt", "out"], ["Debit Card", "sale"], ["Account Hold", "out"], ["Payout Fee", "fee"], ["Cash", "cash"], ["Gift Card", "gift"], ["Refund", "sale"], ["Credit Card", "sale"], ["Visa", "sale"], ["Zephyr", null], ["", null]];
+  check("a payout is never a sale, and an unknown word is asked about", types.every(([v, is]) => guessTreatment(v) === is), types.map(([v]) => [v, guessTreatment(v)]));
+  const statuses: Array<[string, string | null]> = [["Paid", "in"], ["Completed", "in"], ["", "in"], ["Unpaid", "out"], ["Pending", "out"], ["Voided", "out"], ["Partially refunded", "in"], ["Partially paid", "out"], ["Partial", "out"], ["Lunar", null]];
+  check("only money received counts", statuses.every(([v, is]) => guessStatus(v) === is), statuses.map(([v]) => [v, guessStatus(v)]));
+  const g = guessColumns(["Client", "Total", "Tax", "Subtotal", "Paid On"]);
+  check("columns are guessed by heading: the sales before tax, and the total as the net", g.gross?.[0] === 3 && g.net?.[0] === 1 && g.tax?.[0] === 2 && g.date?.[0] === 4, g);
+
+  console.log("\n— a file with its columns picked by hand —");
+  const f = read("housecall", PAYMENTS);
+  check("every row adds up and balances", f.problems.length === 0 && f.entries.length === 3 && balanced(f), f.problems);
+  check(
+    "net to clearing, fees an expense, tax and tips owed, the refund a return",
+    same(totals(f), { clearing: 21915 + 9408 - 21600, fees: 685 + 312, returns: 1000 + 20000, sales: -20000 - 10000, tax: -1600 - 720 + 1600, tips: -1000 }),
+    totals(f)
+  );
+  check("the failed payment is left out and said, the totals line isn't a sale", f.leftOut.length === 1 && f.leftOut[0].why === "Failed" && f.leftOut[0].cents === 5400, f.leftOut);
+  check("a tool with no known export says so", !f.known);
+  const unsigned = read("housecall", PAYMENTS.replace(/,-(6\.85|3\.12),/g, ",$1,").replace("-10.00,7.20", "10.00,7.20"));
+  check("fees and discounts written without a minus read the same", unsigned.problems.length === 0 && same(totals(unsigned), totals(f)), totals(unsigned));
+
+  const inclusive = csv("Date,Amount,Sales Tax,Fee,Net Amount", "2026-07-01,108.00,8.00,3.43,104.57", "2026-07-02,54.00,4.00,1.87,52.13");
+  const inc = read("honeybook", inclusive);
+  check("a sales figure that already has the tax in it is seen from the net", inc.problems.length === 0 && inc.includes.tax && totals(inc).sales === -15000 && totals(inc).tax === -1200, totals(inc));
+  const noNet = csv("Date,Amount,Sales Tax,Fee", "2026-07-01,108.00,8.00,3.43");
+  const a = read("honeybook", noNet);
+  const b = read("honeybook", noNet, { includes: { tax: true } });
+  check("with no net the person says whether the tax is inside", a.asksIncludes && totals(a).sales === -10800 && totals(a).clearing === 11257 && totals(b).sales === -10000 && totals(b).clearing === 10457 && a.notes.some((n) => /no net/.test(n)), [totals(a), totals(b)]);
+
+  console.log("\n— files with no net —");
+  const unsignedBack = read("housecall", csv("Date,Type,Amount", "2026-07-01,Payment,100.00", "2026-07-02,Refund,40.00", "2026-07-02,Processing Fee,3.00"));
+  check("refunds and fees written without a minus are money out, and it is said", same(totals(unsignedBack), { clearing: 5700, sales: -10000, returns: 4000, fees: 300 }) && unsignedBack.notes.some((n) => /no minus/.test(n)), totals(unsignedBack));
+  const mirror = read("housecall", csv("Date,Amount,Discount,Fee", "2026-07-01,100.00,10.00,-3.00", "2026-07-02,-100.00,-10.00,3.00"));
+  check("a refund gives its discount and its fee back, and leaves nothing behind", same(totals(mirror), { sales: -10000, returns: 10000 }), totals(mirror));
+  const spent = read("paypal", csv("Date,Type,Amount", "2026-07-01,PreApproved Payment Bill User Payment,-54.99", "2026-07-01,Payment,10.00"));
+  check("money spent from a balance isn't a refund, with or without a known export", spent.entries.length === 1 && /money you spent/.test(spent.leftOut[0]?.why ?? ""), spent.leftOut);
+  const gone = csv("Date,Status,Amount", "2026-07-01,Refunded,100.00");
+  check("a sale marked refunded is asked about when the file shows no refund", read("clover", gone).statuses[0].is === null && read("clover", csv("Date,Status,Amount,Refund Amount", "2026-07-01,Refunded,100.00,100.00")).problems.length === 0);
+  const notCash = read("housecall", csv("Date,Payment Method,Amount,Fee,Net", "2026-07-01,Cash,100.00,0.00,0.00", "2026-07-01,Visa,50.00,1.50,48.50"));
+  check("a cash sale with nothing in its net still adds up", notCash.problems.length === 0 && same(totals(notCash), { cash: 10000, clearing: 4850, fees: 150, sales: -15000 }), [notCash.problems, totals(notCash)]);
+  const given = read("paypal", csv("Date,Type,Gross,Sales Tax,Fee,Net", "2026-07-01,Payment,108.00,8.00,-3.00,105.00", "2026-07-02,Payment Refund,-108.00,8.00,3.00,-105.00"), { includes: { tax: true } });
+  check("a refund's tax goes back whichever way it is signed", same(totals(given), { sales: -10000, returns: 10000 }), totals(given));
+
+  console.log("\n— refusals —");
+  const ranOn = read("housecall", csv("Date,Customer,Amount", "2026-07-01,Ada,10.00", '2026-07-02,"27in Monitor,20.00', "2026-07-03,Cleo,30.00", "2026-07-04,Dov,40.00"));
+  check("a quote never closed is named, not its rows lost", ranOn.problems.some((p) => /row 2 .*line up/.test(p) || /line up.*row 2/.test(p)), ranOn.problems);
+  check("…and so is a comma that moved the cells along", read("housecall", csv("Date,Customer,Amount", "2026-07-01,Smith,120,5.00")).problems.some((p) => /line up/.test(p)));
+  check("a number that only looks like a rounded one is an ID", read("housecall", csv("Date,Transaction ID,Amount", "2026-07-01,4e81207,10.00")).problems.length === 0);
+  const short = read("housecall", PAYMENTS.replace("219.15", "218.15"));
+  check("a row that doesn't add up to the file's net stops the import and is named", short.problems.length === 1 && /A row doesn't add up/.test(short.problems[0]) && /row 1 \(2026-07-01, 1001\) comes to \$219\.15, the file says \$218\.15/.test(short.problems[0]), short.problems);
+  const euro = read("housecall", csv("Date,Amount,Currency", "2026-07-01,10.00,USD", "2026-07-02,12.00,EUR"));
+  check("a row in another currency stops it and is named", euro.problems.some((p) => /row 2 \(2026-07-02\): EUR/.test(p)), euro.problems);
+  check("…but not one that is left out anyway", read("housecall", csv("Date,Type,Amount,Currency", "2026-07-01,Payment,10.00,USD", "2026-07-02,Payout,-12.00,EUR")).problems.length === 0);
+  const ask = read("housecall", csv("Date,Type,Amount", "2026-07-01,Zephyr,10.00"));
+  check("a type nobody knows is asked about", ask.types[0].is === null && ask.problems.some((p) => /“Zephyr”/.test(p)), ask.problems);
+  check("…and the answer is used", read("housecall", csv("Date,Type,Amount", "2026-07-01,Zephyr,10.00", "2026-07-01,Payment,5.00"), { types: { Zephyr: "fee" } }).problems.length === 0);
+  check("a type named like an object's own word is still asked about", read("housecall", csv("Date,Type,Amount", "2026-07-01,constructor,10.00")).types[0].is === null);
+  const rounded = read("housecall", csv("Date,Transaction ID,Amount", "2026-07-01,1.9044E+18,10.00"));
+  check("numbers a spreadsheet rounded are refused", rounded.problems.some((p) => /rounded by a spreadsheet/.test(p)), rounded.problems);
+  check("an amount that isn't one is named", read("housecall", csv("Date,Amount", "2026-07-01,ten")).problems.some((p) => /Amount is “ten”/.test(p)));
+  check("dates read two ways are refused", read("housecall", csv("Date,Amount", "13/07/2026,1.00", "07/14/2026,1.00")).problems.some((p) => /day first/.test(p)));
+  const mixed = read("housecall", csv("Date,Amount", "13/07/2026,1.00", "02/07/2026,1.00"));
+  check("…and a file of day-first dates reads day first", mixed.entries[1].date.toISOString().slice(0, 10) === "2026-07-02");
+  check("no date or sales column is asked for", read("housecall", csv("When,How much", "2026-07-01,1.00")).problems.length === 2);
+  check("one column can't be two amounts", read("housecall", csv("Date,Amount", "2026-07-01,1.00"), { columns: { date: [0], gross: [1], tax: [1] } }).problems.some((p) => /picked for two things/.test(p)));
+  check("a column that isn't in the file is ignored", read("housecall", csv("Date,Amount", "2026-07-01,1.00"), { columns: { date: [0], gross: [1], tax: [99] } }).problems.length === 0);
+  check("a file with nothing to read says so", !readSalesFile(tool("housecall"), []).ok && !readSalesFile(tool("housecall"), [["Date", "Amount"]]).ok);
+
+  console.log("\n— the same row, again —");
+  const refs = (x: ToolFile) => x.entries.map((e) => e.reference);
+  check("a file read twice has the same references", JSON.stringify(refs(read("housecall", PAYMENTS))) === JSON.stringify(refs(f)) && refs(f).every((r) => /^tool:housecall:[0-9a-f]{8}:[0-9a-f]{20}:[0-9a-f]{20}$/.test(r)));
+  const twins = read("housecall", csv("Date,Amount", "2026-07-01,5.00", "2026-07-01,5.00"));
+  check("two sales exactly alike are two", new Set(refs(twins)).size === 2);
+  const renamed = read("housecall", PAYMENTS.replace(/Ada Park/g, "Ada Park-Lee"));
+  check("a customer renamed since doesn't make a new sale", JSON.stringify(refs(renamed)) === JSON.stringify(refs(f)));
+  const tipped = read("housecall", PAYMENTS.replace("7.20,0.00,-3.12,94.08", "7.20,5.00,-3.12,99.08"));
+  check("a tip added since is the same row with other figures", tipped.entries[1].rowKey === f.entries[1].rowKey && tipped.entries[1].reference !== f.entries[1].reference);
+}
+
+const SLUG = "zz-verify-tools";
+const OWNER = "zz-verify-tools@example.com";
+const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
+
+async function withDatabase() {
+  if (!local()) {
+    console.log("\n— database: skipped (APP_DATABASE_URL isn't local) —");
+    return;
+  }
+  const { assertLocalDatabase } = await import("./localOnly");
+  await assertLocalDatabase("verify:tools");
+  const { systemDb, workspaceDb } = await import("@/lib/db");
+  const { createWorkspace } = await import("@/lib/workspaces");
+  const { importToolFile, removeToolEntries, toolRows } = await import("@/lib/tools/write");
+  const { importedTools } = await import("@/lib/tools/status");
+  const { profitAndLoss, trialBalance } = await import("@/lib/reports");
+  const { closeBooks } = await import("@/lib/lock");
+  const { reverseEntry } = await import("@/lib/journalEdits");
+  const { withSyncLock } = await import("@/lib/syncWorkspace");
+  const { endOfDay } = await import("@/lib/period");
+
+  const cleanup = async () => {
+    for (const w of await systemDb.workspace.findMany({ where: { slug: { startsWith: SLUG } } })) {
+      await workspaceDb(w.id).journalLine.deleteMany({});
+      await systemDb.workspace.delete({ where: { id: w.id } });
+    }
+    await systemDb.user.deleteMany({ where: { email: OWNER } });
+  };
+  await cleanup();
+  const input = (text: string, name = "payments.csv") => ({ name, bytes: new TextEncoder().encode(text) });
+  try {
+    const ws = await createWorkspace({ slug: SLUG, name: "Verify Tools", ownerEmail: OWNER, profile: { entityType: "LLC_SINGLE", industry: "RESTAURANT" } });
+    const db = workspaceDb(ws.id);
+    const hcp = tool("housecall");
+    const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
+    const balanceOf = async (code: string) => {
+      const s = await db.journalLine.aggregate({ where: { account: { code } }, _sum: { debitCents: true, creditCents: true } });
+      return Number(s._sum.debitCents ?? 0) - Number(s._sum.creditCents ?? 0);
+    };
+
+    check("a tab-separated file with commas in it is read by its tabs", toolRows(input("Date\tCustomer\tAmount\nJul 1, 2026\tDoe, Jane\t1,200.00\n", "sales.tsv"))[1].join("|") === "Jul 1, 2026|Doe, Jane|1,200.00");
+
+    console.log("\n— database: looking first —");
+    const before = await db.account.count();
+    const look = await importToolFile(db, hcp, input(PAYMENTS), false);
+    check("the preview says what each account would get, with the company's own tax and tips accounts", look.ok && !look.imported && look.entries === 3 && ["2100", "2110"].every((c) => look.accounts.some((a) => a.code === c && !a.isNew)) && look.accounts.filter((a) => a.isNew).map((a) => a.name).sort().join() === "Housecall Pro Clearing,Returns & Discounts", look);
+    check("…and writes nothing", (await db.account.count()) === before && (await db.journalEntry.count()) === 0);
+
+    console.log("\n— database: the import —");
+    const done = await importToolFile(db, hcp, input(PAYMENTS), true);
+    const clearing = await db.account.findFirstOrThrow({ where: { name: "Housecall Pro Clearing" } });
+    check("the clearing account is a current asset that isn't a bank", done.ok && done.imported && clearing.code === "1210" && clearing.type === "ASSET" && !clearing.isCash, done);
+    check("the books balance, and clearing holds what the tool still owes", (await trialBalance(db, endOfDay(day("2026-12-31")))).balanced && (await balanceOf("1210")) === 9723, await balanceOf("1210"));
+    const pnl = await profitAndLoss(db, day("2026-07-01"), endOfDay(day("2026-07-31")));
+    check("income is sales less what was given back; tax and tips are in neither it nor the costs", pnl.income.reduce((n, r) => n + r.amountCents, 0) === 30000 - 21000 && pnl.expense.reduce((n, r) => n + r.amountCents, 0) === 997 && (await balanceOf("2110")) === -1000 && (await balanceOf("2100")) === -720, pnl);
+
+    console.log("\n— database: importing again —");
+    const again = await importToolFile(db, hcp, input(PAYMENTS), true);
+    check("the same file adds nothing", again.ok && again.entries === 0 && again.alreadyThere === 3 && (await db.journalEntry.count()) === 3, again);
+    const longer = PAYMENTS.replace("Total,", "07/08/2026,1004,Dov Lind,Credit Card,Paid,40.00,0.00,3.20,0.00,-1.55,41.65\r\nTotal,");
+    const more = await importToolFile(db, hcp, input(longer), true);
+    check("a file that overlaps adds only what is new", more.ok && more.entries === 1 && more.alreadyThere === 3 && (await db.journalEntry.count()) === 4, more);
+    const refundLater = csv(PAYMENTS.split("\r\n")[0], "07/09/2026,1004,Dov Lind,Refund,Paid,-40.00,0.00,-3.20,0.00,0.00,-43.20");
+    const back = await importToolFile(db, hcp, input(refundLater), true);
+    check("a later refund of an invoice already imported is a new row, not a changed one", back.ok && back.entries === 1, back);
+    await db.account.update({ where: { id: clearing.id }, data: { name: "Jobs money on its way", code: "1250" } });
+    const renamed = await importToolFile(db, hcp, input(longer.replace("07/08/2026,1004", "07/08/2026,1005")), false);
+    check("a clearing account renamed and recoded since is still the one used", renamed.ok && renamed.accounts.some((a) => a.slot === "clearing" && a.code === "1250" && !a.isNew), renamed);
+    const changed = await importToolFile(db, hcp, input(longer.replace("7.20,0.00,-3.12,94.08", "7.20,5.00,-3.12,99.08")), true);
+    check("a sale whose figures changed is refused rather than counted twice", !changed.ok && /imported before with other figures \(2026-07-02\)/.test(changed.error) && (await db.journalEntry.count()) === 5, changed);
+
+    const guess = readSalesFile(hcp, parseCsv(longer));
+    const byDay = await importToolFile(db, hcp, { ...input(longer), choices: { columns: { ...(guess.ok ? guess.mapping : {}), id: [] } } }, true);
+    check("the same file with another number column picked is refused, not booked twice", !byDay.ok && /another date or number column/.test(byDay.error) && (await db.journalEntry.count()) === 5, byDay);
+
+    console.log("\n— database: taking it back —");
+    const first = await db.journalEntry.findFirstOrThrow({ where: { memo: { contains: "Ada Park" }, date: day("2026-07-01") } });
+    check("an imported entry can be reversed like any other", (await reverseEntry(db, first.id)).ok);
+    const removed = await removeToolEntries(db, hcp, day("2026-07-01"), day("2026-07-02"));
+    check("the days asked for are removed, and a reversed entry is left with its reversal", removed.ok && removed.removed === 1 && removed.reversed === 1, removed);
+    const both = longer.replace("7.20,0.00,-3.12,94.08", "7.20,5.00,-3.12,99.08");
+    const anew = await importToolFile(db, hcp, input(both), true);
+    check("the changed file then comes in", anew.ok && anew.entries === 1, anew);
+    const tipped = await importToolFile(db, hcp, input(both.replace("200.00,0.00,16.00,10.00,-6.85,219.15", "200.00,0.00,16.00,12.00,-6.85,221.15")), false);
+    check("a sale reversed by hand can come in again with other figures", tipped.ok && tipped.entries === 1 && tipped.problems.length === 0, tipped);
+    check("a day with nothing from that tool says so", !(await removeToolEntries(db, hcp, day("2025-01-01"), day("2025-01-31"))).ok);
+    const so = await importedTools(db);
+    check("what has been imported is listed", so.length === 1 && so[0].tool.id === "housecall" && so[0].entries === 5 && so[0].from.toISOString().slice(0, 10) === "2026-07-01" && so[0].to.toISOString().slice(0, 10) === "2026-07-09", so);
+
+    console.log("\n— database: refusals —");
+    const short = await importToolFile(db, hcp, input(PAYMENTS.replace("219.15", "218.15").replace(/1001/g, "2001")), true);
+    check("a file that doesn't add up writes nothing", !short.ok && /add up/.test(short.error) && (await db.journalEntry.count({ where: { reversesId: null } })) === 5, short);
+    const beside = await withSyncLock(db, () => importToolFile(db, hcp, input(longer), true));
+    check("an import beside a sync is refused", !beside.busy && !beside.value.ok && /another import/.test(beside.value.error));
+    const ahead = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
+    const future = await importToolFile(db, hcp, input(csv("Date,Amount", `${ahead},10.00`)), true);
+    check("a sale dated ahead is refused", !future.ok && /future/.test(future.error), future);
+    const expense = await db.account.findFirstOrThrow({ where: { type: "EXPENSE" } });
+    check("sales can only go to an income account", !(await importToolFile(db, hcp, { ...input(longer), salesId: expense.id }, false)).ok);
+    const catering = await db.account.findFirstOrThrow({ where: { code: "4020" } });
+    const picked = await importToolFile(db, hcp, { ...input(longer.replace("07/08/2026,1004", "07/08/2026,1006")), salesId: catering.id }, false);
+    check("…the one picked is used", picked.ok && picked.accounts.some((a) => a.slot === "sales" && a.code === "4020"), picked);
+    check("a PDF is told to be exported as CSV", await importToolFile(db, hcp, input("%PDF-1.4", "report.pdf"), false).then((r) => !r.ok && /Export it as CSV/.test(r.error)));
+    check("the books are closed", (await closeBooks(db, day("2026-07-31"))).ok);
+    const closed = await importToolFile(db, hcp, input(longer.replace("7.20,0.00,-3.12,94.08", "7.20,5.00,-3.12,99.08").replace("07/08/2026,1004", "07/08/2026,1007")), true);
+    check("nothing new goes into closed books", !closed.ok && /closed/i.test(closed.error), closed);
+    check("…nor comes out of them", await removeToolEntries(db, hcp, day("2026-07-01"), day("2026-07-31")).then((r) => !r.ok && /closed/i.test(r.error)));
+    const past = await importToolFile(db, hcp, input(longer.replace("7.20,0.00,-3.12,94.08", "7.20,5.00,-3.12,99.08").replace("Total,", "08/01/2026,1010,Eve Ruiz,Credit Card,Paid,10.00,0.00,0.80,0.00,-0.50,10.30\r\nTotal,")), true);
+    check("…but a file whose closed days are already in adds what comes after", past.ok && past.entries === 1, past);
+  } finally {
+    await cleanup();
+  }
+}
+
+Promise.resolve()
+  .then(pure)
+  .then(withDatabase)
+  .catch((e) => {
+    console.error(e);
+    fail++;
+  })
+  .finally(async () => {
+    console.log(`\n${pass} passed, ${fail} failed`);
+    if (local()) await (await import("@/lib/db")).systemDb.$disconnect().catch(() => {});
+    process.exit(fail ? 1 : 0);
+  });

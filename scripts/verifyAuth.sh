@@ -433,6 +433,7 @@ check "the year-end package is refused" "$(demo "$B/api/export/year-end?year=all
 check "a statement upload is refused" "$(demo -H "origin: $B" -X POST -F accountId=x -F "file=@/dev/null;filename=a.csv" "$B/api/statements")" "401"
 check "a receipt upload is refused" "$(demo -H "origin: $B" -X POST -F transactionId=x -F "file=@/dev/null;filename=a.pdf" "$B/api/documents")" "401"
 check "a QuickBooks import is refused" "$(demo -H "origin: $B" -X POST -F "journal=@/dev/null;filename=j.xlsx" "$B/api/quickbooks")" "401"
+check "a sales import is refused" "$(demo -H "origin: $B" -X POST -F tool=square -F "file=@/dev/null;filename=s.csv" "$B/api/imports")" "401"
 check "a new company needs an account: out of the demo" "$(goes -H 'cookie: rbk_demo=1' "$B/companies/new")" "-> /demo?exit"
 check "…and so does everything else that asks who you are" "$(goes -H 'cookie: rbk_demo=1' "$B/welcome")" "-> /login"
 check "leaving clears the cookie" "$(curl -s -o /dev/null -b "$TMP/demo" -c "$TMP/demo" -w '%{http_code} %{redirect_url}' "$B/demo?exit") $(grep -c 'rbk_demo' "$TMP/demo")" "303 $B/login 0"

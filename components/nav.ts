@@ -17,6 +17,7 @@ import {
   Rows3,
   type LucideIcon,
   History,
+  Store,
 } from "lucide-react";
 
 // `keywords` are the other words someone types for a page in the ⌘K palette
@@ -43,6 +44,12 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["entries", "journal entry", "debits", "credits"],
       },
       { href: "/accounts", label: "Chart of accounts", icon: ListTree, keywords: ["coa", "accounts"] },
+      {
+        href: "/imports",
+        label: "Import sales",
+        icon: Store,
+        keywords: ["square", "stripe", "shopify", "paypal", "clover", "toast", "etsy", "amazon", "venmo", "csv", "upload"],
+      },
     ],
   },
   {

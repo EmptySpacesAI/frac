@@ -1,0 +1,263 @@
+import type { WorkspaceDb } from "@/lib/db";
+import { NORMAL_BALANCE } from "@/lib/accounts";
+import { decodeStatement, parseCsv } from "@/lib/csvImport";
+import { createJournalEntry } from "@/lib/journal";
+import { lockError } from "@/lib/lock";
+import { manualDateError } from "@/lib/manual";
+import { fail, Refused } from "@/lib/result";
+import { withSyncLock } from "@/lib/syncWorkspace";
+import { accountsFor, type SlotAccount } from "@/lib/tools/accounts";
+import type { ToolDef } from "@/lib/tools/formats";
+import { MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
+import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
+
+// Books a sales tool's export (lib/tools/read.ts) as journal entries, one a
+// sale, against the tool's own clearing account. They are entries, not bank
+// rows: the bank's side is the payout, which the bank's feed or statement
+// brings, and which belongs on the same clearing account (lib/tools/deposits.ts).
+
+export const MAX_TOOL_FILE_BYTES = 10 * 1024 * 1024;
+/** Entries written per database transaction, as a ledger import has (lib/quickbooksImport.ts). */
+const BATCH = 100;
+const WRITE_WAIT = { maxWait: 10_000, timeout: 30_000 };
+/** Room above the row limit for a title and a glossary over the headings. */
+const READ_ROWS = MAX_TOOL_ROWS + 100;
+
+export type ToolImportInput = { name: string; bytes: Uint8Array; choices?: Choices; salesId?: string | null };
+
+export type ToolPreview = Omit<ToolFile, "entries"> & {
+  imported: boolean;
+  /** Sales this import would book, or did. */
+  entries: number;
+  alreadyThere: number;
+  from: string | null;
+  to: string | null;
+  /** What each account gets, debits positive. */
+  accounts: Array<{ slot: Slot; code: string; name: string; isNew: boolean; cents: number }>;
+};
+export type ToolImportResult = ToolPreview | { ok: false; error: string; partial?: { entries: number } };
+
+/** A file's rows, whichever of the two it is. */
+export function toolRows(file: { name: string; bytes: Uint8Array }): string[][] {
+  if (looksLikeXlsx(file.bytes)) {
+    try {
+      return readXlsx(file.bytes, READ_ROWS);
+    } catch (e) {
+      if (e instanceof NotASpreadsheet) throw new Refused(`${file.name} couldn't be read as an Excel file. Export it again, or as CSV.`);
+      throw e;
+    }
+  }
+  if (/\.(xls|pdf|zip|numbers)$/i.test(file.name)) throw new Refused(`${file.name} is a .${file.name.split(".").pop()!.toLowerCase()} file. Export it as CSV or .xlsx.`);
+  const text = decodeStatement(file.bytes);
+  // Tab-separated exports are read as they are: no field of theirs is quoted
+  // around a tab. Told by the tabs alone, as their amounts and dates have commas.
+  const top = text.slice(0, 20_000).split(/\r\n|\r|\n/).filter((l) => l.trim() !== "").slice(0, 40);
+  if (top.filter((l) => l.includes("\t")).length > top.length / 2) {
+    return text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).slice(0, READ_ROWS + 1).map((l) => l.split("\t")).filter((r) => r.some((c) => c.trim() !== ""));
+  }
+  return parseCsv(text, READ_ROWS);
+}
+
+/** Previews (`write: false`) or books one export. Safe to run again, and with files that overlap: a row already imported is skipped. */
+export async function importToolFile(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput, write: boolean): Promise<ToolImportResult> {
+  try {
+    if (!write) return await importNow(db, tool, input, false);
+    const locked = await withSyncLock(db, () => importNow(db, tool, input, true));
+    return locked.busy ? { ok: false, error: "A sync or another import is running for this company. Try again in a minute." } : locked.value;
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput, write: boolean): Promise<ToolImportResult> {
+  const file = readSalesFile(tool, toolRows(input), input.choices);
+  if (!file.ok) return file;
+  const { entries: planned, ...shown } = file;
+  const days = planned.map((e) => e.date.getTime());
+  const first = days.length ? new Date(days.reduce((a, b) => Math.min(a, b))) : null;
+  const last = days.length ? new Date(days.reduce((a, b) => Math.max(a, b))) : null;
+  const problems = [...file.problems];
+  for (const d of [first, last]) {
+    const wrong = d && manualDateError(d);
+    if (wrong && d) problems.push(`The file runs to ${isoDay(d)}. ${wrong}`);
+  }
+
+  const { fresh, alreadyThere, changed, otherwise } = first && last ? await sortOut(db, tool, planned, first, last) : { fresh: [], alreadyThere: 0, changed: [], otherwise: [] };
+  if (otherwise.length) {
+    const days = otherwise.map(isoDay).sort();
+    problems.push(
+      `Sales from ${tool.name} between ${days[0]} and ${days[days.length - 1]} were imported before from another report, or with another date or number column picked. Importing this file too would count them twice. Remove what was imported for those days below, or export only the days after.`
+    );
+  }
+  if (changed.length) {
+    const days = changed.map((c) => isoDay(c.date)).sort();
+    problems.push(
+      `${changed.length === 1 ? "One sale was" : `${changed.length.toLocaleString("en-US")} sales were`} imported before with other figures (${[...new Set(days)].slice(0, 6).join(", ")}${new Set(days).size > 6 ? "…" : ""}): a tip, a refund or a fee has changed since, another choice was made on this screen, or this file leaves some of that day's rows out. Importing them again would count them twice. Remove what was imported from ${days[0]} to ${days[days.length - 1]} below, then import this file.`
+    );
+  }
+  const firstFresh = fresh.reduce<Date | null>((d, e) => (d && d <= e.date ? d : e.date), null);
+  const locked = firstFresh ? await lockError(db, firstFresh) : null;
+  if (locked) problems.push(locked);
+
+  const slots = [...new Set(fresh.flatMap((e) => Object.keys(e.amounts) as Slot[]))];
+  const found = await accountsFor(db, tool, slots, input.salesId);
+  if (!found.ok) return found;
+  const totals = new Map<Slot, number>();
+  for (const e of fresh) for (const [slot, cents] of Object.entries(e.amounts) as Array<[Slot, number]>) totals.set(slot, (totals.get(slot) ?? 0) + cents);
+
+  const preview: ToolPreview = {
+    ...shown,
+    problems,
+    imported: false,
+    entries: fresh.length,
+    alreadyThere,
+    from: first && isoDay(first),
+    to: last && isoDay(last),
+    accounts: ORDER.filter((s) => totals.has(s)).map((slot) => {
+      const a = found.accounts.get(slot)!;
+      return { slot, code: a.code, name: a.name, isNew: a.id === null, cents: totals.get(slot)! };
+    }),
+  };
+  if (!write) return preview;
+  if (problems.length) return { ok: false, error: problems[0] };
+  if (!firstFresh) return { ...preview, imported: true };
+  return book(db, tool, fresh, firstFresh, found.accounts, preview);
+}
+
+const ORDER: Slot[] = ["sales", "shipping", "returns", "tax", "tips", "gift", "fees", "cash", "clearing"];
+
+/**
+ * Which planned entries are new, which are in the books already, which are
+ * there with other figures, and the days that were imported from a file read
+ * by other columns (`otherwise`), where none of that can be told.
+ */
+async function sortOut(db: WorkspaceDb, tool: ToolDef, planned: PlannedEntry[], first: Date, last: Date) {
+  const booked = await db.journalEntry.findMany({
+    where: { clientReference: { startsWith: toolPrefix(tool.id) }, date: { gte: first, lte: last } },
+    select: { clientReference: true, date: true, reversedBy: { select: { id: true } } },
+  });
+  const there = new Set(booked.map((e) => e.clientReference!));
+  const inFile = new Set(planned.map((e) => e.reference));
+  // One reversed since counts for nothing: its row, with other figures now, is new.
+  const standing = booked.filter((e) => !e.reversedBy);
+  // "tool:<id>:<read by>", then the row it is.
+  const start = (ref: string, parts: number) => ref.split(":").slice(0, parts).join(":");
+  const readBy = new Set(planned.map((e) => start(e.reference, 3)));
+  const otherwise = standing.filter((e) => !readBy.has(start(e.clientReference!, 3))).map((e) => e.date);
+  // A row that is in the books and no longer in the file as it was: its key,
+  // if this file has that row too, is a sale whose figures changed. Two rows
+  // can share a key (a sale and its refund, the same order and day), so a key
+  // whose booked rows are all still here is only another row of it.
+  const stale = new Set(standing.filter((e) => !inFile.has(e.clientReference!)).map((e) => start(e.clientReference!, 4)));
+  const absent = planned.filter((e) => !there.has(e.reference));
+  return {
+    alreadyThere: planned.length - absent.length,
+    changed: absent.filter((e) => stale.has(e.rowKey)),
+    fresh: absent.filter((e) => !stale.has(e.rowKey)),
+    otherwise,
+  };
+}
+
+async function book(
+  db: WorkspaceDb,
+  tool: ToolDef,
+  fresh: PlannedEntry[],
+  firstFresh: Date,
+  accounts: Map<Slot, SlotAccount>,
+  preview: ToolPreview
+): Promise<ToolImportResult> {
+  // The accounts first, on their own: a code taken since refuses the import before any entry lands.
+  const creating = [...new Map([...accounts.values()].filter((a) => a.id === null).map((a) => [a.code, a])).values()];
+  if (creating.length) {
+    await db.$tx(async (tx) => {
+      const { count } = await tx.account.createMany({
+        data: creating.map((a) => ({ code: a.code, name: a.name, type: a.type, normalBalance: NORMAL_BALANCE[a.type], description: a.description, taxLine: a.taxLine, isCash: a.slot === "cash" })),
+        skipDuplicates: true,
+      });
+      if (count !== creating.length) throw new Refused("The chart of accounts changed while this was being imported. Nothing was imported; try again.");
+    }, WRITE_WAIT);
+  }
+  const made = await db.account.findMany({ where: { code: { in: creating.map((a) => a.code) } }, select: { id: true, code: true } });
+  const idOf = (slot: Slot) => {
+    const a = accounts.get(slot)!;
+    return a.id ?? made.find((m) => m.code === a.code)!.id;
+  };
+  let landed = 0;
+  try {
+    for (let i = 0; i < fresh.length; i += BATCH) {
+      const batch = fresh.slice(i, i + BATCH);
+      await db.$tx(async (tx) => {
+        // Closed while this ran: the rest stays out, and says so.
+        const locked = await lockError(tx, firstFresh);
+        if (locked) throw new Refused(locked);
+        for (const e of batch) {
+          // Two slots can be one account (no shipping account of its own): one line.
+          const byAccount = new Map<string, number>();
+          for (const [slot, cents] of Object.entries(e.amounts) as Array<[Slot, number]>) byAccount.set(idOf(slot), (byAccount.get(idOf(slot)) ?? 0) + cents);
+          const lines = [...byAccount].filter(([, cents]) => cents !== 0);
+          if (lines.length < 2) continue;
+          await createJournalEntry(
+            {
+              date: e.date,
+              memo: e.memo,
+              clientReference: e.reference,
+              lines: lines.map(([accountId, cents]) => ({ accountId, debitCents: Math.max(cents, 0), creditCents: Math.max(-cents, 0) })),
+            },
+            tx
+          );
+        }
+      }, WRITE_WAIT);
+      landed += batch.length;
+    }
+  } catch (e) {
+    if (landed === 0) throw e;
+    if (!(e instanceof Refused)) console.error("[tools]", e);
+    return {
+      ok: false,
+      error: `${e instanceof Refused ? e.message : "The import stopped partway."} ${landed.toLocaleString("en-US")} of ${fresh.length.toLocaleString("en-US")} were imported from ${tool.name} before it stopped. Import the same file again to bring in the rest.`,
+      partial: { entries: landed },
+    };
+  }
+  return { ...preview, imported: true };
+}
+
+/**
+ * Takes back what was imported from a tool between two days, so a file whose
+ * figures have changed can be brought in again. Only entries an import made,
+ * only outside the closed period, and not one that has been reversed since:
+ * its reversal would be left standing alone.
+ */
+export async function removeToolEntries(
+  db: WorkspaceDb,
+  tool: ToolDef,
+  from: Date,
+  to: Date
+): Promise<{ ok: true; removed: number; reversed: number } | { ok: false; error: string }> {
+  try {
+    const done = await withSyncLock(db, async () => {
+      const where = { clientReference: { startsWith: toolPrefix(tool.id) }, date: { gte: from, lte: to } };
+      const oldest = await db.journalEntry.findFirst({ where, orderBy: { date: "asc" }, select: { date: true } });
+      if (!oldest) throw new Refused(`Nothing was imported from ${tool.name} between ${isoDay(from)} and ${isoDay(to)}.`);
+      const reversed = await db.journalEntry.count({ where: { ...where, reversedBy: { isNot: null } } });
+      let removed = 0;
+      for (;;) {
+        const n = await db.$tx(async (tx) => {
+          const locked = await lockError(tx, oldest.date);
+          if (locked) throw new Refused(locked);
+          const ids = (await tx.journalEntry.findMany({ where: { ...where, reversedBy: { is: null } }, select: { id: true }, take: 1000 })).map((e) => e.id);
+          if (ids.length === 0) return 0;
+          return (await tx.journalEntry.deleteMany({ where: { id: { in: ids }, reversedBy: { is: null } } })).count;
+        }, WRITE_WAIT);
+        removed += n;
+        if (n === 0) break;
+      }
+      return { removed, reversed };
+    });
+    if (done.busy) return { ok: false, error: "A sync or another import is running for this company. Try again in a minute." };
+    return { ok: true, ...done.value };
+  } catch (e) {
+    return fail(e);
+  }
+}

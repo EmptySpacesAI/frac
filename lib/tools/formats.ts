@@ -1,0 +1,204 @@
+// What a sales or payroll tool's export can hold, and which tools there are.
+// Pure and client-safe: the import screen reads its tools, its column roles
+// and its guesses from here (no server imports).
+import type { Preset } from "@/lib/tools/presets";
+import { PRESETS } from "@/lib/tools/presets";
+
+export type ToolKind = "sales" | "payroll";
+
+/** What a column of a sales export is. */
+export const SALES_ROLES = {
+  date: { label: "Date", hint: "The day the customer paid.", money: false },
+  id: { label: "Transaction or invoice number", hint: "Lets a row that changed since the last import be caught.", money: false },
+  description: { label: "Description", hint: "A customer, an item or a note, for the entry's memo.", money: false },
+  type: { label: "Type", hint: "Says a sale from a payout, a fee or a transfer.", money: false },
+  status: { label: "Status", hint: "Says a paid row from a failed or pending one.", money: false },
+  currency: { label: "Currency", hint: "Only US dollar rows can be imported.", money: false },
+  gross: { label: "Sales", hint: "What was sold, before anything is taken off.", money: true },
+  discounts: { label: "Discounts", hint: "", money: true },
+  refunds: { label: "Refunds in the same row", hint: "A refund on a row of its own needs no column.", money: true },
+  shipping: { label: "Shipping charged", hint: "", money: true },
+  tax: { label: "Sales tax", hint: "Owed to the state, not income.", money: true },
+  tips: { label: "Tips", hint: "Owed to staff, not income.", money: true },
+  giftSold: { label: "Gift cards sold", hint: "Owed as goods until it is spent.", money: true },
+  fees: { label: "Fees", hint: "What the tool kept.", money: true },
+  cash: { label: "Taken in cash or by check", hint: "Never in the tool's payout.", money: true },
+  giftUsed: { label: "Paid with a gift card", hint: "Never in the tool's payout.", money: true },
+  net: { label: "Net or payout", hint: "What is left for you. Every row is checked against it.", money: true },
+} as const;
+export type SalesRole = keyof typeof SALES_ROLES;
+export const SALES_ROLE_KEYS = Object.keys(SALES_ROLES) as SalesRole[];
+
+/** Every role a file's column can have, whatever its kind. */
+export type Role = SalesRole;
+export const ROLE_KEYS: Role[] = SALES_ROLE_KEYS;
+
+export function rolesOf(kind: ToolKind): Array<{ role: Role; label: string; hint: string; money: boolean }> {
+  return kind === "sales" ? SALES_ROLE_KEYS.map((role) => ({ role, ...SALES_ROLES[role] })) : [];
+}
+
+/** The columns each role is read from, by their place in the header row. Several are added up. */
+export type Mapping = Partial<Record<Role, number[]>>;
+
+/** What a row of one type is: "out" is left out (a payout, a hold, a transfer). */
+export type Treatment = "sale" | "cash" | "gift" | "fee" | "out";
+export const TREATMENTS: Record<Treatment, string> = {
+  sale: "Sale or refund",
+  cash: "Sale paid in cash or by check",
+  gift: "Sale paid with a gift card",
+  fee: "Fee or cost",
+  out: "Leave out (payout, transfer, hold)",
+};
+
+export type ToolDef = {
+  id: string;
+  name: string;
+  kind: ToolKind;
+  /** Where to find the export. */
+  where: string;
+  /** How the bank writes this tool's payouts, as whole words (lib/categorize/normalize.ts → containsPhrase). */
+  bank: string[];
+  /** A balance that is spent from as well: a negative row that isn't a refund is a purchase. */
+  wallet?: boolean;
+};
+
+// In the order the picker shows them. A tool with an entry in PRESETS has its
+// export recognised by its headings; for the rest the columns are picked by
+// hand, with a guess to start from.
+export const TOOLS = [
+  { id: "square", name: "Square", kind: "sales", where: "Dashboard, Transactions, Export, Transactions CSV.", bank: ["square", "squareup", "sq"] },
+  { id: "clover", name: "Clover", kind: "sales", where: "Dashboard, Transactions, Payments, Export.", bank: ["clover"] },
+  { id: "toast", name: "Toast", kind: "sales", where: "Toast Web, Reports, Payments, then export; or PaymentDetails.csv from the nightly data export.", bank: ["toast", "toasttab", "toast inc"] },
+  { id: "shopify", name: "Shopify", kind: "sales", where: "Settings, Payments, View payouts, View transactions, Export.", bank: ["shopify"] },
+  { id: "stripe", name: "Stripe", kind: "sales", where: "Reports, Balance, Balance change from activity, Download, Itemized.", bank: ["stripe"] },
+  { id: "paypal", name: "PayPal", kind: "sales", where: "Activity, Statements, Activity download, with “Balance affecting” transactions, as CSV.", bank: ["paypal"], wallet: true },
+  { id: "venmo", name: "Venmo", kind: "sales", where: "Statements, pick the month, Download CSV.", bank: ["venmo"], wallet: true },
+  { id: "amazon", name: "Amazon", kind: "sales", where: "Seller Central, Payments, Reports Repository, Date range report, Transaction.", bank: ["amazon", "amzn"] },
+  { id: "etsy", name: "Etsy", kind: "sales", where: "Shop Manager, Finances, Monthly statements, Download CSV.", bank: ["etsy"] },
+  { id: "jobber", name: "Jobber", kind: "sales", where: "Reports, Invoices, Export.", bank: ["jobber"] },
+  { id: "housecall", name: "Housecall Pro", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["housecall", "housecallpro", "hcp"] },
+  { id: "servicetitan", name: "ServiceTitan", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["servicetitan"] },
+  { id: "freshbooks", name: "FreshBooks", kind: "sales", where: "Reports, Invoice Details, Export; or the Invoices page's own export.", bank: ["freshbooks"] },
+  { id: "honeybook", name: "HoneyBook", kind: "sales", where: "Any report of payments, exported.", bank: ["honeybook"] },
+] as const satisfies readonly ToolDef[];
+
+export function toolOf(id: unknown): ToolDef | null {
+  return TOOLS.find((t) => t.id === id) ?? null;
+}
+
+/** A heading as it is compared: lower case, words only. "Pre-tax total ($)" is "pre tax total". */
+export function headingKey(heading: string): string {
+  return heading.toLowerCase().normalize("NFKC").replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+// What a column is likely to be, by its heading, most telling first. A guess
+// to start from: the screen shows every one and any can be changed.
+const SALES_GUESSES: Partial<Record<Role, string[]>> = {
+  date: [
+    "payment date", "paid date", "date paid", "transaction date", "marked paid date", "paid on", "created utc", "created",
+    "date time", "datetime", "date", "order date", "invoice date", "date issued",
+  ],
+  id: [
+    "transaction id", "balance transaction id", "payment id", "invoice", "invoice number", "invoice id", "order id", "order number",
+    "order", "reference", "id",
+  ],
+  description: ["description", "customer name", "client name", "customer", "client", "name", "title", "note", "project", "project name", "job"],
+  type: ["type", "transaction type", "reporting category", "event type", "tender", "payment method", "payment type"],
+  status: ["status", "payment status", "invoice status", "transaction status", "result"],
+  currency: ["currency", "currency code"],
+  gross: ["gross sales", "gross", "subtotal", "sub total", "pre tax total", "line subtotal", "gross amount", "amount", "payment amount", "amount paid", "sales", "total"],
+  discounts: ["discounts", "discount", "discount amount"],
+  refunds: ["refund amount", "refunded amount", "refunds", "partial refunds"],
+  shipping: ["shipping", "shipping amount", "shipping and handling amount", "shipping charged", "delivery"],
+  tax: ["sales tax", "tax", "tax amount", "taxes", "total tax"],
+  tips: ["tip", "tips", "tip amount", "gratuity"],
+  giftSold: ["gift card sales", "gift cards sold"],
+  fees: ["fee", "fees", "processing fee", "processing fees", "transaction fee", "transaction fees", "service fee", "merchant fee"],
+  net: ["net total", "net", "net amount", "net payout", "payout amount", "net deposit", "amount received", "total", "invoice total", "line total"],
+};
+
+/** The columns a heading row seems to hold. Money roles are never given the same column twice. */
+export function guessColumns(headings: string[]): Mapping {
+  const keys = headings.map(headingKey);
+  const used = new Set<number>();
+  const mapping: Mapping = {};
+  for (const role of ROLE_KEYS) {
+    for (const name of SALES_GUESSES[role] ?? []) {
+      const at = keys.findIndex((k, i) => k === name && !used.has(i));
+      if (at < 0) continue;
+      used.add(at);
+      mapping[role] = [at];
+      break;
+    }
+  }
+  return mapping;
+}
+
+/** The preset a heading row matches for one tool: every heading it needs is there. */
+export function presetFor(toolId: string, headings: string[]): Preset | null {
+  const have = new Set(headings.map(headingKey));
+  return (PRESETS[toolId] ?? []).find((p) => p.needs.every((n) => have.has(headingKey(n)))) ?? null;
+}
+
+/** The tool whose known export these headings are, whichever was picked. */
+export function recognise(headings: string[]): ToolDef | null {
+  return TOOLS.find((t) => presetFor(t.id, headings)) ?? null;
+}
+
+/** A preset's columns found in a heading row. One the file doesn't have is left out. */
+export function presetColumns(preset: Preset, headings: string[]): Mapping {
+  const keys = headings.map(headingKey);
+  const mapping: Mapping = {};
+  for (const [role, names] of Object.entries(preset.columns) as Array<[Role, string[]]>) {
+    const at = names.map((n) => keys.indexOf(headingKey(n))).filter((i) => i >= 0);
+    if (at.length) mapping[role] = at;
+  }
+  return mapping;
+}
+
+/** Whether a tool's own export is recognised, or its columns are picked by hand. */
+export function hasPreset(toolId: string): boolean {
+  return (PRESETS[toolId] ?? []).length > 0;
+}
+
+const FEE = /\bfees?\b|advertis|marketing|postage|shipping label|network cost/;
+// A payout by name, or money moved to a bank. "Bank transfer" or "Deposit" on
+// its own is as likely how a customer paid, so those are asked about.
+const OUT = /payout|withdraw|transfer (to|out)\b|(standard|instant) transfer|deposit to\b|\bhold\b|reserve|authori[sz]ation|conversion|top ?up|disbursement|\bdebt\b/;
+const EITHER = /transfer|deposit|\bwire\b/;
+const CASH = /^(cash|check|cheque|checks)$/;
+const GIFT = /^(gift ?card|store credit)s?$/;
+const SALE = /sale|charge|payment|refund|order|checkout|invoice|purchase|donation|dispute|return|reversal|credit card|debit card|credit|debit|card|visa|amex|american express|discover|\bach\b/;
+
+/**
+ * What rows of this type are, from the word alone; null when it doesn't say,
+ * and the person is asked. A payout word wins over the rest ("Payout fee"
+ * apart): counting a payout as a sale is the mistake that matters.
+ */
+export function guessTreatment(value: string): Treatment | null {
+  const v = headingKey(value);
+  if (!v) return null;
+  if (FEE.test(v)) return "fee";
+  if (OUT.test(v)) return "out";
+  if (EITHER.test(v)) return null;
+  if (CASH.test(v)) return "cash";
+  if (GIFT.test(v)) return "gift";
+  return SALE.test(v) ? "sale" : null;
+}
+
+const COUNTS = /^(complete|completed|success|succeeded|successful|captured|paid|paid in full|settled|closed|approved|processed|posted|deposited|cleared)$/;
+const DOESNT = /pending|fail|declin|denied|void|cancel|expired|draft|unpaid|await|past due|overdue|^sent$|viewed|outstanding|^open$|^authori[sz]ed$|in progress|processing|^partial(ly paid)?$|uncollect|bad debt|error/;
+
+/** Whether a row with this status is money received: null when the word doesn't say. A blank one does count. */
+export function guessStatus(value: string, refundsShown = true): "in" | "out" | null {
+  const v = headingKey(value);
+  if (!v || COUNTS.test(v)) return "in";
+  // A sale given back: it counts when the file shows the refund too.
+  if (/refunded/.test(v)) return refundsShown ? "in" : null;
+  return DOESNT.test(v) ? "out" : null;
+}
+
+/** A row that gives money back, where a negative amount alone could be money spent (a PayPal or Venmo balance pays for things too). */
+export const GIVES_BACK = /refund|revers|return|chargeback|dispute|claim/i;
+/** Money given back that came back after all: positive, and rightly so. */
+export const COMES_BACK = /revers|fail|won\b|cancel/i;
