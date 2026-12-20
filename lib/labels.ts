@@ -222,8 +222,9 @@ export async function setLabels(
  * Hands one transaction's labels to the row that takes its place, inside the
  * caller's transaction and with both rows locked: a pending charge that settled
  * under a new id, a hand-added row merged into the bank's. What the other row
- * already has of its own stays, and one in the closed period takes the tags
- * alone, as in setLabels.
+ * already has of its own stays. One in the closed period takes the tags alone,
+ * as in setLabels, unless the row it replaces is in there too: its class is in
+ * the figures already reported, and dropping it would be what changes them.
  */
 export async function moveLabels(tx: TenantDb, fromId: string, toId: string): Promise<void> {
   const select = { date: true, classId: true, locationId: true, tags: { select: { labelId: true } } } as const;
@@ -232,7 +233,8 @@ export async function moveLabels(tx: TenantDb, fromId: string, toId: string): Pr
     tx.transaction.findUnique({ where: { id: toId }, select }),
   ]);
   if (!from || !to || (!from.classId && !from.locationId && from.tags.length === 0)) return;
-  if (!isLocked(to.date, await booksLockedThrough(tx))) {
+  const lockedThrough = await booksLockedThrough(tx);
+  if (!isLocked(to.date, lockedThrough) || isLocked(from.date, lockedThrough)) {
     await tx.transaction.update({
       where: { id: toId },
       data: { classId: to.classId ?? from.classId, locationId: to.locationId ?? from.locationId },

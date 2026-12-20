@@ -243,7 +243,20 @@ async function withDatabase() {
     const closedTwin = await settledAs("brex_settled_y", "2026-08-09", 2_500, "CORNER CAFE");
     await settlePendingCardRows(db, new Set(), res, clock);
     check("a settled charge in the closed period takes the tags and not the class", (await labelsOf(closedTwin)) === "-/-/Trade show", [await labelsOf(closedTwin), res]);
+    // Closed while still pending: its class is in the closed month's figures.
     await setBooksLock(db, null);
+    await tagged("brex_card_pending_w", "2026-08-05", 1_900, "BOOK SHOP");
+    await setBooksLock(db, new Date("2026-08-09"));
+    const bothClosed = await settledAs("brex_settled_w", "2026-08-05", 1_900, "BOOK SHOP");
+    await settlePendingCardRows(db, new Set(), res, clock);
+    check("…but keeps the class of a pending one closed with it, whose place it takes", (await labelsOf(bothClosed)) === "Retail/-/Trade show", [await labelsOf(bothClosed), res]);
+    await setBooksLock(db, null);
+    const rides = [await tagged("brex_card_pending_r1", "2026-08-06", 1_250, "CITY RIDES"), await tagged("brex_card_pending_r2", "2026-08-06", 1_250, "CITY RIDES")];
+    must(await setLabels(db, { transactionIds: [rides[1].id], classId: null, removeTagIds: [event], addTagIds: [rush] }));
+    const rideRows = [await settledAs("brex_settled_r1", "2026-08-06", 1_250, "CITY RIDES"), await settledAs("brex_settled_r2", "2026-08-06", 1_250, "CITY RIDES")];
+    await settlePendingCardRows(db, new Set(), res, clock);
+    const rideLabels = [await labelsOf(rideRows[0]), await labelsOf(rideRows[1])].sort();
+    check("two charges alike that settle together each hand on their own labels", rideLabels.join() === "-/-/Rush,Retail/-/Trade show", [rideLabels, res]);
     await tagged("brex_card_pending_z", "2026-08-01", 2_099, "DECLINED SHOP");
     const stranger = await settledAs("brex_settled_z", "2026-08-15", 2_099, "UNRELATED VENDOR");
     await settlePendingCardRows(db, new Set(), res, clock);

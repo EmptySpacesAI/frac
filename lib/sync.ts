@@ -445,11 +445,18 @@ export async function settlePendingCardRows(
   // S29). With none — declined, cancelled — the closed period keeps it, and a
   // reversal dated today takes it off the books, as any correction there is
   // made; the row is hidden, keeping its files (R-M35).
+  //
+  // `taken`: settled rows that took a pending one's place in this run. Two
+  // rides of one price, settled together, are two rows, each due its own
+  // class and files.
+  const taken = new Set<string>();
   for (const [externalId, prior] of priorByExternalId) {
     if (stillPending.has(externalId)) continue;
+    let replacedBy: string | undefined;
     try {
       await db.$tx(async (tx) => {
-        const twin = await settledTwinOf(tx, { ...prior, externalId });
+        const twin = await settledTwinOf(tx, { ...prior, externalId }, taken);
+        replacedBy = twin?.id;
         // Both held, so a class being set on either right now is waited for, not lost.
         await lockForEdit(tx, { transactionIds: [prior.id, ...(twin ? [twin.id] : [])] });
         const lockedThrough = await booksLockedThrough(tx);
@@ -485,6 +492,7 @@ export async function settlePendingCardRows(
           await tx.journalEntry.delete({ where: { id: prior.journalEntryId } });
         }
       });
+      if (replacedBy) taken.add(replacedBy);
       res.pendingRemoved++;
     } catch (err) {
       res.errors.push(`pending prune ${externalId}: ${publicMessage(err, `[sync] brex pending prune ${externalId}`)}`);
@@ -504,15 +512,18 @@ export async function settlePendingCardRows(
     select: { id: true, externalId: true, amountCents: true, date: true, description: true },
   });
   for (const orphan of orphans) {
+    let replacedBy: string | undefined;
     try {
       await db.$tx(async (tx) => {
-        const twin = await settledTwinOf(tx, { ...orphan, externalId: orphan.externalId ?? "" });
+        const twin = await settledTwinOf(tx, { ...orphan, externalId: orphan.externalId ?? "" }, taken);
         if (!twin) return;
+        replacedBy = twin.id;
         await lockForEdit(tx, { transactionIds: [orphan.id, twin.id] });
         await moveAttached(tx, orphan.id, twin.id);
         if (twin.sure) await moveLabels(tx, orphan.id, twin.id);
         await tx.transaction.delete({ where: { id: orphan.id } });
       });
+      if (replacedBy) taken.add(replacedBy);
     } catch (err) {
       res.errors.push(`pending files ${orphan.externalId}: ${publicMessage(err, `[sync] brex pending files ${orphan.externalId}`)}`);
     }
@@ -538,10 +549,12 @@ const HELD = { isIgnored: true, journalEntryId: null, ...HOLDS_WORK } satisfies 
  * settled charge of exactly that amount in the window. `sure` is false for
  * that last one more than a week off: it may be another purchase altogether.
  * A file or a note can be moved off it again; a class would have moved money on a report.
+ * Of one merchant's, a row not in `taken` comes first, however close the amounts.
  */
 async function settledTwinOf(
   tx: TenantDb,
-  pending: { externalId: string; amountCents: number; date: Date; description: string }
+  pending: { externalId: string; amountCents: number; date: Date; description: string },
+  taken: ReadonlySet<string>
 ): Promise<{ id: string; sure: boolean } | null> {
   const expenseId = pending.externalId.replace(/^brex_card_pending_/, "");
   const candidates = await tx.transaction.findMany({
@@ -575,6 +588,7 @@ async function settledTwinOf(
         .filter((c) => merchantKey(c.description) === key && Math.abs(c.amountCents - pending.amountCents) <= tolerance)
         .sort(
           (a, b) =>
+            Number(taken.has(a.id)) - Number(taken.has(b.id)) ||
             Math.abs(a.amountCents - pending.amountCents) - Math.abs(b.amountCents - pending.amountCents) ||
             Math.abs(a.date.getTime() - pending.date.getTime()) - Math.abs(b.date.getTime() - pending.date.getTime())
         )

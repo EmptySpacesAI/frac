@@ -467,9 +467,14 @@ export const entryItem = (id: string) => `e:${id}`;
  * own, a correction folded into its line. Where both are ticked, the finished
  * statement's tick is the one kept. With both on finished ones, the old stays
  * behind: the books had it twice where the bank had it once, and changedSince
- * then says so.
+ * then says so. The accounts are held first, as in every change to a
+ * statement: one being finished right now would write the old item's tick back.
  */
 export async function moveTick(tx: TenantDb, from: string, to: string, accountId?: string): Promise<void> {
+  await tx.$queryRaw`
+    SELECT 1 FROM "Account" WHERE "id" IN (SELECT "accountId" FROM "StatementLine" WHERE "itemKey" IN (${from}, ${to}))
+      ${accountId ? Prisma.sql`AND "id" = ${accountId}` : Prisma.empty}
+    ORDER BY "id" FOR NO KEY UPDATE`;
   const ticks = await tx.statementLine.findMany({
     where: { itemKey: { in: [from, to] }, accountId },
     select: { accountId: true, itemKey: true, reconciliation: { select: { finishedAt: true } } },
