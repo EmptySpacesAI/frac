@@ -410,6 +410,15 @@ async function main() {
       Math.round(Object.values(pnlMonths.data.net_income_by_month as Record<string, number>).reduce((s, x) => s + x, 0) * 100) === Math.round(pnl.data.net_income * 100),
     pnlMonths
   );
+  const pnlCompared = await or.call("get_profit_and_loss", { from: "2025-01-01", to: "2025-12-31", compare: true });
+  check(
+    "get_profit_and_loss compare: the same net income, beside the year before",
+    pnlCompared.ok && pnlCompared.data.net_income.amount === pnlLib.netIncome / 100 && pnlCompared.data.compared_with.last_year.from === "2024-01-01" &&
+      pnlCompared.data.net_income.last_year.change === pnlCompared.data.net_income.amount - pnlCompared.data.net_income.last_year.amount,
+    pnlCompared
+  );
+  const comparedAll = await or.call("get_profit_and_loss", { period: "all", compare: true });
+  check("…and all time, which has nothing before it, is refused", !comparedAll.ok, comparedAll);
   check("P&L net income agrees", pnl.ok && pnl.data.net_income === pnlLib.netIncome / 100, pnl);
   check("P&L lists the categorised expense", pnl.ok && pnl.data.expenses.some((r: { code: string; amount: number }) => r.code === "5100" && r.amount === 200), pnl);
   const closeOut = await or.call("get_close_checklist", { through: "2025-04-30" });

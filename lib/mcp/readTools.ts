@@ -17,6 +17,7 @@ import {
   RETAINED_EARNINGS_CODE,
 } from "@/lib/accounts";
 import { windowedBalances } from "@/lib/balances";
+import { changeRatio, profitAndLossCompared } from "@/lib/compare";
 import { MONEY_OUT, moneyWentOut } from "@/lib/feedSigns";
 import { mercuryCategoryCodes } from "@/lib/syncMercury";
 import { documentFile } from "@/lib/documents";
@@ -567,14 +568,17 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         "Income and expense by account for a period, and net income. Cash basis. Defaults to the year to date. " +
         "Income is everything in the 4000s; only 4000–4099 is sales revenue — cashback, other income and " +
         "uncategorized deposits are income but not revenue. by_month gives a column per calendar month (up to " +
-        "24, the latest) — for an investor update or a board deck.",
+        "24, the latest) — for an investor update or a board deck. compare sets the period beside the one before it and " +
+        "the same days last year: use it for how things are changing.",
       input: {
         ...PeriodInput,
         by_month: z.boolean().optional().describe("One amount per calendar month for each account, oldest first."),
+        compare: z.boolean().optional().describe("Each account beside the previous period and the same days last year. Not with by_month."),
       },
       kind: "read",
     },
     async (args) => {
+      if (args.by_month && args.compare) throw new Refused("Ask for by_month or compare, not both.");
       const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       if (args.by_month) {
         const m = await profitAndLossByMonth(db, period.from, period.to);
@@ -592,6 +596,31 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           income: m.income.map(byMonth),
           expenses: m.expense.map(byMonth),
           net_income_by_month: Object.fromEntries(months.map((k, i) => [k, usd(m.totals.net[i])])),
+        };
+      }
+      if (args.compare) {
+        const c = await profitAndLossCompared(db, period);
+        if (c.comparisons.length === 0) throw new Refused("All time has nothing before it to compare with. Ask for a month, a quarter or a year.");
+        const beside = (v: { amountCents: number; was: number[] }) => ({
+          amount: usd(v.amountCents),
+          ...Object.fromEntries(
+            c.comparisons.map((k, i) => {
+              const ratio = changeRatio(v.amountCents, v.was[i]);
+              return [
+                k.id === "previous" ? "previous_period" : "last_year",
+                { amount: usd(v.was[i]), change: usd(v.amountCents - v.was[i]), ...(ratio === null ? {} : { change_percent: Math.round(ratio * 1000) / 10 }) },
+              ];
+            })
+          ),
+        });
+        return {
+          period: periodOut(period),
+          compared_with: Object.fromEntries(c.comparisons.map((k) => [k.id === "previous" ? "previous_period" : "last_year", periodOut(k.span)])),
+          income: c.income.map((r) => ({ code: r.code, name: r.name, ...beside(r) })),
+          total_income: beside(c.totalIncome),
+          expenses: c.expense.map((r) => ({ code: r.code, name: r.name, ...beside(r) })),
+          total_expenses: beside(c.totalExpense),
+          net_income: beside(c.netIncome),
         };
       }
       const r = await profitAndLoss(db, period.from, period.to);

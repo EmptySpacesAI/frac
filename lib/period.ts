@@ -1,7 +1,7 @@
 import { fiscalQuarterStart, fiscalYearLastDay, fiscalYearStart } from "@/lib/fiscalYear";
 export type Period = { from: Date; to: Date; presetId: PresetId | null; label: string };
 
-const PRESET_IDS = ["month", "lastMonth", "qtd", "ytd", "all", "custom"] as const;
+export const PRESET_IDS = ["month", "lastMonth", "qtd", "ytd", "all", "custom"] as const;
 export type PresetId = (typeof PRESET_IDS)[number];
 export type AsOfPresetId = "today" | "monthEnd" | "yearEnd" | null;
 

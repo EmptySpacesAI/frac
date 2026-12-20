@@ -3,7 +3,8 @@ import { fiscalYearLabel, fiscalYearOf } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
 import { ACCOUNT_TYPES } from "@/lib/types";
-import { FAR_PAST, toInputDate } from "@/lib/period";
+import { FAR_PAST, toInputDate, type PresetId } from "@/lib/period";
+import { changeRatio, profitAndLossCompared } from "@/lib/compare";
 import { sourceLabel } from "@/lib/types";
 import { plainMoney } from "@/lib/currency";
 import { closingEntryIds, statementEntries } from "@/lib/balances";
@@ -32,6 +33,7 @@ import {
 export type ExportReport =
   | "pnl"
   | "pnl-by-month"
+  | "pnl-compared"
   | "balance-sheet"
   | "trial-balance"
   | "general-ledger"
@@ -42,6 +44,7 @@ export type ExportReport =
 const EXPORT_REPORTS: ExportReport[] = [
   "pnl",
   "pnl-by-month",
+  "pnl-compared",
   "balance-sheet",
   "trial-balance",
   "general-ledger",
@@ -53,6 +56,7 @@ const EXPORT_REPORTS: ExportReport[] = [
 export const EXPORT_LABEL: Record<ExportReport, string> = {
   pnl: "Profit & loss",
   "pnl-by-month": "Profit & loss by month",
+  "pnl-compared": "Profit & loss compared",
   "balance-sheet": "Balance sheet",
   "trial-balance": "Trial balance",
   "general-ledger": "General ledger",
@@ -147,6 +151,29 @@ async function exportProfitAndLoss(db: TenantDb, slug: string, from: Date, to: D
     filename: name(slug, "profit-and-loss", `${toInputDate(from)}-to-${toInputDate(to)}`),
     csv: toCsv(rows),
   };
+}
+
+/** A percentage for a spreadsheet: "12.5", or empty where one says nothing (lib/compare.ts → changeRatio). */
+const percent = (now: number, was: number): string => {
+  const r = changeRatio(now, was);
+  return r === null ? "" : (r * 100).toFixed(1);
+};
+
+async function exportProfitAndLossCompared(db: TenantDb, slug: string, range: ExportRange): Promise<ExportFile> {
+  const r = await profitAndLossCompared(db, { from: range.from, to: range.to, presetId: range.presetId ?? "custom" });
+  if (r.comparisons.length === 0) throw new ExportRefused("All time has nothing before it to compare with. Pick a period, then export again.");
+  const days = (s: { from: Date; to: Date }) => `${toInputDate(s.from)} to ${toInputDate(s.to)}`;
+  const rows: Cell[][] = [
+    ["Section", "Code", "Account", days(range), ...r.comparisons.flatMap((c) => [`${c.label} (${days(c.span)})`, "Change", "Change %"])],
+  ];
+  const line = (section: string, code: string, name: string, v: { amountCents: number; was: number[] }) =>
+    rows.push([section, code, name, dollars(v.amountCents), ...v.was.flatMap((w) => [dollars(w), dollars(v.amountCents - w), percent(v.amountCents, w)])]);
+  for (const b of r.income) line("Income", b.code, b.name, b);
+  line("Income", "", "Total income", r.totalIncome);
+  for (const b of r.expense) line("Expense", b.code, b.name, b);
+  line("Expense", "", "Total expense", r.totalExpense);
+  line("", "", "Net income", r.netIncome);
+  return { filename: name(slug, "profit-and-loss-compared", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), csv: toCsv(rows) };
 }
 
 /** An export that can't be made as asked, and the sentence that says why. */
@@ -520,17 +547,22 @@ async function exportJournal(db: TenantDb, slug: string, from: Date, to: Date): 
   return { filename: name(slug, "journal", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: await collect(journalCsv(db, from, to)) };
 }
 
+/** The days a report covers. `presetId`: the preset they came from, which decides what a comparison sets them beside (lib/compare.ts). */
+export type ExportRange = { from: Date; to: Date; presetId?: PresetId | null };
+
 export async function exportReport(
   db: TenantDb,
   slug: string,
   report: ExportReport,
-  range: { from: Date; to: Date }
+  range: ExportRange
 ): Promise<ExportFile> {
   switch (report) {
     case "pnl":
       return exportProfitAndLoss(db, slug, range.from, range.to);
     case "pnl-by-month":
       return exportProfitAndLossByMonth(db, slug, range.from, range.to);
+    case "pnl-compared":
+      return exportProfitAndLossCompared(db, slug, range);
     case "balance-sheet":
       return exportBalanceSheet(db, slug, range.to);
     case "trial-balance":

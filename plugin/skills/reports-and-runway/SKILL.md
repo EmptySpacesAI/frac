@@ -8,7 +8,7 @@ Pick the report that answers the question, run it for the period asked, and pres
 Which tool:
 
 - "How are we doing", cash, burn, what needs attention: `get_company_overview`.
-- Income and expenses for a period and net income, or a column per month for an update or a deck: `get_profit_and_loss` (`by_month: true`, up to 24 months).
+- Income and expenses for a period and net income, or a column per month for an update or a deck: `get_profit_and_loss` (`by_month: true`, up to 24 months), or beside the period before and the same days last year (`compare: true`).
 - What the company owns and owes on a day: `get_balance_sheet` (`as_of`).
 - Where cash came from and went: `get_cash_flow`.
 - Every account's balance, debits and credits: `get_trial_balance`.

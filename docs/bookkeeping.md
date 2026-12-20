@@ -240,7 +240,11 @@ chart from it; `pnpm run verify:company` holds all of it.
   (`/api/export/year-end?year=`, streamed a file at a time through `lib/zip.ts`, a
   stored-not-compressed writer with no dependency). The P&L also has a **By month** view (`profitAndLossByMonth`, up to 24
   columns, clipped to the period so they add up to the total; `by_month` on
-  `get_profit_and_loss`) for the investor update and the board deck, and the Year-end
+  `get_profit_and_loss`) for the investor update and the board deck, a **Compare** view
+  (`lib/compare.ts`; `compare` on the tool, `pnl-compared` CSV) that sets the period beside
+  the one before it and the same days last year, with the change in dollars and percent —
+  like for like: a month to date against the same days of last month, a quarter to date
+  against the same days of the last fiscal quarter — and the Year-end
   page lists who was paid $600 or more on 5300 Contractors and 5800 Professional Fees
   (`paymentsByPayee`, grouped by the rule key; `payees` CSV; `get_payments_by_payee`) —
   the list a January 1099-NEC filing starts from. Amounts

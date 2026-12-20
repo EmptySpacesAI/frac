@@ -1,6 +1,6 @@
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { toInputDate } from "@/lib/period";
+import { toInputDate, type PresetId } from "@/lib/period";
 import type { ExportReport } from "@/lib/exports";
 
 /**
@@ -8,13 +8,15 @@ import type { ExportReport } from "@/lib/exports";
  * period the page is showing. A server component — nothing to hydrate.
  */
 export default function ExportButton(
-  props: { report: ExportReport; workspaceId: string } & ({ from: Date; to: Date } | { asOf: Date })
+  props: { report: ExportReport; workspaceId: string } & ({ from: Date; to: Date; presetId?: PresetId | null } | { asOf: Date })
 ) {
   const q = new URLSearchParams();
   if ("asOf" in props) q.set("asOf", toInputDate(props.asOf));
   else {
     q.set("from", toInputDate(props.from));
     q.set("to", toInputDate(props.to));
+    // Which preset the dates are, for a comparison (lib/compare.ts → comparedAs).
+    if (props.presetId) q.set("as", props.presetId);
   }
   // The route refuses a download for a different workspace than this page
   // was rendered for — see app/api/export/[report]/route.ts.
