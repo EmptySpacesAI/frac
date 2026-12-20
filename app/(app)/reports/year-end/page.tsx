@@ -11,6 +11,8 @@ import YearNav from "@/components/YearNav";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { year1099 } from "@/lib/form1099";
 import { yearEnd } from "@/lib/reports";
+import { taxFormOf } from "@/lib/companyProfile";
+import { TAX_FORMS } from "@/lib/taxForms";
 import { closeChecks } from "@/lib/close";
 import { booksLock } from "@/lib/lock";
 import { formatUSD } from "@/lib/money";
@@ -30,22 +32,27 @@ export const metadata = { title: "Year-end" };
 
 type SP = Promise<{ year?: string }>;
 
-// The January page. A Delaware C-corp files a federal 1120 and the Delaware
-// franchise tax report every year; neither is done here, both are done from
-// what is here. This page is the handoff — the four files a preparer asks
-// for, the two numbers Delaware asks for, what is still undecided — and the
-// lock that keeps the filed year from moving afterwards.
+// The January page. The company's federal return, by its business type, and a
+// Delaware corporation's franchise tax report are done from what is here, not
+// here. This page is the handoff — the files a preparer asks for, the two
+// numbers Delaware asks for, what is still undecided — and the lock that keeps
+// the filed year from moving afterwards.
 export default async function YearEndPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace, role } = await requireWorkspace();
   const sp = single(await searchParams);
   // The company's clock: which year is this one, and its today (R-M17).
   // Its fiscal years are each named for the calendar year they end in
   // (lib/fiscalYear.ts → fiscalYearChoice).
-  const [now, fiscalStart, first] = await Promise.all([
+  const [now, fiscalStart, first, settings] = await Promise.all([
     companyNow(db),
     fiscalStartMonth(db),
     db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),
+    db.workspaceSettings.findFirst({ select: { entityType: true } }),
   ]);
+  // A company that never said what it is has a Delaware C-corp's chart (lib/workspaces.ts).
+  const unsaid = !settings?.entityType;
+  const form = taxFormOf(settings?.entityType);
+  const corporation = unsaid || form === "FORM_1120" || form === "FORM_1120S";
   const { year, years, current } = fiscalYearChoice(sp.year, now, first?.date ?? null, fiscalStart);
   const toDate = year === current;
 
@@ -102,9 +109,9 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
       />
 
       <ReportIntro>
-        What the tax preparer needs for the federal 1120 and the Delaware
-        franchise tax report, in the files they ask for — then close the year
-        so the numbers they filed from stay put.
+        What the tax preparer needs{unsaid ? " for the federal 1120 and the Delaware franchise tax report" : form ? ` for ${TAX_FORMS[form].name}` : ""},
+        in the files they ask for — then close the year so the numbers they
+        filed from stay put.
       </ReportIntro>
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -180,9 +187,11 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
             <div className="flex items-center justify-between">
               <span>
                 Total gross assets, {toDate ? "today" : formatDate(to)}
-                <span className="block text-xs text-muted-foreground">
-                  The number Delaware asks for under the assumed par value method
-                </span>
+                {corporation && (
+                  <span className="block text-xs text-muted-foreground">
+                    The number Delaware asks {unsaid ? "for" : "its corporations for"} under the assumed par value method
+                  </span>
+                )}
                 {fxNote && <span className="block text-xs text-muted-foreground">{fxNote}</span>}
               </span>
               <span><Money cents={totalAssets} /></span>
@@ -287,8 +296,8 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
       </div>
 
       <p className="mt-4 text-xs text-muted-foreground">
-        Cash basis. Balances as of {toDate ? "today" : formatDate(to)}; the franchise tax itself is filed at
-        icis.corp.delaware.gov by March 1.
+        Cash basis. Balances as of {toDate ? "today" : formatDate(to)}
+        {corporation ? `; ${unsaid ? "the franchise tax itself is" : "a Delaware corporation's franchise tax is"} filed at icis.corp.delaware.gov by March 1.` : "."}
       </p>
     </div>
   );

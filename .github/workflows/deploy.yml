@@ -69,6 +69,8 @@ jobs:
       - run: pnpm run verify:accrual
       - run: pnpm run verify:inventory
       - run: pnpm run verify:movein
+      - run: pnpm run verify:classes
+      - run: pnpm run verify:statements
       - run: pnpm run verify:tools
       - run: pnpm run verify:reports
       - run: pnpm run verify:loans

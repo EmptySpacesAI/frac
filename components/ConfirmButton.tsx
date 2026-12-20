@@ -70,7 +70,8 @@ export default function ConfirmButton({
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>{face}</AlertDialogTrigger>
-      <AlertDialogContent>
+      {/* Its answer can come before the dialog has closed, and take both away. */}
+      <AlertDialogContent ref={ref}>
         <AlertDialogHeader>
           <AlertDialogTitle>{confirm.title}</AlertDialogTitle>
           <AlertDialogDescription>{confirm.description}</AlertDialogDescription>

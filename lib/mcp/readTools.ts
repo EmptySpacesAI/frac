@@ -25,7 +25,7 @@ import { notesOn } from "@/lib/notes";
 import { booksLock, booksLockedThrough, isLocked } from "@/lib/lock";
 import { overviewFigures, transactionsToReview, uncategorizedBuckets } from "@/lib/overview";
 import { endOfDay, FAR_PAST, formatMonthYear, startOfDay, toInputDate } from "@/lib/period";
-import { companyNow } from "@/lib/companyClock";
+import { companyNow, companyToday } from "@/lib/companyClock";
 import {
   accountLedger,
   balanceSheet,
@@ -37,6 +37,8 @@ import {
   yearEnd,
   type ReportRow,
 } from "@/lib/reports";
+import { labelCounts, labelFilter, listLabels, NO_ACCRUAL_BY_LABEL, profitAndLossByLabel } from "@/lib/labels";
+import { NO_LABEL, type LabelKind } from "@/lib/labelKinds";
 import { Refused } from "@/lib/result";
 import { BASELINE_LABEL, NO_BANK, runwayFor, runwayScenarios, type Runway } from "@/lib/runway";
 import { monthlyFlow } from "@/lib/timeseries";
@@ -49,6 +51,7 @@ import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import { bankSyncState } from "@/lib/setup";
 import type { SyncTarget } from "@/lib/syncWorkspace";
 import { reconciliation } from "@/lib/reconcile";
+import { statementStandings, unreconciledItems } from "@/lib/statements";
 import { plainMoney } from "@/lib/currency";
 import { transferCandidatesFor } from "@/lib/transfers";
 import { TXN_SOURCES, sourceLabel } from "@/lib/types";
@@ -64,9 +67,11 @@ import {
   Dollars,
   LINE_ORDER,
   LINE_SELECT,
+  LabelName,
   PeriodInput,
   TRANSACTION_SELECT,
   accountByCode,
+  labelByName,
   day,
   lineOut,
   parseDay,
@@ -109,6 +114,9 @@ const asOfInput = {
 
 /** `now`: the company's wall clock, so "today" is the company's (R-M17). */
 const asOfDate = (value: string | undefined, now: Date): Date => endOfDay(value ? parseDay(value) : now);
+
+/** Unreconciled items in one answer. An earlier `through` reaches the ones before. */
+const MAX_ITEMS = 300;
 
 // Model APIs cap an image at 5 MB of base64, which is a third bigger than the
 // file: about 3.7 MB of image. Measured on the base64, with some margin.
@@ -402,6 +410,13 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         amount: Dollars().optional().describe("Exactly this amount, either way — the quickest way to find the charge a receipt is for."),
         min_amount: Dollars().optional().describe("At least this much, either way."),
         max_amount: Dollars().optional().describe("At most this much, either way."),
+        class: LabelName().optional().describe("Only this class, by name (list_labels)."),
+        location: LabelName().optional().describe("Only this location, by name."),
+        tag: LabelName().optional().describe("Only ones with this tag, by name."),
+        without: z
+          .enum(["class", "location"])
+          .optional()
+          .describe("Only ones with no class, or no location: what is Unassigned in the profit & loss by class or location."),
         has_documents: z.boolean().optional().describe("true: only ones with a file attached; false: only ones still missing one."),
         ...Paging,
       },
@@ -438,6 +453,13 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         const hi = args.max_amount !== undefined ? cents(args.max_amount) : Number.MAX_SAFE_INTEGER;
         and.push({ OR: [{ amountCents: { gte: lo, lte: hi } }, { amountCents: { gte: -hi, lte: -lo } }] });
       }
+      const [classId, locationId, tagId] = await Promise.all([
+        args.class ? labelByName(db, "CLASS", args.class) : undefined,
+        args.location ? labelByName(db, "LOCATION", args.location) : undefined,
+        args.tag ? labelByName(db, "TAG", args.tag) : undefined,
+      ]);
+      and.push(labelFilter({ classId, locationId, tagId }));
+      if (args.without) and.push(labelFilter(args.without === "class" ? { classId: NO_LABEL } : { locationId: NO_LABEL }));
       if (args.has_documents !== undefined) and.push({ documents: args.has_documents ? { some: {} } : { none: {} } });
       // The card feed is signed the other way round (lib/feedBooking.ts).
       // Money between the company's own banks is neither in nor out, as on
@@ -599,25 +621,31 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         "Income is everything in the 4000s; only 4000–4099 is sales revenue — cashback, other income and " +
         "uncategorized deposits are income but not revenue. by_month gives a column per calendar month (up to " +
         "24, the latest) — for an investor update or a board deck. compare sets the period beside the one before it and " +
-        "the same days last year: use it for how things are changing.",
+        "the same days last year: use it for how things are changing. by_label gives a column per class or per location instead (cash basis " +
+        "only), with what has none last.",
       input: {
         ...PeriodInput,
         by_month: z.boolean().optional().describe("One amount per calendar month for each account, oldest first."),
         basis: BasisInput,
         compare: z.boolean().optional().describe("Each account beside the previous period and the same days last year. Not with by_month."),
+        by_label: z
+          .enum(["class", "location"])
+          .optional()
+          .describe("One amount per class, or per location, for each account. Cash basis; not with by_month or compare."),
       },
       kind: "read",
     },
     async (args) => {
-      if (args.by_month && args.compare) throw new Refused("Ask for by_month or compare, not both.");
+      if ([args.by_month, args.compare, args.by_label].filter(Boolean).length > 1) throw new Refused("Ask for one of by_month, compare and by_label.");
+      if (args.by_label && args.basis === "accrual") throw new Refused(NO_ACCRUAL_BY_LABEL);
       const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       if (args.by_month) {
         const m = await profitAndLossByMonth(db, period.from, period.to, undefined, args.basis);
         const months = m.months.map((d) => toInputDate(d).slice(0, 7));
-        const byMonth = (r: { code: string; name: string; byMonth: number[]; total: number }) => ({
+        const byMonth = (r: { code: string; name: string; amounts: number[]; total: number }) => ({
           code: r.code,
           name: r.name,
-          by_month: Object.fromEntries(months.map((k, i) => [k, usd(r.byMonth[i])])),
+          by_month: Object.fromEntries(months.map((k, i) => [k, usd(r.amounts[i])])),
           total: usd(r.total),
         });
         return {
@@ -628,6 +656,23 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           income: m.income.map(byMonth),
           expenses: m.expense.map(byMonth),
           net_income_by_month: Object.fromEntries(months.map((k, i) => [k, usd(m.totals.net[i])])),
+        };
+      }
+      if (args.by_label) {
+        const r = await profitAndLossByLabel(db, period.from, period.to, args.by_label === "class" ? "CLASS" : "LOCATION");
+        // Columns by position, not as keys: a class may itself be called "Unassigned".
+        const row = (a: { code: string; name: string; amounts: number[]; total: number }) => ({ code: a.code, name: a.name, amounts: a.amounts.map(usd), total: usd(a.total) });
+        return {
+          period: periodOut(period),
+          columns: r.columns.map((c) => (c.id ? { [args.by_label!]: c.name } : { unassigned: true })),
+          note:
+            "Each row's amounts are in the order of `columns`, and add up to the whole profit & loss. The unassigned column, always last, " +
+            `is the transactions with no ${args.by_label} and the journal entries with no transaction behind them (written by hand, depreciation, mileage), which can't have one: ${usd(r.noTransactionCents)} of its net income is theirs.`,
+          income: r.income.map(row),
+          expenses: r.expense.map(row),
+          total_income: r.totals.income.map(usd),
+          total_expenses: r.totals.expense.map(usd),
+          net_income: r.totals.net.map(usd),
         };
       }
       if (args.compare) {
@@ -889,6 +934,63 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           action: r.action,
           detail: r.detail,
         })),
+      };
+    }
+  );
+
+  tool(
+    "get_reconciliation",
+    {
+      title: "Statement reconciliation",
+      status: ["Reading the statements…", "Statement reconciliation"],
+      description:
+        "Which bank and card accounts are reconciled against their statements, and through when; what was changed or removed " +
+        "after it was reconciled; and, with account_code, the items in the books that no finished statement has, whose ids " +
+        "reconcile_statement takes. Not the same as get_company_overview's books_vs_bank, which is today's balance against " +
+        "the one the bank's feed reports. Amounts are in the account's own currency: positive raises the statement's " +
+        "balance (money into a bank, a charge on a card), negative lowers it.",
+      input: {
+        account_code: AccountCode.optional().describe("One bank or card account, by code, with its items."),
+        through: Day().optional().describe("With account_code: items up to this day, the statement's last. Defaults to today."),
+        limit: z.number().int().min(1).max(MAX_ITEMS).optional().describe(`With account_code: how many items, the newest. Default 100, at most ${MAX_ITEMS}.`),
+      },
+      kind: "read",
+    },
+    async (args) => {
+      const standings = await statementStandings(db);
+      const wanted = args.account_code ? standings.filter((s) => s.account.code === args.account_code) : standings;
+      if (args.account_code && wanted.length === 0) throw new Refused("That isn't a bank or card account with anything booked on it. get_reconciliation without a code lists them.");
+      const accounts = wanted.map(({ account: a, open, finished, changed }) => {
+        const money = (cents: number) => Number(plainMoney(cents, a.currency));
+        return {
+          code: a.code,
+          name: a.name,
+          currency: a.currency,
+          reconciled_through: finished[0] ? day(finished[0].endDate) : null,
+          ...(finished[0] ? { balance_then: money(finished[0].endingCents) } : {}),
+          ...(open ? { under_way: { end_date: day(open.endDate), statement_balance: money(open.endingCents) } } : {}),
+          ...(changed.length
+            ? {
+                changed_since: changed.slice(0, 50).map((c) => ({
+                  id: c.key,
+                  description: c.description,
+                  date: day(c.date),
+                  amount: money(c.amountCents),
+                  on_statement_of: day(c.statement),
+                  now: c.now ? { amount: money(c.now.amountCents), date: day(c.now.date) } : "removed from this account",
+                })),
+              }
+            : {}),
+        };
+      });
+      if (!args.account_code) return { accounts };
+      const { account } = wanted[0];
+      const items = await unreconciledItems(db, account, args.through ? parseDay(args.through) : await companyToday(db));
+      const shown = items.slice(-(args.limit ?? 100));
+      return {
+        ...accounts[0],
+        unreconciled: shown.map((i) => ({ id: i.key, date: day(i.date), description: i.description, amount: Number(plainMoney(i.amountCents, account.currency)), ...(i.ticked ? { ticked: true } : {}) })),
+        ...(items.length > shown.length ? { note: `The ${shown.length} newest of ${items.length}. For the ones before them ask again with an earlier \`through\`. reconcile_statement with not_on_statement ticks those not listed here too.` } : {}),
       };
     }
   );
@@ -1185,6 +1287,26 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           learned: day(r.updatedAt),
         })),
       };
+    }
+  );
+
+  tool(
+    "list_labels",
+    {
+      title: "Classes, locations and tags",
+      status: ["Reading the classes, locations and tags…", "Classes, locations and tags"],
+      description:
+        "What the company sorts transactions by besides their account: classes (a department, a project), locations, and " +
+        "tags. A transaction has at most one class and one location, and any number of tags; list_transactions filters by " +
+        "them, and get_profit_and_loss has a column per class or location with by_label.",
+      input: {},
+      kind: "read",
+    },
+    async () => {
+      const [labels, counts] = await Promise.all([listLabels(db, { archived: true }), labelCounts(db)]);
+      const of = (kind: LabelKind) =>
+        labels.filter((l) => l.kind === kind).map((l) => ({ name: l.name, transactions: counts.get(l.id) ?? 0, ...(l.isArchived ? { archived: true } : {}) }));
+      return { classes: of("CLASS"), locations: of("LOCATION"), tags: of("TAG") };
     }
   );
 

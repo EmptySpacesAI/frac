@@ -44,6 +44,13 @@ function makeClient() {
       transaction: {
         amountCents: { needs: { amountCents: true }, compute: (t) => Number(t.amountCents) },
       },
+      statementReconciliation: {
+        openingCents: { needs: { openingCents: true }, compute: (r) => Number(r.openingCents) },
+        endingCents: { needs: { endingCents: true }, compute: (r) => Number(r.endingCents) },
+      },
+      statementLine: {
+        amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
+      },
       invoice: {
         subtotalCents: { needs: { subtotalCents: true }, compute: (i) => Number(i.subtotalCents) },
         taxCents: { needs: { taxCents: true }, compute: (i) => Number(i.taxCents) },
@@ -182,6 +189,10 @@ const TENANT_TABLES = [
   "DocumentContent",
   "TransactionNote",
   "ActivityEvent",
+  "Label",
+  "TransactionTag",
+  "StatementReconciliation",
+  "StatementLine",
   "Customer",
   "InvoiceSettings",
   "Invoice",
@@ -240,6 +251,10 @@ export type TenantDb = Pick<
   | "documentContent"
   | "transactionNote"
   | "activityEvent"
+  | "label"
+  | "transactionTag"
+  | "statementReconciliation"
+  | "statementLine"
   | "customer"
   | "invoiceSettings"
   | "invoice"

@@ -670,6 +670,52 @@ async function main() {
   const syncOne = await ow.call("sync_banks", { bank: "brex" });
   check("sync_banks for one unconnected bank says so", !syncOne.ok && /Connect Brex first/.test(syncOne.error), syncOne);
 
+  console.log("\n— classes, locations and tags —");
+  const madeClass = await ow.call("create_label", { kind: "class", name: "Retail" });
+  await ow.call("create_label", { kind: "location", name: "Austin" });
+  await ow.call("create_label", { kind: "tag", name: "Trade show" });
+  check("create_label adds one, and says so when it is there already", madeClass.ok && !(await ow.call("create_label", { kind: "class", name: "retail" })).ok, madeClass);
+  const labelled = await ow.call("label_transactions", { transaction_ids: [acme1.id], class: "retail", location: "Austin", add_tags: ["Trade show"] });
+  const inClass = await or.call("list_transactions", { class: "Retail", tag: "trade show" });
+  check(
+    "label_transactions sets them by name, and list_transactions finds and shows them",
+    labelled.ok && labelled.data.changed === 1 && inClass.ok && inClass.data.total === 1 && inClass.data.transactions[0].id === acme1.id && inClass.data.transactions[0].class === "Retail" && inClass.data.transactions[0].location === "Austin" && inClass.data.transactions[0].tags.join() === "Trade show",
+    [labelled, inClass]
+  );
+  const noSuch = await ow.call("label_transactions", { transaction_ids: [acme1.id], class: "Wholesale" });
+  check("a name that isn't on the list is refused, saying where the list is", !noSuch.ok && /No class called Wholesale.*list_labels/.test(noSuch.error), noSuch);
+  const byClass = await or.call("get_profit_and_loss", { period: "all", by_label: "class" });
+  const wholePnl = await or.call("get_profit_and_loss", { period: "all" });
+  check(
+    "get_profit_and_loss by_label has a column per class, the unassigned last, adding up to the whole",
+    byClass.ok && wholePnl.ok && byClass.data.columns.length === 2 && byClass.data.columns[0].class === "Retail" && byClass.data.columns[1].unassigned === true &&
+      Math.abs(byClass.data.net_income.reduce((s: number, x: number) => s + x, 0) - wholePnl.data.net_income) < 0.005,
+    [byClass, wholePnl]
+  );
+  const byClassAccrual = await or.call("get_profit_and_loss", { period: "all", by_label: "class", basis: "accrual" });
+  check("…and is refused on accrual, where nothing has a class", !byClassAccrual.ok && /cash basis/.test(byClassAccrual.error), byClassAccrual);
+  const without = await or.call("list_transactions", { without: "class" });
+  const everyRow = await or.call("list_transactions", {});
+  check("`without` finds what has no class", without.ok && everyRow.ok && without.data.total === everyRow.data.total - 1, [without.ok && without.data.total]);
+  await ow.call("label_transactions", { transaction_ids: [acme1.id], clear: ["class"], remove_tags: ["Trade show"] });
+  await ow.call("update_label", { kind: "class", name: "Retail", new_name: "Shops", archived: true });
+  const lists = await or.call("list_labels");
+  check("clear takes the class off, and update_label renames and archives", lists.ok && JSON.stringify(lists.data.classes) === JSON.stringify([{ name: "Shops", transactions: 0, archived: true }]) && lists.data.locations[0].transactions === 1 && lists.data.tags[0].transactions === 0, lists);
+
+  console.log("\n— statements —");
+  const unreconciled = await or.call("get_reconciliation", { account_code: "1010", through: "2025-12-31" });
+  const onIt: Array<{ id: string; amount: number }> = unreconciled.ok ? unreconciled.data.unreconciled : [];
+  const statementTotal = Math.round(onIt.reduce((s, i) => s + i.amount, 0) * 100) / 100;
+  check("get_reconciliation lists what no statement has, with ids", onIt.length > 1 && unreconciled.ok && unreconciled.data.reconciled_through === null && onIt.every((i) => /^[te]:/.test(i.id)), unreconciled);
+  const newest = await or.call("get_reconciliation", { account_code: "1010", through: "2025-12-31", limit: 1 });
+  check("a limit gives the newest, and says there are more", newest.ok && newest.data.unreconciled.length === 1 && newest.data.unreconciled[0].id === onIt[onIt.length - 1].id && /earlier/.test(newest.data.note), newest);
+  const isOff = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, not_on_statement: [onIt[0].id] });
+  check("reconcile_statement says how far off it is, and leaves it under way", isOff.ok && isOff.data.finished === false && Math.abs(isOff.data.difference - onIt[0].amount) < 0.005 && isOff.data.ticked === onIt.length - 1, isOff);
+  const isDone = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, on_statement: onIt.map((i) => i.id) });
+  const reconciledNow = await or.call("get_reconciliation");
+  check("…and finishes once it adds up", isDone.ok && isDone.data.finished === true && reconciledNow.ok && reconciledNow.data.accounts.find((a: { code: string }) => a.code === "1010").reconciled_through === "2025-12-31", [isDone, reconciledNow]);
+  check("a read-only connection can't reconcile", !(await or.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: 0, not_on_statement: [] })).ok);
+
   console.log("\n— paperwork —");
   const pdfBytes = Buffer.from("%PDF-1.4\n% invoice ACME-1\n");
   const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("receipt")]);

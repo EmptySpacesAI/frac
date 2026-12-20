@@ -20,9 +20,12 @@ import { booksLockedThrough, closeBooks, setBooksLock } from "@/lib/lock";
 import { addTransaction, createManualEntry } from "@/lib/manual";
 import { toCents } from "@/lib/money";
 import { bookOpeningBalance } from "@/lib/reconcile";
+import { plainMoney, toMinorUnits } from "@/lib/currency";
+import { MAX_TICKS_AT_ONCE, editStatement, finishStatement, startStatement, statementStandings, statementWork, tickItems } from "@/lib/statements";
 import { bookResidual } from "@/lib/close";
 import { importStatement } from "@/lib/csvImport";
 import { Refused } from "@/lib/result";
+import { MAX_LABELLED_AT_ONCE, archiveLabel, createLabel, renameLabel, setLabels } from "@/lib/labels";
 import { syncEverything, syncOne, withinBudget, type SyncSummary } from "@/lib/syncWorkspace";
 import { pairTransfer, unpairTransfer } from "@/lib/transfers";
 import { teachRule } from "@/lib/categorize/rules";
@@ -33,10 +36,14 @@ import { BRAND } from "@/lib/brand";
 import {
   Day,
   Dollars,
+  LabelName,
   accountByCode,
   accountsByCode,
   assistantActor,
   bankLineIds,
+  day,
+  labelByName,
+  labelsByName,
   parseDay,
   unchanged,
   unwrap,
@@ -368,6 +375,96 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     async ({ rule_id }) => {
       unwrap(await forgetRule(db, rule_id));
       return { forgotten: true };
+    }
+  );
+
+  // ── Classes, locations and tags ────────────────────────────────────────────
+
+  const Kind = () => z.enum(["class", "location", "tag"]);
+  const kindOf = (k: "class" | "location" | "tag") => ({ class: "CLASS", location: "LOCATION", tag: "TAG" } as const)[k];
+
+  tool(
+    "create_label",
+    {
+      title: "Add a class, location or tag",
+      status: ["Adding it to the list…", "Added"],
+      description:
+        "Adds one name to the company's classes, locations or tags (list_labels has them). Ask the person before making up " +
+        "a new one: these lists are how they want their reports split.",
+      input: { kind: Kind(), name: LabelName() },
+      kind: "write",
+    },
+    async ({ kind, name }) => {
+      const r = unwrap(await createLabel(db, { kind: kindOf(kind), name }));
+      return { kind, name: r.name };
+    }
+  );
+
+  tool(
+    "update_label",
+    {
+      title: "Rename, archive or restore a class, location or tag",
+      status: ["Updating the list…", "List updated"],
+      description:
+        "Renames one, or archives it: an archived one can't be picked any more, and stays on the transactions and reports " +
+        "that have it. `archived: false` brings it back. There is no delete.",
+      input: {
+        kind: Kind(),
+        name: LabelName().describe("What it is called now."),
+        new_name: LabelName().optional(),
+        archived: z.boolean().optional(),
+      },
+      kind: "write",
+      destructive: true,
+      idempotent: true,
+    },
+    async ({ kind, name, new_name, archived }) => {
+      if (new_name === undefined && archived === undefined) throw new Refused("Pass new_name, archived, or both.");
+      const id = await labelByName(db, kindOf(kind), name);
+      if (new_name !== undefined) unwrap(await renameLabel(db, id, new_name));
+      if (archived !== undefined) unwrap(await archiveLabel(db, id, archived));
+      return { kind, name: new_name ?? name, ...(archived !== undefined ? { archived } : {}) };
+    }
+  );
+
+  tool(
+    "label_transactions",
+    {
+      title: "Set the class, location and tags of transactions",
+      status: ["Labelling the transactions…", "Transactions labelled"],
+      description:
+        "Sets the class, the location, or the tags of one or more transactions, by name (list_labels). Changes no amounts " +
+        "and no accounts; the profit & loss by class and by location reads them. What you leave out stays. In the closed " +
+        "period the class and the location can't change, and tags can.",
+      input: {
+        transaction_ids: z.array(z.string().min(1)).min(1).max(MAX_LABELLED_AT_ONCE),
+        class: LabelName().optional().describe("The class to set, replacing any other."),
+        location: LabelName().optional().describe("The location to set, replacing any other."),
+        add_tags: z.array(LabelName()).max(50).optional(),
+        remove_tags: z.array(LabelName()).max(50).optional(),
+        clear: z.array(z.enum(["class", "location"])).max(2).optional().describe("Take the class or the location off."),
+      },
+      kind: "write",
+      destructive: true,
+      idempotent: true,
+    },
+    async (args) => {
+      const set = async (kind: "class" | "location") => {
+        if (args[kind] && args.clear?.includes(kind)) throw new Refused(`Set the ${kind} or clear it, not both.`);
+        return args[kind] ? labelByName(db, kindOf(kind), args[kind]) : args.clear?.includes(kind) ? null : undefined;
+      };
+      const [classId, locationId, addTagIds, removeTagIds] = await Promise.all([
+        set("class"),
+        set("location"),
+        labelsByName(db, "TAG", args.add_tags ?? []),
+        labelsByName(db, "TAG", args.remove_tags ?? []),
+      ]);
+      const r = unwrap(await setLabels(db, { transactionIds: args.transaction_ids, classId, locationId, addTagIds, removeTagIds }));
+      const out = {
+        changed: r.changed,
+        ...(r.lockedRows > 0 ? { kept_in_closed_period: r.lockedRows, note: "Those are in the closed period, so their class and location stayed." } : {}),
+      };
+      return r.changed === 0 ? unchanged(out) : out;
     }
   );
 
@@ -851,6 +948,68 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         booked: usd(Math.abs(r.differenceCents)),
         balance: r.differenceCents > 0 ? "raised" : "lowered",
         entry_id: r.entryId,
+      };
+    }
+  );
+
+  tool(
+    "reconcile_statement",
+    {
+      title: "Reconcile a bank or card statement",
+      status: ["Reconciling the statement…", "Statement reconciled"],
+      description:
+        "Ticks off what is on a bank or card statement against the books, as on the Reconcile page, and finishes when the " +
+        "balance it carries on from plus what is ticked comes to the statement's balance. Changes no booked amount. Call it " +
+        "with the statement's end date and balance and, from get_reconciliation, either `on_statement` (the items that are on " +
+        "it) or `not_on_statement` (tick everything else through the end date). Each call replaces the ticks. While the " +
+        "difference isn't zero it stays under way, and the result says how far off it is: find the cause, a missing or " +
+        "doubled transaction, and tell the person. Never leave an item off just to make the difference zero.",
+      input: {
+        account_code: AccountCode.describe("The bank or card account, by code."),
+        end_date: Day().describe("The statement's last day."),
+        statement_balance: z
+          .number()
+          .max(1e10)
+          .min(-1e10)
+          .describe("The statement's closing balance in the account's own currency. On a card, what is owed, as a positive number."),
+        on_statement: z.array(z.string().min(3).max(60)).max(MAX_TICKS_AT_ONCE).optional().describe("Item ids that are on the statement."),
+        not_on_statement: z.array(z.string().min(3).max(60)).max(MAX_TICKS_AT_ONCE).optional().describe("Item ids that are not: everything else is ticked. [] ticks everything."),
+      },
+      kind: "write",
+      destructive: true,
+      idempotent: true,
+    },
+    async (args) => {
+      if ((args.on_statement === undefined) === (args.not_on_statement === undefined)) throw new Refused("Pass on_statement or not_on_statement, one of them.");
+      const { id: accountId } = await accountByCode(db, args.account_code);
+      const standing = (await statementStandings(db)).find((s) => s.account.id === accountId);
+      if (!standing) throw new Refused("That isn't a bank or card account with anything booked on it. get_reconciliation lists them.");
+      const { account, open } = standing;
+      const endDate = parseDay(args.end_date);
+      const endingCents = toMinorUnits(args.statement_balance, account.currency);
+      if (Math.abs(Number(plainMoney(endingCents, account.currency)) - args.statement_balance) > 1e-6) throw new Refused("The balance has more decimal places than its currency.");
+      let id: string;
+      if (open) {
+        if (day(open.endDate) !== args.end_date) throw new Refused(`The statement of ${day(open.endDate)} is under way on ${account.name}. Finish that one first, or the person can discard it on the Reconcile page.`);
+        id = open.id;
+        unwrap(await editStatement(db, id, { endDate, endingCents }));
+      } else {
+        id = unwrap(await startStatement(db, { accountId, endDate, endingCents })).id;
+      }
+      unwrap(await tickItems(db, id, { only: true, ...(args.on_statement ? { on: args.on_statement } : { through: endDate, except: args.not_on_statement }) }));
+      const work = (await statementWork(db, id))!;
+      const money = (cents: number) => Number(plainMoney(cents, account.currency));
+      const missing = (args.on_statement ?? []).filter((k) => !work.items.some((i) => i.key === k));
+      const done = work.differenceCents === 0 && missing.length === 0;
+      if (done) unwrap(await finishStatement(db, id));
+      return {
+        finished: done,
+        opening_balance: money(work.openingCents),
+        ticked: work.items.filter((i) => i.ticked).length,
+        ticked_total: money(work.tickedCents),
+        statement_balance: money(work.endingCents),
+        difference: money(work.differenceCents),
+        ...(missing.length ? { not_found: missing, note: "Those ids aren't on this account through the end date, or are on a finished statement. get_reconciliation has the current ones." } : {}),
       };
     }
   );

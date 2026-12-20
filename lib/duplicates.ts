@@ -6,7 +6,9 @@ import { lockForEdit } from "@/lib/journal";
 import { displayCents } from "@/lib/feedSigns";
 import { lockError } from "@/lib/lock";
 import { moveAttached } from "@/lib/documents";
+import { moveLabels } from "@/lib/labels";
 import { movePayments } from "@/lib/settlements";
+import { moveTick, transactionItem } from "@/lib/statements";
 import { Refused, fail } from "@/lib/result";
 
 // A transaction someone added by hand before the bank was connected — or on a
@@ -189,7 +191,9 @@ export async function mergeManualIntoFeed(
         })),
       });
       await moveAttached(tx, manual.id, feed.id);
+      await moveLabels(tx, manual.id, feed.id);
       await movePayments(tx, manual.id, feed.id);
+      await moveTick(tx, transactionItem(manual.id), transactionItem(feed.id));
       // What was decided about a loan payment's interest goes with the lines it
       // is about (lib/loans.ts). The bank's row had been split as a second
       // payment that month: that goes with the lines it had.

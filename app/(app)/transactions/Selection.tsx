@@ -14,24 +14,31 @@ import {
   useTransition,
 } from "react";
 import { toast } from "sonner";
-import { X } from "lucide-react";
+import { Tag, X } from "lucide-react";
 import AccountCombobox from "@/components/AccountCombobox";
 import { announce } from "@/components/Announcer";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { runAction, toastError } from "@/lib/runAction";
 import type { AccountType } from "@/lib/types";
+import type { LabelOption } from "@/lib/labelKinds";
 import { recategorizeMany, undoRecategorizeMany } from "./actions";
+import LabelsDialog from "./LabelsDialog";
 
 type Option = { id: string; code: string; name: string; type: AccountType };
 
+/** A row that can be ticked: its transaction, and in To review the category line a pick would move. */
+export type Tickable = { id: string; lineId: string | null };
+
 type Selection = {
+  /** To review, where what is ticked can be categorised too. */
+  review: boolean;
   /** What is ticked and still on screen, at the moment of asking. */
   selected: () => Set<string>;
   subscribe: (onChange: () => void) => () => void;
-  toggle: (lineId: string) => void;
-  setMany: (lineIds: string[], on: boolean) => void;
-  /** Moves the keyboard to the bar's "Categorise as…" picker. */
+  toggle: (id: string) => void;
+  setMany: (ids: string[], on: boolean) => void;
+  /** Moves the keyboard to the bar's first control. */
   focusBar: () => void;
 };
 
@@ -70,7 +77,7 @@ function tickStore() {
 
 const SelectionContext = createContext<Selection | null>(null);
 
-/** Null outside To review, where the rows have no boxes. */
+/** Null where the rows have no boxes: outside To review, for a company with no classes, locations or tags. */
 export function useSelection(): Selection | null {
   return useContext(SelectionContext);
 }
@@ -78,11 +85,11 @@ export function useSelection(): Selection | null {
 const noSubscribe = () => () => {};
 
 /** Whether this row's box is ticked; the row re-renders only when that flips. */
-export function useIsSelected(lineId: string | null): boolean {
+export function useIsSelected(id: string | null): boolean {
   const sel = useSelection();
   return useSyncExternalStore(
     sel?.subscribe ?? noSubscribe,
-    () => lineId !== null && sel !== null && sel.selected().has(lineId),
+    () => id !== null && sel !== null && sel.selected().has(id),
     () => false
   );
 }
@@ -100,40 +107,46 @@ const GROUPS: Array<{ type: AccountType; label: string }> = [
 ];
 
 /**
- * To review's bulk mode (S55): tick rows, then "Categorise N as…" once. Each
- * line still goes through the single-pick rules on the server, and each
- * teaches its own rule, so the next sync files that counterparty itself.
+ * Bulk mode: tick rows, then act on them once. In To review that is "Categorise
+ * N as…" (S55) — each line still goes through the single-pick rules on the
+ * server, and each teaches its own rule, so the next sync files that
+ * counterparty itself — and everywhere, once the company has any, their class,
+ * location and tags.
  */
 export function SelectionProvider({
+  review,
   options,
+  labels,
   visible,
   children,
 }: {
+  review: boolean;
   options: Option[];
+  labels: LabelOption[];
   /** The rows on screen that can be ticked; anything else ticked earlier is dropped. */
-  visible: string[];
+  visible: Tickable[];
   children: React.ReactNode;
 }) {
   const [store] = useState(tickStore);
   const [pending, start] = useTransition();
-  const visibleKey = visible.join(",");
+  const visibleKey = visible.map((r) => r.id).join(",");
   // Before paint, so a page change never shows the last page's count.
   useLayoutEffect(() => store.show(visibleKey ? visibleKey.split(",") : []), [store, visibleKey]);
 
   const toggle = useCallback(
-    (lineId: string) =>
+    (id: string) =>
       store.update((s) => {
         const next = new Set(s);
-        if (!next.delete(lineId)) next.add(lineId);
+        if (!next.delete(id)) next.add(id);
         return next;
       }),
     [store]
   );
   const setMany = useCallback(
-    (lineIds: string[], on: boolean) =>
+    (ids: string[], on: boolean) =>
       store.update((s) => {
         const next = new Set(s);
-        for (const id of lineIds) {
+        for (const id of ids) {
           if (on) next.add(id);
           else next.delete(id);
         }
@@ -143,10 +156,10 @@ export function SelectionProvider({
   );
   // The bar sits above the list, and Enter on a ticked row's box jumps to its
   // picker: after the table it was a thousand tab stops away (R-M47).
-  const focusBar = useCallback(() => document.getElementById(PICKER_ID)?.focus(), []);
+  const focusBar = useCallback(() => (document.getElementById(PICKER_ID) ?? document.getElementById(LABELS_ID))?.focus(), []);
   const value = useMemo(
-    () => ({ selected: store.selected, subscribe: store.subscribe, toggle, setMany, focusBar }),
-    [store, toggle, setMany, focusBar]
+    () => ({ review, selected: store.selected, subscribe: store.subscribe, toggle, setMany, focusBar }),
+    [review, store, toggle, setMany, focusBar]
   );
   const selected = useSyncExternalStore(store.subscribe, store.selected, store.selected);
   const list = useRef<HTMLDivElement>(null);
@@ -158,11 +171,11 @@ export function SelectionProvider({
   const filed = useRef(false);
   useEffect(() => {
     if (count === lastCount.current) return;
-    if (count > 0) announce(`${count} selected.${lastCount.current === 0 ? " Press Enter on a ticked row to categorise them." : ""}`);
+    if (count > 0) announce(`${count} selected.${lastCount.current === 0 ? ` Press Enter on a ticked row to ${review ? "categorise" : "label"} them.` : ""}`);
     else if (!filed.current) announce("Nothing selected.");
     filed.current = false;
     lastCount.current = count;
-  }, [count]);
+  }, [count, review]);
   // Where the keyboard goes once the bar has gone: the list's first box, else
   // the list — not the top of the page.
   const focusList = () =>
@@ -176,13 +189,15 @@ export function SelectionProvider({
     // The picker stays enabled while this runs, so focus has somewhere to go
     // back to (sweep S18); a second pick meanwhile is ignored instead.
     if (pending) return;
-    const lineIds = [...selected];
+    const lineOf = new Map(visible.map((r) => [r.id, r.lineId]));
+    const idOf = new Map(visible.map((r) => [r.lineId, r.id]));
+    const lineIds = [...selected].map((id) => lineOf.get(id)).filter((id): id is string => !!id);
     start(async () => {
       const r = await runAction(() => recategorizeMany({ lineIds, accountId }));
       if (!r.ok) return;
       // What the time ran out on stays ticked for another go (R-M42).
       filed.current = r.moved > 0;
-      store.update(() => new Set(r.left));
+      store.update(() => new Set(r.left.map((lineId) => idOf.get(lineId)).filter((id): id is string => !!id)));
       const more = r.alsoMoved > 0 ? ` — and ${r.alsoMoved} more from the same places` : "";
       if (r.moved > 0) {
         const undo = r.undo;
@@ -226,18 +241,38 @@ export function SelectionProvider({
           <span className="text-sm">
             <span className="font-mono">{count}</span> selected
           </span>
-          <AccountCombobox
-            id={PICKER_ID}
-            accounts={options}
-            value=""
-            onChange={categorise}
-            groups={GROUPS}
-            showCode={false}
-            size="sm"
-            placeholder="Categorise as…"
-            aria-label={`Categorise the ${count} selected as`}
-            className="w-56"
-          />
+          {review && (
+            <AccountCombobox
+              id={PICKER_ID}
+              accounts={options}
+              value=""
+              onChange={categorise}
+              groups={GROUPS}
+              showCode={false}
+              size="sm"
+              placeholder="Categorise as…"
+              aria-label={`Categorise the ${count} selected as`}
+              className="w-56"
+            />
+          )}
+          {labels.length > 0 && (
+            <LabelsDialog
+              ids={() => [...store.selected()]}
+              labels={labels}
+              subject={`${count} ${count === 1 ? "transaction" : "transactions"}`}
+              onDone={() => {
+                filed.current = true;
+                store.update(() => new Set());
+                focusList();
+              }}
+              trigger={
+                <Button id={LABELS_ID} variant="outline" size="sm">
+                  <Tag />
+                  Class &amp; tags…
+                </Button>
+              }
+            />
+          )}
           {pending && <Spinner />}
           <Button
             variant="ghost"
@@ -262,14 +297,15 @@ export function SelectionProvider({
 }
 
 const PICKER_ID = "bulk-categorise";
+const LABELS_ID = "bulk-labels";
 
 /** The header's "all on this page" box. */
-export function SelectAll({ lineIds }: { lineIds: string[] }) {
+export function SelectAll({ ids }: { ids: string[] }) {
   const sel = useSelection();
   const selected = useSelected(sel);
-  if (!sel || !selected || lineIds.length === 0) return null;
-  const all = lineIds.every((id) => selected.has(id));
-  const some = !all && lineIds.some((id) => selected.has(id));
+  if (!sel || !selected || ids.length === 0) return null;
+  const all = ids.every((id) => selected.has(id));
+  const some = !all && ids.some((id) => selected.has(id));
   return (
     <input
       type="checkbox"
@@ -279,7 +315,7 @@ export function SelectAll({ lineIds }: { lineIds: string[] }) {
       ref={(el) => {
         if (el) el.indeterminate = some;
       }}
-      onChange={() => sel.setMany(lineIds, !all)}
+      onChange={() => sel.setMany(ids, !all)}
     />
   );
 }

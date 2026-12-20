@@ -385,6 +385,64 @@ whether it books by itself or waits on the page for them to press Book.
 
 `pnpm run verify:recurring` holds all of it.
 
+## Classes, locations and tags
+
+What a company sorts its transactions by besides the account: at most one **class** (a
+department, a project, a line of business) and one **location** per transaction, and any
+number of **tags**. The three lists are on Classes & tags (`app/(app)/classes`); once
+there is one, each row on Transactions has a tag icon, rows can be ticked to set several
+at once, and the list filters by them. `lib/labels.ts` has the rules:
+
+- **On the `Transaction`, like the paperwork**, so a rebuild, which replaces the entry,
+  leaves them. They follow the row the same way too: to the settled card charge, and to
+  the bank's copy of a hand-added payment (`moveLabels`). What that row already had of its
+  own stays. The two halves of a matched transfer keep their own, the hidden one's hidden
+  with it, so unmatching gives each back what it had.
+- **Archive, never delete.** An archived one is out of the pickers and stays on its
+  transactions and reports. Deleting it would move a year's money to Unassigned.
+- **They change no booked amount, but a class and a location do move money between the
+  columns of a report**, so neither can change on a transaction in the closed period.
+  Tags can: no statement reads them.
+
+The P&L has a **By class** and a **By location** view (`profitAndLossByLabel`; `by_label`
+on `get_profit_and_loss`; each exports). It reads the same entries as the P&L, each in one
+column, so the columns add up to it. It is cash basis only: on accrual the figures come from
+invoices and bills, which have no class. **Unassigned**, always last, is what has no class. A
+**journal entry with no transaction behind it** (written by hand, depreciation, mileage)
+can't carry one, so it is there, and the page says how much of the column that is. A reversal, and the correcting entry that
+reclassifies a closed transaction, go with the transaction they correct: a reversed sale
+comes off its own class. `pnpm run verify:classes` holds all of it.
+
+## Reconciling statements
+
+Reconcile (`app/(app)/reconcile`, `lib/statements.ts`) ticks a bank or card statement off
+against the books: its end date and balance, then every row that is on it, and it can be
+finished only when the balance it carries on from plus what is ticked comes to the
+statement's balance. It is not the books-against-the-bank check (`lib/reconcile.ts`,
+Integrations), which compares today's balance with the one a bank's feed reports and can't
+say which row is wrong.
+
+- **The opening balance** is the last finished statement's. An account's first starts from
+  zero and lists everything before it too, opening balance included, so "Tick everything
+  through" the day before covers the years already behind it.
+- **Amounts are in the account's own currency**, and on a card what is owed: a charge adds,
+  a payment takes off. A pending charge isn't listed, as no statement has it.
+- **A tick is on the transaction**, or on the journal entry when no transaction is behind
+  it: both outlive a rebuild. Each half of a matched transfer is its own bank's row, so
+  matching and unmatching keep ticks. Where one row takes another's place (a hand-added
+  one merged into the bank's, a row filed onto a bank that then sends its own, a
+  correction folded back when the books reopen), `moveTick` hands the tick over.
+- **Something reconciled that is changed or removed later** is found by comparing each tick
+  with the amount and day it was finished with. The page names it, and so does the close
+  checklist, which also says when a later statement was out by the close date and isn't
+  reconciled. Nothing is refused: the fix is to put it back, or to undo the statement.
+- **Undo** opens the last finished statement again with its ticks; only the last, since the
+  next one's opening balance is its. Nothing here changes a booked amount, so it all works in
+  a closed period.
+
+`get_reconciliation` and `reconcile_statement` are the same for an assistant holding the
+statement. `pnpm run verify:statements` holds all of it.
+
 ## Paperwork
 
 Every transaction can carry its paperwork — the receipt for a card charge, the

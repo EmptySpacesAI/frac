@@ -58,10 +58,10 @@ code (`5000`), amounts are US dollars, dates `YYYY-MM-DD`:
 
 | | |
 |---|---|
-| Look | `get_company_overview` · `list_accounts` · `list_transactions` (by amount, missing files, to review…) · `list_journal_entries` · `get_account_ledger` · `list_category_rules` · `find_transfer_matches` · `get_profile` (who this connection is, for ChatGPT's account labels) |
-| Reports | `get_profit_and_loss` · `get_balance_sheet` · `get_cash_flow` · `get_trial_balance` · `get_runway` · `get_payments_by_payee` · `get_1099_contractors` · `get_year_end` · `get_tax_report` · `get_budget` (against actual) · `get_close_checklist` · `list_activity` |
+| Look | `get_company_overview` · `list_accounts` · `list_transactions` (by amount, missing files, to review…) · `list_journal_entries` · `get_account_ledger` · `list_category_rules` · `list_labels` (classes, locations, tags) · `find_transfer_matches` · `get_profile` (who this connection is, for ChatGPT's account labels) |
+| Reports | `get_profit_and_loss` · `get_balance_sheet` · `get_cash_flow` · `get_trial_balance` · `get_runway` · `get_payments_by_payee` · `get_1099_contractors` · `get_year_end` · `get_tax_report` · `get_budget` (against actual) · `get_close_checklist` · `get_reconciliation` (statements: what is unreconciled, what changed since) · `list_activity` |
 | Billing | `list_invoices` (what each customer owes, by age) · `list_bills` (what the company owes) · `list_items` (what is in stock, and what it cost) |
-| Categorise | `categorize_transaction` (teaches a rule, like the UI) · `categorize_transactions` (several, one account) · `create_category_rule` (before the first charge) · `reclassify_transaction` (closed period) · `split_transaction` · `forget_category_rule` |
+| Categorise | `categorize_transaction` (teaches a rule, like the UI) · `categorize_transactions` (several, one account) · `create_category_rule` (before the first charge) · `reclassify_transaction` (closed period) · `split_transaction` · `forget_category_rule` · `label_transactions` · `create_label` · `update_label` |
 | Transfers | `match_transfer` · `unmatch_transfer` |
 | Write | `add_transaction` · `create_journal_entry` · `reverse_journal_entry` · `delete_journal_entry` · `update_entry_memo` · `set_budget` |
 | Chart | `create_account` · `update_account` · `remove_account` · `restore_account` |
@@ -70,7 +70,7 @@ code (`5000`), amounts are US dollars, dates `YYYY-MM-DD`:
 | Mileage | `list_mileage` · `add_trips` · `book_mileage` |
 | Recurring | `list_recurring` (how often, and what is due) · `book_recurring` (book or skip one that is due) |
 | Home office | `get_home_office` · `set_home_office` |
-| Feeds | `sync_banks` · `import_bank_statement` (a CSV, OFX, QFX or QBO file for a bank without a feed) · `set_opening_balance` (match a bank account to a statement) · `book_fx_residual` |
+| Feeds | `sync_banks` · `import_bank_statement` (a CSV, OFX, QFX or QBO file for a bank without a feed) · `reconcile_statement` (tick off a bank or card statement) · `set_opening_balance` (match a bank account to a statement) · `book_fx_residual` |
 | Paperwork | `attach_document` (small files) · `get_upload_link` (a 30-minute link for the person to attach one) · `get_document` (reads a PDF or image back; images over ~4.5 MB described, not sent) · `remove_document` |
 | Notes | `list_transaction_notes` · `add_transaction_note` · `delete_transaction_note` (its author's, or an owner's to delete) |
 | Owners and accountants | `close_books` · `reopen_books` |

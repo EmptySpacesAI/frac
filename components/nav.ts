@@ -4,6 +4,7 @@ import {
   BookText,
   Bot,
   CalendarCheck,
+  ClipboardCheck,
   Boxes,
   Building2,
   FileText,
@@ -17,6 +18,7 @@ import {
   Settings,
   Sigma,
   ListChecks,
+  Tags,
   TrendingUp,
   Users,
   Waves,
@@ -67,6 +69,12 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
         label: "Imports",
         icon: FileDown,
         keywords: ["square", "stripe", "shopify", "paypal", "clover", "toast", "etsy", "amazon", "venmo", "gusto", "adp", "paychex", "payroll", "sales", "csv", "upload"],
+      },
+      {
+        href: "/reconcile",
+        label: "Reconcile",
+        icon: ClipboardCheck,
+        keywords: ["bank statement", "card statement", "reconciliation", "tick", "balance", "match"],
       },
     ],
   },
@@ -222,6 +230,12 @@ export const NAV_FOOTER: NavItem[] = [
     // matching a person taught (A6-33).
     icon: ListChecks,
     keywords: ["categorisation", "categorization", "learned"],
+  },
+  {
+    href: "/classes",
+    label: "Classes & tags",
+    icon: Tags,
+    keywords: ["class", "location", "department", "project", "label", "tag"],
   },
   { href: "/team", label: "Team", icon: Users, keywords: ["users", "members", "invite", "people"] },
   {

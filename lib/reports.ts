@@ -49,16 +49,16 @@ export async function profitAndLoss(db: TenantDb, from: Date, to: Date, basis?: 
   return profitAndLossFrom(await accountBalances(db, { from, to, basis }));
 }
 
-/** One account across months, for the by-month P&L. */
-export type MonthlyRow = { id: string; code: string; name: string; byMonth: number[]; total: number };
+/** One account across a P&L's columns: months, or classes and locations (lib/labels.ts). */
+export type ColumnRow = { id: string; code: string; name: string; amounts: number[]; total: number };
 
 export type MonthlyProfitAndLoss = {
   /** The first day of each month shown, oldest first. */
   months: Date[];
   /** True when the period was longer than MAX_PNL_MONTHS and only its last months are shown. */
   truncated: boolean;
-  income: MonthlyRow[];
-  expense: MonthlyRow[];
+  income: ColumnRow[];
+  expense: ColumnRow[];
   totals: { income: number[]; expense: number[]; net: number[] };
 };
 
@@ -92,24 +92,24 @@ export async function profitAndLossByMonth(
   }));
   const byWindow = await windowedBalances(db, windows, basis);
 
-  const rows = new Map<string, MonthlyRow & { type: string }>();
+  const rows = new Map<string, ColumnRow & { type: string }>();
   windows.forEach((w, i) => {
     for (const b of byWindow[w.key] ?? []) {
       if ((b.type !== "INCOME" && b.type !== "EXPENSE") || b.signedCents === 0) continue;
       let r = rows.get(b.id);
       if (!r) {
-        r = { id: b.id, code: b.code, name: b.name, type: b.type, byMonth: months.map(() => 0), total: 0 };
+        r = { id: b.id, code: b.code, name: b.name, type: b.type, amounts: months.map(() => 0), total: 0 };
         rows.set(b.id, r);
       }
-      r.byMonth[i] = b.signedCents;
+      r.amounts[i] = b.signedCents;
       r.total += b.signedCents;
     }
   });
   const sorted = [...rows.values()].sort((a, b) => a.code.localeCompare(b.code));
-  const strip = ({ type: _type, ...r }: MonthlyRow & { type: string }): MonthlyRow => r;
+  const strip = ({ type: _type, ...r }: ColumnRow & { type: string }): ColumnRow => r;
   const income = sorted.filter((r) => r.type === "INCOME").map(strip);
   const expense = sorted.filter((r) => r.type === "EXPENSE").map(strip);
-  const sum = (rs: MonthlyRow[]) => months.map((_, i) => rs.reduce((s, r) => s + r.byMonth[i], 0));
+  const sum = (rs: ColumnRow[]) => months.map((_, i) => rs.reduce((s, r) => s + r.amounts[i], 0));
   const incomeTotals = sum(income);
   const expenseTotals = sum(expense);
   return {
