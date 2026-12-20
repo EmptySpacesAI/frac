@@ -16,6 +16,7 @@ import {
 } from "@/lib/homeOfficeMath";
 import { oneAtATime } from "@/lib/lock";
 import { mileageDeduction } from "@/lib/mileage";
+import { DISPOSAL_PREFIX } from "@/lib/ownEntries";
 import { endOfDay, startOfDay } from "@/lib/period";
 import { profitAndLoss } from "@/lib/reports";
 import { fail, Refused, type Result } from "@/lib/result";
@@ -152,6 +153,8 @@ export type HomeOfficeYear = {
   profitCents: number | null;
   /** Of that, costs in the books that Schedule C doesn't deduct: half of meals, gifts to charity, and what is marked not deductible. */
   addedBackCents: number;
+  /** Gains on equipment sold, left out of it: they go on Form 4797, not Schedule C. */
+  assetGainsCents: number;
   offices: Array<{ office: HomeOfficeRow; figure: HomeOfficeFigure }>;
   /** All of them together. */
   deductionCents: number;
@@ -169,16 +172,25 @@ export async function homeOfficeDeduction(db: TenantDb, year: number, opts: { pr
   const all = (await db.homeOffice.findMany({ where: { year }, select: SELECT, orderBy: { person: "asc" } })).map(asRow);
   const basis = all.length === 0 || all.some((o) => o.basis === now) ? now : all[0].basis;
   const rows = all.filter((o) => o.basis === basis);
-  const worked = basis === "SCHEDULE_C" && opts.profitCents === undefined ? await scheduleCProfit(db, year) : { profitCents: null, addedBackCents: 0 };
+  const worked = basis === "SCHEDULE_C" && opts.profitCents === undefined ? await scheduleCProfit(db, year) : { profitCents: null, addedBackCents: 0, assetGainsCents: 0 };
   const profitCents = basis === "SCHEDULE_C" ? opts.profitCents ?? worked.profitCents : null;
   const offices = rows.map((office) => ({ office, figure: homeOfficeFigure(office, basis === "PARTNER" ? office.incomeCents : profitCents) }));
-  return { year, basis, profitCents, addedBackCents: worked.addedBackCents, offices, deductionCents: offices.reduce((s, o) => s + o.figure.deductionCents, 0) };
+  return { year, basis, profitCents, addedBackCents: worked.addedBackCents, assetGainsCents: worked.assetGainsCents, offices, deductionCents: offices.reduce((s, o) => s + o.figure.deductionCents, 0) };
 }
 
-/** The books' profit, less mileage nobody has booked, with what Schedule C doesn't deduct put back. */
-async function scheduleCProfit(db: TenantDb, year: number): Promise<{ profitCents: number; addedBackCents: number }> {
-  const [pnl, mileage, accounts] = await Promise.all([
-    profitAndLoss(db, new Date(Date.UTC(year, 0, 1)), endOfDay(new Date(Date.UTC(year, 11, 31)))),
+/**
+ * The books' profit, less mileage nobody has booked and gains on equipment
+ * sold, with what Schedule C doesn't deduct put back. A loss on equipment
+ * stays in: Form 8829 takes it off the limit too.
+ */
+async function scheduleCProfit(db: TenantDb, year: number): Promise<{ profitCents: number; addedBackCents: number; assetGainsCents: number }> {
+  const [from, to] = [new Date(Date.UTC(year, 0, 1)), endOfDay(new Date(Date.UTC(year, 11, 31)))];
+  const [pnl, gains, mileage, accounts] = await Promise.all([
+    profitAndLoss(db, from, to),
+    db.journalLine.aggregate({
+      where: { account: { type: "INCOME" }, journalEntry: { date: { gte: from, lte: to }, clientReference: { startsWith: DISPOSAL_PREFIX } } },
+      _sum: { creditCents: true },
+    }),
     mileageDeduction(db, year),
     db.account.findMany({ where: { type: "EXPENSE", taxLine: { not: null } }, select: { id: true, taxLine: true } }),
   ]);
@@ -188,7 +200,8 @@ async function scheduleCProfit(db: TenantDb, year: number): Promise<{ profitCent
     if (line === "meals") return s + Math.round(e.amountCents / 2);
     return isTaxCategory(line) && taxLineOn("SCHEDULE_C", line) === null ? s + e.amountCents : s;
   }, 0);
-  return { profitCents: pnl.netIncome - mileage.notBookedCents + addedBackCents, addedBackCents };
+  const assetGainsCents = Number(gains._sum.creditCents ?? 0);
+  return { profitCents: pnl.netIncome - mileage.notBookedCents + addedBackCents - assetGainsCents, addedBackCents, assetGainsCents };
 }
 
 /** Names are matched whatever their capitals, here and in saveHomeOffice. */

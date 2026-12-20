@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { RECLASS_PREFIX } from "@/lib/reclassify";
 
 // Entries the app writes and keeps right by itself are found again by their
@@ -34,3 +35,17 @@ export function keptByRegister(clientReference: string | null | undefined): stri
   }
   return null;
 }
+
+/**
+ * The entries here that spend nothing, with "JournalEntry" as je: depreciation
+ * and a disposal, whose money left when the asset was bought, and mileage put
+ * in as the owner's capital. They are expenses on the P&L and no part of burn.
+ * Mileage the company owes somebody is money it will pay, and stays in.
+ */
+export const SPENDS_NOTHING_SQL = Prisma.sql`(
+  je."clientReference" ~ '^dep:[a-z0-9]{20,}:[0-9]{4}-[0-9]{2}$'
+  OR je."clientReference" ~ '^disposal:[a-z0-9]{20,}$'
+  OR (je."clientReference" ~ '^mileage:[a-z0-9]{20,}$' AND EXISTS (
+    SELECT 1 FROM "JournalLine" ol JOIN "Account" oa ON oa."id" = ol."accountId"
+    WHERE ol."journalEntryId" = je."id" AND ol."creditCents" > 0 AND oa."type" = 'EQUITY'))
+)`;

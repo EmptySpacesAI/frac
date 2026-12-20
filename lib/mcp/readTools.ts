@@ -888,7 +888,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       description:
         "How long the cash lasts at several burn rates: last month's, and the 3-, 6- and 12-month and year-to-date " +
         "averages. Runway divides cash on hand less what is owed on the cards (card spending is already in burn " +
-        "but hasn't left the bank). Gross burn is expenses only; net burn takes sales revenue (4000–4099) off — " +
+        "but hasn't left the bank). Gross burn is expenses only, without depreciation; net burn takes sales revenue (4000–4099) off — " +
         "what investors usually mean. A window the books cover under half a month of is not_enough_history; " +
         "with no bank in the books (a company on a card feed alone) every runway is no_bank. " +
         "Optional what-ifs: a one-time spend taken off the cash, and monthly revenue netted off the burn.",

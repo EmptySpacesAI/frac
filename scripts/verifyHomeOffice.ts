@@ -72,6 +72,7 @@ async function withDatabase() {
   const { createWorkspace, setCompanyProfile } = await import("@/lib/workspaces");
   const { saveHomeOffice, removeHomeOffice, homeOfficeDeduction, homeOfficeYears, carriedInto } = await import("@/lib/homeOffice");
   const { saveTrip, bookMileage } = await import("@/lib/mileage");
+  const { saveAsset, disposeAsset } = await import("@/lib/assets");
   const { addTransaction } = await import("@/lib/manual");
   type Input = Parameters<typeof saveHomeOffice>[1];
   type Profile = Parameters<typeof setCompanyProfile>[1];
@@ -117,6 +118,18 @@ async function withDatabase() {
     const withMeals = await homeOfficeDeduction(db, 2025);
     check("half of meals, and gifts, don't lower the limit, as Schedule C doesn't deduct them", withMeals.profitCents === 183_000 && withMeals.addedBackCents === 17_000, JSON.stringify([withMeals.profitCents, withMeals.addedBackCents]));
     for (const t of spent) if (t.ok) await db.journalEntry.deleteMany({ where: { transaction: { is: { id: t.id } } } });
+    const sell = async (name: string, proceedsCents: number) => {
+      const r = await saveAsset(db, { name, kind: "VEHICLE", costCents: 100_000, salvageCents: 0, method: "NONE", lifeMonths: null, inServiceOn: on("2025-01-02"), openingDepreciationCents: 0, depreciateFrom: null, assetAccountId: null, accumulatedAccountId: null, expenseAccountId: null });
+      if (!r.ok) throw new Error(r.error);
+      const sold = await disposeAsset(db, r.id, { on: on("2025-06-01"), proceedsCents });
+      if (!sold.ok) throw new Error(sold.error);
+    };
+    await sell("Example Van", 150_000);
+    const withGain = await homeOfficeDeduction(db, 2025);
+    check("a gain on a van sold doesn't raise the limit: it isn't on Schedule C", withGain.profitCents === 193_000 && withGain.assetGainsCents === 50_000, JSON.stringify([withGain.profitCents, withGain.assetGainsCents]));
+    await sell("Example Trailer", 90_000);
+    check("…and a loss on one lowers it", (await homeOfficeDeduction(db, 2025)).profitCents === 183_000);
+    await db.journalEntry.deleteMany({ where: { clientReference: { startsWith: "disposal:" } } });
     const again = await saveHomeOffice(db, input());
     check("one a year: a second is refused, and a year to come", !again.ok && /already/.test(again.error) && !(await saveHomeOffice(db, input({ year: new Date().getUTCFullYear() + 2 }))).ok);
     check("the next year is offered what this one kept back", (await carriedInto(db, 2026))[""] === 47_000 && (await carriedInto(db, 2025))[""] === undefined, JSON.stringify(await carriedInto(db, 2026)));

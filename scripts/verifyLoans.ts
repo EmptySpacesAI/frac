@@ -94,6 +94,8 @@ function pure() {
   check("far more than was owed is left for a person", over.rows[0].problem === "OVERPAID" && over.rows[0].principalCents === 1_000_000);
   const zero = split([paid("2026-02-15", 40_000), paid("2026-03-15", 60_000)], free);
   check("0%: any payment is principal, and the loan ends when it is paid", zero.state.balanceCents === 0 && zero.rows.every((r) => r.interestCents === 0 && r.problem === null));
+  const freeEarly = [null, { principalCents: 33_334, interestCents: 0 }].map((b) => remainingSchedule(free, split([paid("2026-02-10", 33_334, b)], free).state)[0].due);
+  check("…and one a few days early is that month's, once it is booked too", freeEarly.map(day).join() === "2026-03-15,2026-03-15", freeEarly.map(day).join());
   const booked = split([paid("2026-02-15", level, { principalCents: level - 4_950, interestCents: 4_950 }), paid("2026-03-15", level)]);
   check("a split already booked is kept, and its few cents' difference isn't charged again", booked.rows[0].interestCents === 4_950 && booked.rows[1].interestCents === Math.round((booked.rows[0].balanceCents * 0.06) / 12));
   const allPrincipal = split([paid("2026-02-15", 10_000, { principalCents: 10_000, interestCents: 0 }), paid("2026-02-16", level)]);
@@ -131,6 +133,7 @@ async function withDatabase() {
   const { finishSync } = await import("@/lib/syncWorkspace");
   const { rebuildJournalEntries } = await import("@/lib/rebuild");
   const { removeAccount } = await import("@/lib/accountEdits");
+  const { closeChecks } = await import("@/lib/close");
   const { closeBooks, setBooksLock } = await import("@/lib/lock");
   const { createManualEntry, addTransaction } = await import("@/lib/manual");
   const { mergeManualIntoFeed } = await import("@/lib/duplicates");
@@ -191,7 +194,10 @@ async function withDatabase() {
     await file(first.id, owed.id);
     const before = (await loanStandings(db, on("2026-02-28"), loan.id))[0];
     check("filed to the loan, the page shows the split before it is booked", before.payments.length === 1 && before.payments[0].status === "OPEN" && before.payments[0].interestCents === 5_000);
+    const toClose = async (through: string) => (await closeChecks(db, on("2026-01-01"), on(through))).some((c) => c.id === "loans");
+    check("the close checklist asks for it to be split, for a close that takes it in", (await toClose("2026-02-28")) && !(await toClose("2026-01-31")));
     const pass1 = await finishSync(db);
+    check("…and not once it is", !(await toClose("2026-02-28")));
     check("the pass after a sync splits it: $50.00 interest, the rest off the loan", pass1.loanPaymentsSplit === 1 && (await partsOf(first.id)) === `2501:${level - 5_000} 6140:5000`, await partsOf(first.id));
     check("…once", (await finishSync(db)).loanPaymentsSplit === 0);
     // The rule taught above files the next payment to the loan as it arrives.
@@ -335,6 +341,30 @@ async function withDatabase() {
     await finishSync(db);
     const owner = await db.loanPayment.findFirstOrThrow({ where: { transactionId: toB } });
     check("one moved whole to another loan is split by that loan's terms", wholeOnB?.status === "OPEN" && owner.loanId === B.id, `${wholeOnB?.status} ${owner.loanId === B.id}`);
+
+    // Interest somebody books by a journal entry of their own, after the payment and before it.
+    const interestEntry = async (account: string, date: string) => {
+      const r = await createManualEntry(db, { date: on(date), memo: "Loan interest", lines: [{ accountId: interestAcct.id, debitCents: 5_000, creditCents: 0 }, { accountId: account, debitCents: 0, creditCents: 5_000 }] });
+      if (!r.ok) throw new Error(r.error);
+    };
+    const byHandAfter = await two("Press G");
+    const g = byHandAfter.liabilityAccount;
+    const g1 = await pay(g.id, "2026-02-15");
+    await interestEntry(g.id, "2026-02-28");
+    const g2 = await pay(g.id, "2026-03-15");
+    await finishSync(db);
+    const sg = (await loanStandings(db, on("2026-03-31"), byHandAfter.id))[0];
+    check("interest already booked by a journal entry isn't booked again: the payment before it stays whole", (await partsOf(g1)) === `${g.code}:${level}`, await partsOf(g1));
+    check("…the next one is split as ever, and the loan stands where the terms say", (await partsOf(g2)) === `${g.code}:${level - inOrder[1]} 6140:${inOrder[1]}` && sg.state.balanceCents === amortizationSchedule(t)[1].balanceCents && sg.interestPaidCents === inOrder[0] + inOrder[1], `${await partsOf(g2)} ${JSON.stringify(sg.state)}`);
+    const again = await setPaymentInterest(db, byHandAfter.id, g1, null);
+    check("…and splitting that payment by hand is refused, saying why", !again.ok && /count that twice/.test(again.error), JSON.stringify(again));
+    const byHandBefore = await two("Press H");
+    const h = byHandBefore.liabilityAccount;
+    await interestEntry(h.id, "2026-02-01");
+    const [h1, h2] = [await pay(h.id, "2026-02-15"), await pay(h.id, "2026-03-15")];
+    await finishSync(db);
+    // 25 cents is a month's interest on the $50.00 the entry added to what is owed.
+    check("booked before the payment, it is taken off that payment's interest", (await partsOf(h1)) === `${h.code}:${level - 25} 6140:25` && (await partsOf(h2)) === `${h.code}:${level - inOrder[1]} 6140:${inOrder[1]}`, `${await partsOf(h1)} | ${await partsOf(h2)}`);
 
     const other = await db.account.create({ data: { code: "6141", name: "Press interest", type: "EXPENSE", normalBalance: "DEBIT" } });
     const handSplit = await pay(b.id, "2026-07-15");

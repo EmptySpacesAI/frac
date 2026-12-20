@@ -55,6 +55,7 @@ async function withDatabase() {
   const { setBooksLock } = await import("@/lib/lock");
   const { profitAndLoss, trialBalance } = await import("@/lib/reports");
   const { exportReport } = await import("@/lib/exports");
+  const { nonCash } = await import("@/lib/runway");
 
   const cleanup = async () => {
     for (const w of await systemDb.workspace.findMany({ where: { slug: { startsWith: SLUG } } })) {
@@ -98,6 +99,8 @@ async function withDatabase() {
     const jun = booked.bookings.find((b) => b.date.getUTCMonth() === 5)!;
     check("a sole proprietor's: the vehicle expense, from what the owner put in", (await linesOf(jun.id)) === "6130+7982 3000-7982" && jun.trips === 2 && jun.date.getTime() === on("2026-06-30").getTime(), await linesOf(jun.id));
     check("it is in the profit and loss, and nothing is left to add", booked.bookedCents === before.cents && booked.notBookedCents === 0 && (await profitAndLoss(db, on("2026-01-01"), on("2026-12-31"))).expense.find((e) => e.code === "6130")?.amountCents === before.cents);
+    const year = { key: "year", from: on("2026-01-01"), to: on("2026-12-31") };
+    check("put in by the owner, it takes no cash: burn leaves it out", (await nonCash(db, [year])).expense.year === before.cents);
     const edit = await saveTrip(db, trip("2026-06-30", 900), june, now);
     check("a booked trip can't be changed or removed", !edit.ok && /booked/.test(edit.error) && !(await removeTrip(db, june)).ok);
     check("nor its entry deleted or reversed on the Journal, which says where to", (await Promise.all([deleteEntry(db, jun.id), reverseEntry(db, jun.id)])).every((r) => !r.ok && /Mileage page/.test(r.error)));
@@ -160,6 +163,7 @@ async function withDatabase() {
       const m = await mileageDeduction(other, 2025);
       const credited = (await other.journalLine.findFirstOrThrow({ where: { creditCents: { gt: 0 } }, select: { account: { select: { code: true } } } })).account.code;
       check(`${entityType ?? "no type set"}: from ${code}, as a ${kind.toLowerCase()}`, r.ok && r.cents === 7_000 && credited === code && m.kind === kind, JSON.stringify([r, credited, m.kind]));
+      check(`  ${kind === "DEDUCTION" ? "and is no part of burn" : "which is money it will pay, so burn counts it"}`, (await nonCash(other, [{ ...year, from: on("2025-01-01") }])).expense.year === (kind === "DEDUCTION" ? m.bookedCents : 0) && m.bookedCents > 0, `${m.bookedCents}`);
       if (entityType === "S_CORP") check("another company sees none of these trips, nor can undo a booking", m.trips.length === 1 && !(await undoBooking(other, closed.bookings[0].id)).ok);
     }
   } finally {

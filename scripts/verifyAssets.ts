@@ -95,6 +95,8 @@ async function withDatabase() {
   const { exportReport } = await import("@/lib/exports");
   const { finishSync } = await import("@/lib/syncWorkspace");
   const { closeChecks } = await import("@/lib/close");
+  const { runwayScenarios } = await import("@/lib/runway");
+  const { overviewFigures } = await import("@/lib/overview");
 
   const cleanup = async () => {
     for (const w of await systemDb.workspace.findMany({ where: { slug: { startsWith: SLUG } } })) {
@@ -226,6 +228,16 @@ async function withDatabase() {
     const [one, two] = [await saveAsset(brought, input, undefined, now), await saveAsset(brought, { ...input, name: "Press" }, undefined, now)];
     const theirs = await brought.fixedAsset.findMany({ select: { assetAccount: { select: { code: true } }, accumulatedAccount: { select: { code: true } } } });
     check("a chart with 1520 as its accumulated depreciation: one new account for cost, used again", one.ok && two.ok && theirs.map((x) => `${x.assetAccount.code}/${x.accumulatedAccount?.code}`).join() === "1521/1520,1521/1520", JSON.stringify([one, two, theirs]));
+
+    const spending = workspaceDb((await createWorkspace({ slug: `${SLUG}-burn`, name: "Verify Assets Burn", ownerEmail: OWNER })).id);
+    const till = await spending.account.create({ data: { code: "1100", name: "First Example Bank", type: "ASSET", normalBalance: "DEBIT", isCash: true } });
+    const accountOf = async (code: string) => (await spending.account.findFirstOrThrow({ where: { code } })).id;
+    await addTransaction(spending, { direction: "IN", date: on("2026-01-01"), description: "Opening", amountCents: 12_000_000, fundsAccountId: till.id, categoryAccountId: await accountOf("3100") });
+    for (const month of ["01", "02", "03", "04", "05"]) await addTransaction(spending, { direction: "OUT", date: on(`2026-${month}-10`), description: `Rent ${month}`, amountCents: 1_000_000, fundsAccountId: till.id, categoryAccountId: await accountOf("6900") });
+    const burn = async () => JSON.stringify([(await runwayScenarios(spending, on("2026-06-10"))).scenarios, await overviewFigures(spending, on("2026-06-10")).then((o) => [o.lastMonthBurn, o.burnRate, o.runway, o.runwayAverage])]);
+    const unchanged = await burn();
+    const van = await saveAsset(spending, { ...input, name: "Van", inServiceOn: on("2024-01-01") }, undefined, now);
+    check("an old asset's depreciation is no part of burn, and doesn't move where the books begin", van.ok && van.booked > 24 && (await burn()) === unchanged && /"id":"3mo","burnPerMonth":1000000/.test(unchanged), `${unchanged}\n       ${await burn()}`);
 
     const old = workspaceDb((await createWorkspace({ slug: `${SLUG}-old`, name: "Verify Assets Old", ownerEmail: OWNER })).id);
     const inOld = await saveAsset(old, input, undefined, now);

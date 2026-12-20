@@ -199,6 +199,8 @@ export type LoanPaymentRow = Omit<PaidRow, "problem"> & {
   status: "OPEN" | "LOCKED" | "SPLIT" | "RETURNED" | "OVERPAID";
   /** Lines besides the principal and the interest (escrow, a fee): split it on Transactions. */
   hasOtherParts: boolean;
+  /** Whole on the loan, and left so: a journal entry after it booked its interest. */
+  interestByHand: boolean;
 };
 
 export type LoanStanding = {
@@ -324,8 +326,11 @@ async function walk(
     by: DecidedBy | null;
     returned: boolean;
     hasOtherParts: boolean;
+    byHand?: boolean;
   };
   const facts: Fact[] = [];
+  // The last day whose interest somebody booked by a journal entry of their own.
+  let byHandTo: Date | null = null;
   for (const e of entries) {
     const t = e.transaction;
     const onLoan = e.lines.filter((l) => l.accountId === loan.liabilityAccountId && !moved.has(l.id));
@@ -343,6 +348,14 @@ async function walk(
       // payment the bank sent back, which undoes the last one of that size.
       // The correcting entry that takes a misfiled payment off it is neither.
       if (reclassifiedLineId(e.clientReference)) continue;
+      // Interest moved off the payments, or added to what is owed, by a journal
+      // entry: every debit in it is this loan's interest.
+      if (!t && e.lines.every((l) => l.debitCents === 0 || isInterest(loan, l))) {
+        const has = { principalCents: principal, interestCents: -principal };
+        facts.push({ ...base, amountCents: 0, booked: has, has, whole: false, hasOtherParts: false });
+        byHandTo = base.date;
+        continue;
+      }
       const back = -principal - interest;
       const i = facts.findLastIndex((f) => !f.returned && f.amountCents === back && f.amountCents > 0);
       if (i < 0) continue;
@@ -377,6 +390,15 @@ async function walk(
     }
   }
 
+  // That entry is the interest of the payments before it, which stay whole:
+  // split as well, they would book it a second time.
+  for (const f of facts) {
+    if (!byHandTo || !f.whole || f.by || f.date > byHandTo) continue;
+    f.booked = f.has = { principalCents: f.amountCents, interestCents: 0 };
+    f.whole = false;
+    f.byHand = true;
+  }
+
   const byId = new Map(facts.map((f) => [f.id, f]));
   const { rows, state } = payDown(loan, facts);
   return {
@@ -403,6 +425,7 @@ async function walk(
         description: f.entry.transaction?.description ?? f.entry.memo ?? "Journal entry",
         status,
         hasOtherParts: f.hasOtherParts,
+        interestByHand: f.byHand === true,
         write: changed && !problem && !locked && f.entry.transaction ? { interestCents: r.interestCents, by: f.by ?? "TERMS" } : null,
       };
     }),
@@ -515,6 +538,9 @@ export async function setPaymentInterest(
     const row = rows.find((r) => r.transactionId === transactionId && r.amountCents > 0);
     if (!row) throw new Refused("That isn't a payment on this loan. File it to the loan's account first.");
     if (row.hasOtherParts) throw new Refused("That payment has other parts besides principal and interest. Change its split on Transactions.");
+    if (row.interestByHand) {
+      throw new Refused("A journal entry after this payment already books the loan's interest, so splitting it would count that twice. Reverse that entry first.");
+    }
     const interest = interestCents ?? row.interestCents;
     if (!Number.isInteger(interest) || interest < 0 || interest > row.amountCents) {
       throw new Refused(`The interest can be anything from nothing to the whole ${formatUSD(row.amountCents)}.`);
@@ -524,8 +550,11 @@ export async function setPaymentInterest(
     }
     await db.$tx(async (tx) => {
       const now = await paymentNow(tx, transactionId);
-      // At most the two parts this rewrites: a third was added since it was read.
-      if (now?.journalEntryId !== row.entryId || now.parts.length > 2) throw new Refused("That payment has changed. Reload and try again.");
+      // Only the parts this rewrites: one moved to another category, or a fee
+      // added, since it was read is somebody's decision.
+      if (now?.journalEntryId !== row.entryId || now.parts.some((l) => l.accountId !== loan.liabilityAccountId && !isInterest(loan, l))) {
+        throw new Refused("That payment has changed. Reload and try again.");
+      }
       // splitTransactionIn refuses a total that no longer matches, and the closed period.
       await writeSplit(tx, loan, transactionId, row.amountCents, interest);
       await decide(tx, loan.id, transactionId, row.entryId, interest, interestCents === null ? "TERMS" : "PERSON");

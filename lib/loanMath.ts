@@ -118,9 +118,9 @@ export function remainingSchedule(t: LoanTerms, state: LoanState): ScheduleRow[]
     } else {
       unpaid += monthInterest(balance, t.rateMilli);
     }
-    const all = balance + unpaid;
+    const all = balance + Math.max(0, unpaid);
     const paid = n >= t.termMonths ? all : Math.min(payment, all);
-    const interest = Math.min(paid, unpaid);
+    const interest = Math.max(0, Math.min(paid, unpaid));
     const principal = paid - interest;
     balance -= principal;
     unpaid -= interest;
@@ -163,7 +163,9 @@ const EARLY_DAYS = 10;
  *  - One smaller than the interest is all interest, and the shortfall waits.
  *  - The last one's extra, up to a month's interest, is the payoff's own
  *    interest: a lender's payoff figure runs to the day it is paid.
- * A payment the books have already split counts as they have it.
+ * A payment the books have already split counts as they have it. Interest
+ * somebody put on the loan by a journal entry is a row of no amount: it settles
+ * what was charged, and any beyond that is taken off the next interest.
  */
 export function payDown(t: LoanTerms, payments: PaymentFact[]): { rows: PaidRow[]; state: LoanState } {
   const level = monthlyPaymentCents(t);
@@ -172,8 +174,9 @@ export function payDown(t: LoanTerms, payments: PaymentFact[]): { rows: PaidRow[
   for (const p of [...payments].sort((a, b) => a.date.getTime() - b.date.getTime())) {
     let through = dueBy(t, p.date);
     const early = dueOn(t, through + 1).getTime() - p.date.getTime() <= EARLY_DAYS * DAY_MS;
-    // One booked as principal alone was somebody saying it isn't the month's.
-    if (early && s.charged === through && p.amountCents >= level && p.booked?.interestCents !== 0) through++;
+    // One booked as principal alone was somebody saying it isn't the month's;
+    // on a 0% loan every one is, and that says nothing.
+    if (early && s.charged === through && p.amountCents >= level && (t.rateMilli === 0 || p.booked?.interestCents !== 0)) through++;
     for (; s.charged < through; s.charged++) {
       if (t.interestMethod === "MONTHLY") s.unpaidInterestCents += monthInterest(s.balanceCents, t.rateMilli);
     }
@@ -188,7 +191,7 @@ export function payDown(t: LoanTerms, payments: PaymentFact[]): { rows: PaidRow[
     if (p.booked) {
       ({ interestCents: interest, principalCents: principal } = p.booked);
     } else {
-      interest = Math.min(p.amountCents, s.unpaidInterestCents);
+      interest = Math.max(0, Math.min(p.amountCents, s.unpaidInterestCents));
       principal = Math.min(p.amountCents - interest, s.balanceCents);
       const extra = p.amountCents - interest - principal;
       if (extra > 0) {
@@ -201,7 +204,9 @@ export function payDown(t: LoanTerms, payments: PaymentFact[]): { rows: PaidRow[
     // lender counts the interest settled, whatever cents the terms made it: a
     // figure typed from the statement mustn't leave a remainder to add to the
     // next one. One that is all principal says nothing about the interest.
-    s.unpaidInterestCents = p.booked && interest > 0 && principal > 0 ? 0 : Math.max(0, s.unpaidInterestCents - interest);
+    if (p.amountCents === 0) s.unpaidInterestCents -= interest;
+    else if (p.booked && interest > 0 && principal > 0) s.unpaidInterestCents = 0;
+    else s.unpaidInterestCents = Math.max(Math.min(0, s.unpaidInterestCents), s.unpaidInterestCents - interest);
     rows.push({ ...p, interestCents: interest, principalCents: principal, balanceCents: s.balanceCents, problem });
   }
   return { rows, state: s };

@@ -176,6 +176,11 @@ function Office({
               what is marked not deductible.
             </p>
           )}
+          {h.assetGainsCents > 0 && (
+            <p className="mt-4 text-sm text-muted-foreground">
+              The profit leaves out <Money cents={h.assetGainsCents} /> gained on equipment sold: that goes on Form 4797, not Schedule C.
+            </p>
+          )}
           {simplified && (
             <p className="mt-4 text-sm text-muted-foreground">
               The simplified method would give <Money cents={simplified.deductionCents} />. Depreciation of the home isn&apos;t counted here: if you own it, your

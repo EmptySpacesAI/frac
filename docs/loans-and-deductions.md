@@ -25,7 +25,9 @@ two accounts its payments split between; each payment is then split.
   small-business chart), made if there is none.
 - **What has been paid is read from the ledger every time**, not kept on the loan:
   the debits on its account and on its interest account. So a split somebody writes on
-  Transactions, or a journal entry against the loan, simply counts. Reversed entries,
+  Transactions, or a journal entry against the loan, simply counts. An entry that books interest to
+  the loan (debit interest, credit the loan) is the interest of the payments before it:
+  those stay whole, so it isn't booked twice. Reversed entries,
   pending charges and transfers don't.
 - **Adding a loan books nothing.** The money borrowed is a bank transaction to file to
   the loan's account, or a journal entry when the lender paid a seller directly. Until
@@ -66,7 +68,7 @@ the interest at all is refused when the loan is saved.
   interest, and gives them up once the older ones are filed. Changing the loan's terms
   corrects them too. A loan with the automatic split off is only worked out when asked.
 - **Never in the closed period.** Those payments are still worked through, so the ones
-  after them come out right.
+  after them come out right. The close checklist lists the ones not split yet.
 - **A rebuild** ([Bookkeeping](bookkeeping.md)) books a payment whole again under a new
   entry; the next pass puts back the interest a person gave and works out the rest. A
   split made on Transactions isn't remembered, as with any other split.
@@ -106,6 +108,8 @@ balance isn't the cost of what is listed on it.
   months that aren't booked yet.
 - **Partly depreciated before these books**: give what was taken and the month to go on
   from. That earlier depreciation isn't booked here; it belongs in the opening entry.
+- **Not spending.** It is an expense on the P&L and no part of burn: the runway leaves it
+  out, with disposals and mileage an owner puts in (`lib/runway.ts → nonCash`).
 - **Sold, traded in or scrapped**: depreciation stops the month before, the cost and the
   depreciation come off, and the difference from what it fetched goes to a gain or loss
   account (4960). What it fetched is left on the asset's account for the bank's deposit,
@@ -163,7 +167,8 @@ reads that: the figure comes on top of what the books say.
   publication has it. What is over the limit carries to the next year on actual costs; a
   simplified year in between leaves it waiting, and the next year's form is offered it.
 - **The limit** is the profit without this deduction: the books' for the calendar year, less
-  mileage nobody has booked, with what Schedule C doesn't deduct counted back in: half of
+  mileage nobody has booked and gains on equipment sold (Form 4797's, not Schedule C's),
+  with what Schedule C doesn't deduct counted back in: half of
   meals, gifts to charity, and what is marked not deductible. A report that has worked out the line itself passes its own
   `profitCents`. For someone who itemizes, the office's share of mortgage interest and
   property tax is deducted first and outside the limit; for anyone else it is inside.
