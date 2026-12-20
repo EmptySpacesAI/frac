@@ -4,9 +4,10 @@ The web app is one client of the books; a customer's own AI assistant is another
 `/api/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so
 Claude Code, Cursor or anything else that speaks MCP can read a company's books and
 keep them — categorise what the rules left over, match transfers, write the entry a
-bank feed can't carry, answer "what's our runway". **Frac itself still calls no
+bank feed can't carry, answer "what's our runway". **No tool here calls a
 model**: the assistant is the customer's, and every tool is the same deterministic
-bookkeeping the pages run.
+bookkeeping the pages run. Frac's own AI, off until an owner turns it on, is
+[another page](ai.md).
 
 **Connecting, with OAuth** — what claude.ai, ChatGPT, Claude Code and Cursor do. Give
 the app the address and nothing else:

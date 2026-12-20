@@ -8,7 +8,8 @@ import { SettingsDialogProvider } from "@/components/SettingsDialog";
 import InvitationList from "@/components/InvitationList";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { pendingInvitations, profileOf } from "@/lib/workspaces";
-import { companyTimeZone, fiscalStartMonth } from "@/lib/settings";
+import { aiTurnedOn, companyTimeZone, fiscalStartMonth } from "@/lib/settings";
+import { aiConfigured } from "@/lib/ai/config";
 import OpeningBooks from "@/components/OpeningBooks";
 import Announcer from "@/components/Announcer";
 
@@ -29,13 +30,15 @@ async function AppShell({ children }: { children: React.ReactNode }) {
   // Redirects to /login or /welcome itself when there's nothing to show.
   const { session, workspace, workspaces, role, db, demo } = await requireWorkspace();
   // The sidebar remembers collapsed/expanded in this cookie (components/ui/sidebar.tsx).
-  const [cookieStore, invitations, timeZone, fiscalStart, kind] = await Promise.all([
+  const [cookieStore, invitations, timeZone, fiscalStart, kind, ai] = await Promise.all([
     cookies(),
     // Not for a demo visitor: the address they are shown under is nobody's.
     demo ? [] : pendingInvitations(session.email),
     companyTimeZone(db),
     fiscalStartMonth(db),
     db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }),
+    // Null where the server has no key: nothing then mentions AI.
+    aiConfigured() ? aiTurnedOn(db) : null,
   ]);
   const sidebarOpen = cookieStore.get("sidebar_state")?.value !== "false";
 
@@ -43,7 +46,7 @@ async function AppShell({ children }: { children: React.ReactNode }) {
     <SidebarProvider defaultOpen={sidebarOpen}>
       {/* Settings → General and the ⌘K palette: dialogs the sidebar and the
           header both open, mounted above them (the palette can open General). */}
-      <SettingsDialogProvider workspace={workspace} isOwner={role === "OWNER"} timeZone={timeZone} fiscalStart={fiscalStart} profile={profileOf(kind)}>
+      <SettingsDialogProvider workspace={workspace} isOwner={role === "OWNER"} timeZone={timeZone} fiscalStart={fiscalStart} profile={profileOf(kind)} ai={ai}>
         <CommandPaletteProvider workspace={workspace} workspaces={workspaces}>
           {/* First in the tab order, before the sidebar's ~18 stops it skips
               (D2-3); fixed, so it shows over the sidebar when focused. */}
