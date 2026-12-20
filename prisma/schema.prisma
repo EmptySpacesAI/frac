@@ -196,10 +196,19 @@ model Transaction {
   // journalEntryId=null and is hidden from listings.
   transferPairId String?
 
+  // The class and the location it belongs to (Label, lib/labels.ts). Here and
+  // not on the journal entry, which a rebuild deletes and writes again.
+  // Composite; the migration writes ON DELETE SET NULL on the one column.
+  classId    String?
+  class      Label?  @relation("TransactionClass", fields: [workspaceId, classId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
+  locationId String?
+  location   Label?  @relation("TransactionLocation", fields: [workspaceId, locationId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
+
   createdAt DateTime @default(now())
 
   workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   documents Document[]
+  tags      TransactionTag[]
 
   // Per workspace: two workspaces connecting the same bank account must not
   // collide on each other's transaction ids.
@@ -209,7 +218,47 @@ model Transaction {
   @@unique([workspaceId, id])
   @@index([workspaceId, date])
   @@index([workspaceId, source])
+  @@index([workspaceId, classId])
+  @@index([workspaceId, locationId])
   @@index([transferPairId])
+}
+
+// What a company sorts its transactions by besides the account: a class (a
+// department, a project), a location, and tags. A transaction has at most one
+// of each of the first two and any number of tags (lib/labels.ts). One table
+// for the three: they are managed, named and archived the same way. `kind`
+// never changes, and which column a label may sit in is lib/labels.ts's rule.
+model Label {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  // CLASS | LOCATION | TAG (lib/labels.ts LABEL_KINDS); a CHECK in the migration.
+  kind        String
+  // Unique per kind whatever the capitals: an index on lower(name), in the migration.
+  name        String
+  isArchived  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  workspace          Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  classOf            Transaction[]    @relation("TransactionClass")
+  locationOf         Transaction[]    @relation("TransactionLocation")
+  taggedTransactions TransactionTag[]
+
+  @@unique([workspaceId, id])
+}
+
+// One tag on one transaction.
+model TransactionTag {
+  workspaceId   String @default(dbgenerated("current_workspace_id()"))
+  transactionId String
+  labelId       String
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+  label       Label       @relation(fields: [workspaceId, labelId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@id([transactionId, labelId])
+  @@index([workspaceId, transactionId])
+  @@index([workspaceId, labelId])
 }
 
 // The paperwork behind a transaction: a receipt, an invoice, a bill. On
@@ -311,6 +360,8 @@ model Workspace {
   documents        Document[]
   activity         ActivityEvent[]
   documentContents DocumentContent[]
+  labels           Label[]
+  transactionTags  TransactionTag[]
 }
 
 // Who can open which workspace. A user with no membership signs in and lands

@@ -18,6 +18,7 @@ import { bookOpeningBalance } from "@/lib/reconcile";
 import { bookResidual } from "@/lib/close";
 import { importStatement } from "@/lib/csvImport";
 import { Refused } from "@/lib/result";
+import { MAX_LABELLED_AT_ONCE, archiveLabel, createLabel, renameLabel, setLabels } from "@/lib/labels";
 import { syncEverything, syncOne, withinBudget, type SyncSummary } from "@/lib/syncWorkspace";
 import { pairTransfer, unpairTransfer } from "@/lib/transfers";
 import { teachRule } from "@/lib/categorize/rules";
@@ -28,9 +29,12 @@ import { BRAND } from "@/lib/brand";
 import {
   Day,
   Dollars,
+  LabelName,
   accountByCode,
   accountsByCode,
   bankLineIds,
+  labelByName,
+  labelsByName,
   parseDay,
   unchanged,
   unwrap,
@@ -362,6 +366,96 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     async ({ rule_id }) => {
       unwrap(await forgetRule(db, rule_id));
       return { forgotten: true };
+    }
+  );
+
+  // ── Classes, locations and tags ────────────────────────────────────────────
+
+  const Kind = () => z.enum(["class", "location", "tag"]);
+  const kindOf = (k: "class" | "location" | "tag") => ({ class: "CLASS", location: "LOCATION", tag: "TAG" } as const)[k];
+
+  tool(
+    "create_label",
+    {
+      title: "Add a class, location or tag",
+      status: ["Adding it to the list…", "Added"],
+      description:
+        "Adds one name to the company's classes, locations or tags (list_labels has them). Ask the person before making up " +
+        "a new one: these lists are how they want their reports split.",
+      input: { kind: Kind(), name: LabelName() },
+      kind: "write",
+    },
+    async ({ kind, name }) => {
+      const r = unwrap(await createLabel(db, { kind: kindOf(kind), name }));
+      return { kind, name: r.name };
+    }
+  );
+
+  tool(
+    "update_label",
+    {
+      title: "Rename, archive or restore a class, location or tag",
+      status: ["Updating the list…", "List updated"],
+      description:
+        "Renames one, or archives it: an archived one can't be picked any more, and stays on the transactions and reports " +
+        "that have it. `archived: false` brings it back. There is no delete.",
+      input: {
+        kind: Kind(),
+        name: LabelName().describe("What it is called now."),
+        new_name: LabelName().optional(),
+        archived: z.boolean().optional(),
+      },
+      kind: "write",
+      destructive: true,
+      idempotent: true,
+    },
+    async ({ kind, name, new_name, archived }) => {
+      if (new_name === undefined && archived === undefined) throw new Refused("Pass new_name, archived, or both.");
+      const id = await labelByName(db, kindOf(kind), name);
+      if (new_name !== undefined) unwrap(await renameLabel(db, id, new_name));
+      if (archived !== undefined) unwrap(await archiveLabel(db, id, archived));
+      return { kind, name: new_name ?? name, ...(archived !== undefined ? { archived } : {}) };
+    }
+  );
+
+  tool(
+    "label_transactions",
+    {
+      title: "Set the class, location and tags of transactions",
+      status: ["Labelling the transactions…", "Transactions labelled"],
+      description:
+        "Sets the class, the location, or the tags of one or more transactions, by name (list_labels). Changes no amounts " +
+        "and no accounts; the profit & loss by class and by location reads them. What you leave out stays. In the closed " +
+        "period the class and the location can't change, and tags can.",
+      input: {
+        transaction_ids: z.array(z.string().min(1)).min(1).max(MAX_LABELLED_AT_ONCE),
+        class: LabelName().optional().describe("The class to set, replacing any other."),
+        location: LabelName().optional().describe("The location to set, replacing any other."),
+        add_tags: z.array(LabelName()).max(50).optional(),
+        remove_tags: z.array(LabelName()).max(50).optional(),
+        clear: z.array(z.enum(["class", "location"])).max(2).optional().describe("Take the class or the location off."),
+      },
+      kind: "write",
+      destructive: true,
+      idempotent: true,
+    },
+    async (args) => {
+      const set = async (kind: "class" | "location") => {
+        if (args[kind] && args.clear?.includes(kind)) throw new Refused(`Set the ${kind} or clear it, not both.`);
+        return args[kind] ? labelByName(db, kindOf(kind), args[kind]) : args.clear?.includes(kind) ? null : undefined;
+      };
+      const [classId, locationId, addTagIds, removeTagIds] = await Promise.all([
+        set("class"),
+        set("location"),
+        labelsByName(db, "TAG", args.add_tags ?? []),
+        labelsByName(db, "TAG", args.remove_tags ?? []),
+      ]);
+      const r = unwrap(await setLabels(db, { transactionIds: args.transaction_ids, classId, locationId, addTagIds, removeTagIds }));
+      const out = {
+        changed: r.changed,
+        ...(r.lockedRows > 0 ? { kept_in_closed_period: r.lockedRows, note: "Those are in the closed period, so their class and location stayed." } : {}),
+      };
+      return r.changed === 0 ? unchanged(out) : out;
     }
   );
 

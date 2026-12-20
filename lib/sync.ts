@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import {
   brex,
@@ -11,6 +12,7 @@ import { buildCategorizer, type Categorizer } from "@/lib/categorize";
 import { bookFeedTransaction, bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
 import { merchantKey } from "@/lib/categorize/normalize";
 import { moveDocuments } from "@/lib/documents";
+import { LABELLED, moveLabels } from "@/lib/labels";
 import { bankDay } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
@@ -455,8 +457,9 @@ export async function settlePendingCardRows(
           await tx.transaction.update({ where: { id: prior.id }, data: { isIgnored: true } });
           return;
         }
-        const files = await tx.document.count({ where: { transactionId: prior.id } });
-        if (files > 0) {
+        // Files, or a class, location or tag someone put on it (lib/labels.ts).
+        const kept = await tx.transaction.count({ where: { id: prior.id, ...HOLDS_WORK } });
+        if (kept > 0) {
           const twin = await settledTwinOf(tx, { ...prior, externalId });
           if (!twin) {
             await tx.transaction.update({
@@ -469,6 +472,7 @@ export async function settlePendingCardRows(
             return;
           }
           await moveDocuments(tx, prior.id, twin);
+          await moveLabels(tx, prior.id, twin);
         }
         await tx.transaction.delete({ where: { id: prior.id } });
         if (prior.journalEntryId) {
@@ -481,9 +485,9 @@ export async function settlePendingCardRows(
     }
   }
 
-  // Tombstones from the step above, still holding files: the settled row may
-  // have posted since. Give up after 45 days (a declined charge never posts);
-  // the files then stay on the hidden row, recoverable by an operator.
+  // Tombstones from the step above, still holding files or labels: the settled
+  // row may have posted since. Give up after 45 days (a declined charge never
+  // posts); the files then stay on the hidden row, recoverable by an operator.
   const orphans = await db.transaction.findMany({
     where: {
       source: "BREX_CARD",
@@ -491,7 +495,7 @@ export async function settlePendingCardRows(
       isIgnored: true,
       journalEntryId: null,
       date: { gte: new Date(now.getTime() - 45 * DAY_MS) },
-      documents: { some: {} },
+      ...HOLDS_WORK,
     },
     select: { id: true, externalId: true, amountCents: true, date: true, description: true },
   });
@@ -501,6 +505,7 @@ export async function settlePendingCardRows(
         const twin = await settledTwinOf(tx, { ...orphan, externalId: orphan.externalId ?? "" });
         if (!twin) return;
         await moveDocuments(tx, orphan.id, twin);
+        await moveLabels(tx, orphan.id, twin);
         await tx.transaction.delete({ where: { id: orphan.id } });
       });
     } catch (err) {
@@ -510,6 +515,9 @@ export async function settlePendingCardRows(
 }
 
 const DAY_MS = 86_400_000;
+
+/** A pending charge with something of a person's on it, which the settled row must get. */
+const HOLDS_WORK = { OR: [{ documents: { some: {} } }, ...LABELLED.OR] } satisfies Prisma.TransactionWhereInput;
 
 /**
  * The settled card transaction a pending charge became, or null when none can

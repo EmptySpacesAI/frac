@@ -288,6 +288,21 @@ async function main() {
   check("B can't remove A's document", !(await removeDocument(dbB, docId)).ok && (await dbA.document.count()) === 1);
   check("an HTML file is refused whatever it's called", !(await attachDocument(dbA, { transactionId: A.txn.id, filename: "r.pdf", bytes: new TextEncoder().encode("<html><script>"), uploadedByUserId: null })).ok);
 
+  console.log("\n— classes, locations and tags: A's lists stay A's —");
+  const [labelA, labelB] = await Promise.all([dbA.label.create({ data: { kind: "CLASS", name: "Retail" } }), dbB.label.create({ data: { kind: "CLASS", name: "Retail" } })]);
+  await dbA.transactionTag.create({ data: { transactionId: A.txn.id, labelId: labelA.id } });
+  check("both companies may have one of the same name, each seeing its own", (await dbA.label.count()) === 1 && (await dbB.label.findMany())[0].id === labelB.id);
+  check("B sees no tag of A's", (await dbB.transactionTag.count()) === 0);
+  await dbB.transactionTag.create({ data: { transactionId: B.txn.id, labelId: labelB.id } });
+  const crossFk = /Foreign key constraint|violates foreign key/i;
+  await rejects("a transaction in A cannot take B's class", () => dbA.transaction.updateMany({ where: { id: A.txn.id }, data: { classId: labelB.id } }), crossFk);
+  await rejects("…nor B's tag", () => dbA.transactionTag.create({ data: { transactionId: A.txn.id, labelId: labelB.id } }), crossFk);
+  await rejects("…nor A tag B's transaction", () => dbA.transactionTag.create({ data: { transactionId: B.txn.id, labelId: labelA.id } }), crossFk);
+  await dbA.transaction.update({ where: { id: A.txn.id }, data: { classId: labelA.id } });
+  await dbA.label.delete({ where: { id: labelA.id } });
+  const unlabelled = await dbA.transaction.findUniqueOrThrow({ where: { id: A.txn.id } });
+  check("deleting a label clears the column and leaves the transaction its company's", unlabelled.classId === null && unlabelled.workspaceId === a.id);
+
   console.log("\n— forging or omitting the workspace —");
   await rejects(
     "A cannot insert a row stamped with B's workspaceId",
@@ -299,7 +314,7 @@ async function main() {
     () => systemDb.account.create({ data: { workspaceId: a.id, code: "9998", name: "unscoped", type: "ASSET", normalBalance: "DEBIT" } }),
     /row-level security/i
   );
-  const [acc, lines, txns, settings, rules, docs, files] = await Promise.all([
+  const [acc, lines, txns, settings, rules, docs, files, labels, tags] = await Promise.all([
     systemDb.account.count(),
     systemDb.journalLine.count(),
     systemDb.transaction.count(),
@@ -307,11 +322,13 @@ async function main() {
     systemDb.categoryRule.count(),
     systemDb.document.count(),
     systemDb.documentContent.count(),
+    systemDb.label.count(),
+    systemDb.transactionTag.count(),
   ]);
   check(
     "the unscoped client sees no ledger rows at all",
-    acc + lines + txns + settings + rules + docs + files === 0,
-    `${acc}/${lines}/${txns}/${settings}/${rules}/${docs}/${files}`
+    acc + lines + txns + settings + rules + docs + files + labels + tags === 0,
+    `${acc}/${lines}/${txns}/${settings}/${rules}/${docs}/${files}/${labels}/${tags}`
   );
 
   console.log("\n— interactive transactions —");

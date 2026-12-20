@@ -6,6 +6,7 @@ import { lockForEdit } from "@/lib/journal";
 import { displayCents } from "@/lib/feedSigns";
 import { lockError } from "@/lib/lock";
 import { moveDocuments } from "@/lib/documents";
+import { moveLabels } from "@/lib/labels";
 import { Refused, fail } from "@/lib/result";
 
 // A transaction someone added by hand before the bank was connected — or on a
@@ -188,6 +189,7 @@ export async function mergeManualIntoFeed(
         })),
       });
       await moveDocuments(tx, manual.id, feed.id);
+      await moveLabels(tx, manual.id, feed.id);
       await tx.transaction.delete({ where: { id: manual.id } });
       if (manual.journalEntryId) await tx.journalEntry.delete({ where: { id: manual.journalEntryId } });
     });

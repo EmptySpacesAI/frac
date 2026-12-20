@@ -58,7 +58,8 @@ async function AppShell({ children }: { children: React.ReactNode }) {
             workspace={workspace}
             workspaces={workspaces}
           />
-          <SidebarInset>
+          {/* min-w-0: a table wider than the window scrolls in its own box, not the whole page with it. */}
+          <SidebarInset className="min-w-0">
             <Announcer />
             <AppHeader />
             {/* SidebarInset is the page's <main>; this is the content column. */}

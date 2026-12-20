@@ -40,7 +40,10 @@ import { mercuryCategoryCodes } from "@/lib/syncMercury";
 import { whyCategorized } from "@/lib/categorize/why";
 import { manualTwins } from "@/lib/duplicates";
 import { reclassifiedTo } from "@/lib/reclassify";
-import { SelectAll, SelectionProvider } from "./Selection";
+import { SelectAll, SelectionProvider, type Tickable } from "./Selection";
+import LabelFilters from "./LabelFilters";
+import { labelFilter, listLabels } from "@/lib/labels";
+import { NO_LABEL, type LabelOption } from "@/lib/labelKinds";
 import { parseMoneyInput } from "@/lib/money";
 import { pageParam, single } from "@/lib/searchParams";
 import { likeText } from "@/lib/search";
@@ -86,7 +89,13 @@ type SP = Promise<{
   period?: string;
   page?: string;
   status?: string;
+  class?: string;
+  location?: string;
+  tag?: string;
 }>;
+
+/** The class, location and tag the list is narrowed to, as the URL carries them. */
+type LabelParams = { class?: string; location?: string; tag?: string };
 
 export default async function TransactionsPage({ searchParams }: { searchParams: SP }) {
   const { db } = await requireWorkspace();
@@ -99,11 +108,12 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   // among them. The idle check takes the same account list rather than
   // reading it again: one read, awaited by both.
   const accountsRead = Promise.resolve(db.account.findMany({ where: { isArchived: false }, orderBy: { code: "asc" } }));
-  const [now, allAccounts, idle, lockedThrough] = await Promise.all([
+  const [now, allAccounts, idle, lockedThrough, labels] = await Promise.all([
     companyNow(db),
     accountsRead,
     idleFeedAccountIds(db, accountsRead),
     booksLockedThrough(db, { view: true }),
+    listLabels(db, { archived: true }),
   ]);
   // Default to "all" — daily workflow wants every historical entry visible
   // until the user actively narrows down. Reports default to YTD instead.
@@ -118,8 +128,17 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
     ? allAccounts.find((a) => a.id === sp.account) ?? (await db.account.findUnique({ where: { id: sp.account } }))
     : null;
 
+  // Only a label there is, of the right kind: anything else in the URL is no filter.
+  const labelled: LabelParams = {};
+  for (const [param, kind] of [["class", "CLASS"], ["location", "LOCATION"], ["tag", "TAG"]] as const) {
+    const v = sp[param];
+    if (labels.some((l) => l.id === v && l.kind === kind) || (v === NO_LABEL && kind !== "TAG")) labelled[param] = v;
+  }
+
   return (
     <TransactionsView
+      labels={labels}
+      labelled={labelled}
       db={db}
       accounts={accounts}
       account={activeAccount}
@@ -132,8 +151,9 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   );
 }
 
-function pageHref(period: Period, account: Account | null, q: string | undefined, page: number, status: Status | null) {
+function pageHref(period: Period, account: Account | null, labelled: LabelParams, q: string | undefined, page: number, status: Status | null) {
   const p = periodParams(period);
+  for (const [k, v] of Object.entries(labelled)) if (v) p.set(k, v);
   if (account) p.set("account", account.id);
   if (q) p.set("q", q);
   if (status) p.set("status", status);
@@ -147,6 +167,8 @@ function pageHref(period: Period, account: Account | null, q: string | undefined
 // balance are its ledger, /accounts/[id].
 async function TransactionsView({
   db,
+  labels,
+  labelled,
   accounts,
   account,
   q,
@@ -156,6 +178,8 @@ async function TransactionsView({
   lockedThrough,
 }: {
   db: WorkspaceDb;
+  labels: LabelOption[];
+  labelled: LabelParams;
   accounts: Account[];
   account: Account | null;
   q?: string;
@@ -168,7 +192,9 @@ async function TransactionsView({
     date: { gte: period.from, lte: period.to },
     ...VISIBLE_TRANSACTIONS,
     ...(account ? { journalEntry: { lines: { some: { accountId: account.id } } } } : {}),
+    ...labelFilter({ classId: labelled.class, locationId: labelled.location, tagId: labelled.tag }),
   };
+  const labelNames = Object.entries(labelled).map(([k, v]) => (v === NO_LABEL ? `no ${k}` : labels.find((l) => l.id === v)?.name));
   // "1,234.50" or "-49" also finds the amount, either way round — how a
   // founder looks for a charge (D7-14). Card rows store a purchase positive.
   const searchCents = q ? parseMoneyInput(q, { allowNegative: true }) : null;
@@ -233,6 +259,9 @@ async function TransactionsView({
         source: true,
         isPending: true,
         transferPairId: true,
+        classId: true,
+        locationId: true,
+        tags: { select: { labelId: true } },
         // Never the files: they live in DocumentContent (lib/documents.ts).
         documents: {
           select: { id: true, filename: true, contentType: true, sizeBytes: true, createdAt: true },
@@ -262,7 +291,7 @@ async function TransactionsView({
     }),
     // What the filter can't list: entries on the account with no transaction
     // behind them — opening balances, corrections, reversals. Its ledger has them.
-    account && !q
+    account && !q && labelNames.length === 0
       ? db.journalEntry.count({
           where: {
             date: { gte: period.from, lte: period.to },
@@ -309,23 +338,27 @@ async function TransactionsView({
   // The account being filtered on stays in the filter's list, though the
   // pickers leave it out: archived, or a feed account of a bank not in use.
   const filterAccounts = account && !accounts.some((a) => a.id === account.id) ? [...accounts, account] : accounts;
-  const href = (p: number) => pageHref(period, account, q, p, status);
-  // The To review rows bulk mode can tick: what the row's own cell would let
+  const href = (p: number) => pageHref(period, account, labelled, q, p, status);
+  // What bulk mode can tick: any row, for its class, location and tags, once
+  // the company has some. In To review, what the row's own cell would let
   // you change — one line on its category side, by the server's rule, as
   // TransactionRow reads it. The selection is cut to these, so a row that has
   // left the list (categorised in its cell, another page) is never sent with
   // the rest.
-  const selectable =
+  const activeLabels = labels.filter((l) => !l.isArchived);
+  const tickable: Tickable[] =
     status === "review"
       ? transactions
           .filter((t) => !t.transferPairId && !t.journalEntry?.reversedBy && !isLocked(t.date, lockedThrough))
           .map((t) => {
             const lines = t.journalEntry?.lines ?? [];
-            return categorySide(lines, pickBankLine(t.source, lines, t.amountCents));
+            return { id: t.id, side: categorySide(lines, pickBankLine(t.source, lines, t.amountCents)) };
           })
-          .filter((ls) => ls.length === 1)
-          .map((ls) => ls[0].id)
-      : [];
+          .filter((t) => t.side.length === 1)
+          .map((t) => ({ id: t.id, lineId: t.side[0].id }))
+      : activeLabels.length > 0
+        ? transactions.map((t) => ({ id: t.id, lineId: null }))
+        : [];
   const ledgerHref = account ? `/accounts/${account.id}?${periodParams(period).toString()}` : null;
 
   return (
@@ -336,6 +369,7 @@ async function TransactionsView({
         subtitle={
           `${total} ${total === 1 ? "transaction" : "transactions"} · ` +
           (account ? `${account.code} ${account.name} · ` : "") +
+          labelNames.map((n) => `${n} · `).join("") +
           period.label
         }
         actions={
@@ -347,6 +381,7 @@ async function TransactionsView({
         <Search q={q ?? ""} />
         <div className="flex flex-wrap items-center gap-2">
           <AccountFilter accounts={filterAccounts.map(accountOption)} active={account?.id ?? ""} target="transactions" />
+          <LabelFilters labels={labels} active={labelled} />
           {ledgerHref && (
             <Button variant="outline" asChild>
               <Link href={ledgerHref}>
@@ -381,7 +416,7 @@ async function TransactionsView({
           return (
             <Link
               key={s ?? "all"}
-              href={pageHref(period, account, q, 1, s)}
+              href={pageHref(period, account, labelled, q, 1, s)}
               aria-current={active ? "page" : undefined}
               className={cn(
                 "flex shrink-0 items-center gap-2 border-b-2 px-3 py-2 text-sm whitespace-nowrap transition-colors",
@@ -407,28 +442,34 @@ async function TransactionsView({
           untransacted={untransacted}
           status={status}
           allCount={counts.all}
-          allHref={pageHref(period, account, q, 1, null)}
-          clearSearchHref={pageHref(period, account, undefined, 1, status)}
+          filtered={labelNames.length > 0}
+          clearFilterHref={pageHref(period, account, {}, q, 1, status)}
+          allHref={pageHref(period, account, labelled, q, 1, null)}
+          clearSearchHref={pageHref(period, account, labelled, undefined, 1, status)}
           firstPageHref={page > 1 ? href(1) : null}
         />
       ) : (
-        <ReviewSelection on={status === "review"} options={categoryOptions} visible={selectable}>
+        <BulkSelection
+          on={status === "review" || activeLabels.length > 0}
+          review={status === "review"}
+          options={categoryOptions}
+          labels={activeLabels}
+          visible={tickable}
+        >
           <Card className="gap-0 overflow-hidden py-0">
             <Table aria-label="Transactions">
               <TableHeader>
                 <TableRow className="bg-muted/50 hover:bg-muted/50">
-                  <TableHead className={cn(HEAD, "w-32 pl-4")}>
-                    {status === "review" && (
-                      <SelectAll lineIds={selectable} />
-                    )}
+                  <TableHead className={cn(HEAD, "w-36 pl-4")}>
+                    <SelectAll ids={tickable.map((t) => t.id)} />
                     Date
                   </TableHead>
                   <TableHead className={HEAD}>Description</TableHead>
                   <TableHead className={cn(HEAD, "w-64")}>Category</TableHead>
                   <TableHead className={cn(HEAD, "w-32")}>Account</TableHead>
                   <TableHead className={cn(HEAD, "w-32 text-right")}>Amount</TableHead>
-                  <TableHead className="w-20 pr-4">
-                    <span className="sr-only">Paperwork and journal entry</span>
+                  <TableHead className="w-24 pr-4">
+                    <span className="sr-only">Labels, paperwork and journal entry</span>
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -437,6 +478,7 @@ async function TransactionsView({
                   <TransactionRow
                     key={t.id}
                     txn={t}
+                    labels={labels}
                     isLast={i === transactions.length - 1}
                     categoryOptions={categoryOptions}
                     locked={isLocked(t.date, lockedThrough)}
@@ -449,7 +491,7 @@ async function TransactionsView({
               </TableBody>
             </Table>
           </Card>
-        </ReviewSelection>
+        </BulkSelection>
       )}
       <Pager page={page} hasMore={hasMore} href={href} />
     </div>
@@ -460,6 +502,8 @@ async function TransactionsView({
 // later page that comes up empty says so, rather than that there is nothing.
 function NoTransactions({
   q,
+  filtered,
+  clearFilterHref,
   ledgerHref,
   untransacted,
   status,
@@ -469,6 +513,9 @@ function NoTransactions({
   firstPageHref,
 }: {
   q?: string;
+  /** Narrowed to a class, a location or a tag; clearFilterHref is the list without. */
+  filtered: boolean;
+  clearFilterHref: string;
   ledgerHref: string | null;
   untransacted: number;
   status: Status | null;
@@ -511,12 +558,19 @@ function NoTransactions({
   return (
     <Empty className="border">
       <EmptyHeader>
-        <EmptyMedia variant="icon">{q ? <SearchX /> : <Receipt />}</EmptyMedia>
+        <EmptyMedia variant="icon">{q || filtered ? <SearchX /> : <Receipt />}</EmptyMedia>
         {q ? (
           <>
             <EmptyTitle>No transactions match &ldquo;{q}&rdquo;</EmptyTitle>
             <EmptyDescription>
               Search looks at descriptions, memos and amounts. <Link href={clearSearchHref}>Clear the search</Link>
+            </EmptyDescription>
+          </>
+        ) : filtered ? (
+          <>
+            <EmptyTitle>Nothing has that label here</EmptyTitle>
+            <EmptyDescription>
+              Set classes, locations and tags on a transaction&rsquo;s row. <Link href={clearFilterHref}>Clear the filter</Link>
             </EmptyDescription>
           </>
         ) : ledgerHref ? (
@@ -550,20 +604,24 @@ function NoTransactions({
   );
 }
 
-/** Bulk selection in To review only (S55); elsewhere the rows have no checkboxes. */
-function ReviewSelection({
+/** Checkboxes where there is something to do with them: To review (S55), and everywhere once there are labels. */
+function BulkSelection({
   on,
+  review,
   options,
+  labels,
   visible,
   children,
 }: {
   on: boolean;
+  review: boolean;
   options: Array<{ id: string; code: string; name: string; type: AccountType }>;
-  visible: string[];
+  labels: LabelOption[];
+  visible: Tickable[];
   children: React.ReactNode;
 }) {
   return on ? (
-    <SelectionProvider options={options} visible={visible}>
+    <SelectionProvider review={review} options={options} labels={labels} visible={visible}>
       {children}
     </SelectionProvider>
   ) : (

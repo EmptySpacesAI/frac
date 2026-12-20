@@ -65,6 +65,7 @@ jobs:
       - run: pnpm run verify:quickbooks
       - run: pnpm run verify:demo
       - run: pnpm run verify:movein
+      - run: pnpm run verify:classes
       # The ChatGPT plugin's skills and test prompts name the server's tools:
       # one renamed or removed here must not leave them pointing at nothing
       # (R-L107). The packager checks that before it zips; the zip is left in

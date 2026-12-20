@@ -11,6 +11,7 @@ import {
   Settings,
   Sigma,
   ListChecks,
+  Tags,
   TrendingUp,
   Users,
   Waves,
@@ -93,6 +94,12 @@ export const NAV_FOOTER: NavItem[] = [
     // matching a person taught (A6-33).
     icon: ListChecks,
     keywords: ["categorisation", "categorization", "learned"],
+  },
+  {
+    href: "/classes",
+    label: "Classes & tags",
+    icon: Tags,
+    keywords: ["class", "location", "department", "project", "label", "tag"],
   },
   { href: "/team", label: "Team", icon: Users, keywords: ["users", "members", "invite", "people"] },
   {

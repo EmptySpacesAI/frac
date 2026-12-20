@@ -36,6 +36,8 @@ import {
   yearEnd,
   type ReportRow,
 } from "@/lib/reports";
+import { labelCounts, labelFilter, listLabels, profitAndLossByLabel } from "@/lib/labels";
+import { NO_LABEL, type LabelKind } from "@/lib/labelKinds";
 import { Refused } from "@/lib/result";
 import { BASELINE_LABEL, NO_BANK, runwayFor, runwayScenarios, type Runway } from "@/lib/runway";
 import { monthlyFlow } from "@/lib/timeseries";
@@ -55,9 +57,11 @@ import {
   Dollars,
   LINE_ORDER,
   LINE_SELECT,
+  LabelName,
   PeriodInput,
   TRANSACTION_SELECT,
   accountByCode,
+  labelByName,
   day,
   lineOut,
   parseDay,
@@ -371,6 +375,13 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         amount: Dollars().optional().describe("Exactly this amount, either way — the quickest way to find the charge a receipt is for."),
         min_amount: Dollars().optional().describe("At least this much, either way."),
         max_amount: Dollars().optional().describe("At most this much, either way."),
+        class: LabelName().optional().describe("Only this class, by name (list_labels)."),
+        location: LabelName().optional().describe("Only this location, by name."),
+        tag: LabelName().optional().describe("Only ones with this tag, by name."),
+        without: z
+          .enum(["class", "location"])
+          .optional()
+          .describe("Only ones with no class, or no location: what is Unassigned in the profit & loss by class or location."),
         has_documents: z.boolean().optional().describe("true: only ones with a file attached; false: only ones still missing one."),
         ...Paging,
       },
@@ -407,6 +418,13 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         const hi = args.max_amount !== undefined ? cents(args.max_amount) : Number.MAX_SAFE_INTEGER;
         and.push({ OR: [{ amountCents: { gte: lo, lte: hi } }, { amountCents: { gte: -hi, lte: -lo } }] });
       }
+      const [classId, locationId, tagId] = await Promise.all([
+        args.class ? labelByName(db, "CLASS", args.class) : undefined,
+        args.location ? labelByName(db, "LOCATION", args.location) : undefined,
+        args.tag ? labelByName(db, "TAG", args.tag) : undefined,
+      ]);
+      and.push(labelFilter({ classId, locationId, tagId }));
+      if (args.without) and.push(labelFilter(args.without === "class" ? { classId: NO_LABEL } : { locationId: NO_LABEL }));
       if (args.has_documents !== undefined) and.push({ documents: args.has_documents ? { some: {} } : { none: {} } });
       // The card feed is signed the other way round (lib/feedBooking.ts).
       // Money between the company's own banks is neither in nor out, as on
@@ -567,22 +585,28 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         "Income and expense by account for a period, and net income. Cash basis. Defaults to the year to date. " +
         "Income is everything in the 4000s; only 4000–4099 is sales revenue — cashback, other income and " +
         "uncategorized deposits are income but not revenue. by_month gives a column per calendar month (up to " +
-        "24, the latest) — for an investor update or a board deck.",
+        "24, the latest) — for an investor update or a board deck. by_label gives a column per class or per " +
+        "location instead, with Unassigned for what has none.",
       input: {
         ...PeriodInput,
         by_month: z.boolean().optional().describe("One amount per calendar month for each account, oldest first."),
+        by_label: z
+          .enum(["class", "location"])
+          .optional()
+          .describe("One amount per class, or per location, for each account. Not with by_month."),
       },
       kind: "read",
     },
     async (args) => {
       const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
+      if (args.by_month && args.by_label) throw new Refused("Pick by_month or by_label, not both.");
       if (args.by_month) {
         const m = await profitAndLossByMonth(db, period.from, period.to);
         const months = m.months.map((d) => toInputDate(d).slice(0, 7));
-        const byMonth = (r: { code: string; name: string; byMonth: number[]; total: number }) => ({
+        const byMonth = (r: { code: string; name: string; amounts: number[]; total: number }) => ({
           code: r.code,
           name: r.name,
-          by_month: Object.fromEntries(months.map((k, i) => [k, usd(r.byMonth[i])])),
+          by_month: Object.fromEntries(months.map((k, i) => [k, usd(r.amounts[i])])),
           total: usd(r.total),
         });
         return {
@@ -592,6 +616,23 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           income: m.income.map(byMonth),
           expenses: m.expense.map(byMonth),
           net_income_by_month: Object.fromEntries(months.map((k, i) => [k, usd(m.totals.net[i])])),
+        };
+      }
+      if (args.by_label) {
+        const r = await profitAndLossByLabel(db, period.from, period.to, args.by_label === "class" ? "CLASS" : "LOCATION");
+        // Columns by position, not as keys: a class may itself be called "Unassigned".
+        const row = (a: { code: string; name: string; amounts: number[]; total: number }) => ({ code: a.code, name: a.name, amounts: a.amounts.map(usd), total: usd(a.total) });
+        return {
+          period: periodOut(period),
+          columns: r.columns.map((c) => (c.id ? { [args.by_label!]: c.name } : { unassigned: true })),
+          note:
+            "Each row's amounts are in the order of `columns`, and add up to the whole profit & loss. The unassigned column, always last, " +
+            `is the transactions with no ${args.by_label} and the journal entries written by hand, which can't have one: ${usd(r.byHandCents)} of its net income is theirs.`,
+          income: r.income.map(row),
+          expenses: r.expense.map(row),
+          total_income: r.totals.income.map(usd),
+          total_expenses: r.totals.expense.map(usd),
+          net_income: r.totals.net.map(usd),
         };
       }
       const r = await profitAndLoss(db, period.from, period.to);
@@ -961,6 +1002,26 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           learned: day(r.updatedAt),
         })),
       };
+    }
+  );
+
+  tool(
+    "list_labels",
+    {
+      title: "Classes, locations and tags",
+      status: ["Reading the classes, locations and tags…", "Classes, locations and tags"],
+      description:
+        "What the company sorts transactions by besides their account: classes (a department, a project), locations, and " +
+        "tags. A transaction has at most one class and one location, and any number of tags; list_transactions filters by " +
+        "them, and get_profit_and_loss has a column per class or location with by_label.",
+      input: {},
+      kind: "read",
+    },
+    async () => {
+      const [labels, counts] = await Promise.all([listLabels(db, { archived: true }), labelCounts(db)]);
+      const of = (kind: LabelKind) =>
+        labels.filter((l) => l.kind === kind).map((l) => ({ name: l.name, transactions: counts.get(l.id) ?? 0, ...(l.isArchived ? { archived: true } : {}) }));
+      return { classes: of("CLASS"), locations: of("LOCATION"), tags: of("TAG") };
     }
   );
 

@@ -14,6 +14,7 @@ import { whyCategorized } from "@/lib/categorize/why";
 import type { Knowledge } from "@/lib/categorize";
 import { describeArgs, recordActivity } from "@/lib/activity";
 import { BRAND } from "@/lib/brand";
+import { LABEL_WORDS, type LabelKind } from "@/lib/labelKinds";
 
 // What every MCP tool is built from: who is calling, how a tool is declared,
 // and how the ledger's rows are put into words an assistant reads. The tools
@@ -291,6 +292,27 @@ export async function accountByCode(db: TenantDb, code: string) {
   return (await accountsByCode(db, [code]))(code);
 }
 
+// ── Classes, locations and tags are named by name ────────────────────────────
+//
+// Unique per kind whatever the capitals (lib/labels.ts), and what is on screen.
+
+export async function labelsByName(db: TenantDb, kind: LabelKind, names: string[]): Promise<string[]> {
+  if (names.length === 0) return [];
+  const all = new Map((await db.label.findMany({ where: { kind }, select: { id: true, name: true } })).map((l) => [l.name.toLowerCase(), l.id]));
+  return [...new Set(names)].map((name) => {
+    const id = all.get(name.replace(/\s+/g, " ").trim().toLowerCase());
+    if (!id) throw new Refused(`No ${LABEL_WORDS[kind].one} called ${name}. list_labels shows them.`);
+    return id;
+  });
+}
+
+export async function labelByName(db: TenantDb, kind: LabelKind, name: string): Promise<string> {
+  return (await labelsByName(db, kind, [name]))[0];
+}
+
+/** A class, location or tag by name. */
+export const LabelName = () => z.string().trim().min(1).max(60);
+
 // ── Entries and transactions, in words ───────────────────────────────────────
 
 export const LINE_SELECT = {
@@ -339,6 +361,9 @@ export const TRANSACTION_SELECT = {
   source: true,
   isPending: true,
   transferPairId: true,
+  class: { select: { name: true } },
+  location: { select: { name: true } },
+  tags: { select: { label: { select: { name: true } } } },
   // Names only; get_document fetches a file.
   documents: { select: { id: true, filename: true, contentType: true }, orderBy: { createdAt: "asc" as const } },
   journalEntry: {
@@ -358,6 +383,9 @@ type Txn = {
   source: string;
   isPending: boolean;
   transferPairId: string | null;
+  class: { name: string } | null;
+  location: { name: string } | null;
+  tags: Array<{ label: { name: string } }>;
   journalEntry: { id: string; reversedBy: { id: string } | null; lines: Line[] } | null;
   documents: Array<{ id: string; filename: string; contentType: string }>;
 };
@@ -406,6 +434,9 @@ export function transactionOut(t: Txn, lockedThrough: Date | null, knowledge?: K
     ...(t.isPending ? { pending: true } : {}),
     ...(t.journalEntry?.reversedBy ? { reversed: true } : {}),
     ...(isLocked(t.date, lockedThrough) ? { closed_period: true } : {}),
+    ...(t.class ? { class: t.class.name } : {}),
+    ...(t.location ? { location: t.location.name } : {}),
+    ...(t.tags.length ? { tags: t.tags.map((x) => x.label.name).sort() } : {}),
     ...(t.documents.length ? { documents: t.documents.map((d) => ({ document_id: d.id, filename: shownFilename(d) })) } : {}),
     // Why its category is what it is (S27): a rule, the vendor table, a
     // founder's name, the bank's own word, or a person's pick.

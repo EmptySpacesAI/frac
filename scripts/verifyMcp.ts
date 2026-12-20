@@ -621,6 +621,36 @@ async function main() {
   const syncOne = await ow.call("sync_banks", { bank: "brex" });
   check("sync_banks for one unconnected bank says so", !syncOne.ok && /Connect Brex first/.test(syncOne.error), syncOne);
 
+  console.log("\n— classes, locations and tags —");
+  const madeClass = await ow.call("create_label", { kind: "class", name: "Retail" });
+  await ow.call("create_label", { kind: "location", name: "Austin" });
+  await ow.call("create_label", { kind: "tag", name: "Trade show" });
+  check("create_label adds one, and says so when it is there already", madeClass.ok && !(await ow.call("create_label", { kind: "class", name: "retail" })).ok, madeClass);
+  const labelled = await ow.call("label_transactions", { transaction_ids: [acme1.id], class: "retail", location: "Austin", add_tags: ["Trade show"] });
+  const inClass = await or.call("list_transactions", { class: "Retail", tag: "trade show" });
+  check(
+    "label_transactions sets them by name, and list_transactions finds and shows them",
+    labelled.ok && labelled.data.changed === 1 && inClass.ok && inClass.data.total === 1 && inClass.data.transactions[0].id === acme1.id && inClass.data.transactions[0].class === "Retail" && inClass.data.transactions[0].location === "Austin" && inClass.data.transactions[0].tags.join() === "Trade show",
+    [labelled, inClass]
+  );
+  const noSuch = await ow.call("label_transactions", { transaction_ids: [acme1.id], class: "Wholesale" });
+  check("a name that isn't on the list is refused, saying where the list is", !noSuch.ok && /No class called Wholesale.*list_labels/.test(noSuch.error), noSuch);
+  const byClass = await or.call("get_profit_and_loss", { period: "all", by_label: "class" });
+  const wholePnl = await or.call("get_profit_and_loss", { period: "all" });
+  check(
+    "get_profit_and_loss by_label has a column per class, the unassigned last, adding up to the whole",
+    byClass.ok && wholePnl.ok && byClass.data.columns.length === 2 && byClass.data.columns[0].class === "Retail" && byClass.data.columns[1].unassigned === true &&
+      Math.abs(byClass.data.net_income.reduce((s: number, x: number) => s + x, 0) - wholePnl.data.net_income) < 0.005,
+    [byClass, wholePnl]
+  );
+  const without = await or.call("list_transactions", { without: "class" });
+  const everyRow = await or.call("list_transactions", {});
+  check("`without` finds what has no class", without.ok && everyRow.ok && without.data.total === everyRow.data.total - 1, [without.ok && without.data.total]);
+  await ow.call("label_transactions", { transaction_ids: [acme1.id], clear: ["class"], remove_tags: ["Trade show"] });
+  await ow.call("update_label", { kind: "class", name: "Retail", new_name: "Shops", archived: true });
+  const lists = await or.call("list_labels");
+  check("clear takes the class off, and update_label renames and archives", lists.ok && JSON.stringify(lists.data.classes) === JSON.stringify([{ name: "Shops", transactions: 0, archived: true }]) && lists.data.locations[0].transactions === 1 && lists.data.tags[0].transactions === 0, lists);
+
   console.log("\n— paperwork —");
   const pdfBytes = Buffer.from("%PDF-1.4\n% invoice ACME-1\n");
   const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("receipt")]);

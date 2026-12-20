@@ -6,6 +6,7 @@ import { accountLabel, lineLabel, noteWeb, txnLabel } from "@/lib/activity";
 import { requireEditor } from "@/lib/auth/workspace";
 import { reclassifyLine, recategorizeLine, undoRecategorization, type RecategorizeUndo } from "@/lib/journalEdits";
 import { mergeManualIntoFeed } from "@/lib/duplicates";
+import { MAX_LABELLED_AT_ONCE, setLabels } from "@/lib/labels";
 
 const Input = z.object({
   lineId: z.string().min(1),
@@ -139,6 +140,41 @@ export async function undoRecategorizeMany(
   if (restored > 0) revalidateBooks();
   if (restored > 0) await noteWeb(ws.ctx, "Undid a categorisation", `${parsed.data.length} picked at once, ${restored} lines back`);
   return { ok: true, restored, refused: [...new Set(refused)] };
+}
+
+const Labels = z.object({
+  transactionIds: z.array(z.string().min(1)).min(1).max(MAX_LABELLED_AT_ONCE),
+  classId: z.string().min(1).nullable().optional(),
+  locationId: z.string().min(1).nullable().optional(),
+  addTagIds: z.array(z.string().min(1)).max(200).optional(),
+  removeTagIds: z.array(z.string().min(1)).max(200).optional(),
+});
+
+/** The class, location and tags of a row, or of every ticked one. lib/labels.ts → setLabels has the rules. */
+export async function labelTransactions(
+  raw: unknown
+): Promise<{ ok: true; changed: number; lockedRows: number } | { ok: false; error: string }> {
+  const ws = await requireEditor();
+  if (!ws.ok) return ws;
+  const parsed = Labels.safeParse(raw);
+  if (!parsed.success) return { ok: false, error: "Pick some transactions and what to set on them." };
+  const { db } = ws.ctx;
+  const r = await setLabels(db, parsed.data);
+  if (!r.ok) return r;
+  if (r.changed > 0) {
+    revalidateBooks();
+    const { transactionIds: ids, classId, locationId, addTagIds = [], removeTagIds = [] } = parsed.data;
+    const names = new Map((await db.label.findMany({ select: { id: true, name: true } })).map((l) => [l.id, l.name]));
+    const one = (word: string, id: string | null | undefined) => (id === undefined ? [] : [`${word}: ${id ? names.get(id) : "none"}`]);
+    const what = [
+      ...one("class", classId),
+      ...one("location", locationId),
+      ...addTagIds.map((id) => `+ ${names.get(id)}`),
+      ...removeTagIds.map((id) => `- ${names.get(id) ?? "a tag"}`),
+    ].join(", ");
+    await noteWeb(ws.ctx, "Labelled", `${ids.length === 1 ? await txnLabel(db, ids[0]) : `${r.changed} transactions`} → ${what}`);
+  }
+  return r;
 }
 
 /** "Merge with the bank's" on a hand-added row the feed has since imported (S95). */

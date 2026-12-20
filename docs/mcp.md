@@ -54,9 +54,9 @@ code (`5000`), amounts are US dollars, dates `YYYY-MM-DD`:
 
 | | |
 |---|---|
-| Look | `get_company_overview` · `list_accounts` · `list_transactions` (by amount, missing files, to review…) · `list_journal_entries` · `get_account_ledger` · `list_category_rules` · `find_transfer_matches` · `get_profile` (who this connection is, for ChatGPT's account labels) |
+| Look | `get_company_overview` · `list_accounts` · `list_transactions` (by amount, missing files, to review…) · `list_journal_entries` · `get_account_ledger` · `list_category_rules` · `list_labels` (classes, locations, tags) · `find_transfer_matches` · `get_profile` (who this connection is, for ChatGPT's account labels) |
 | Reports | `get_profit_and_loss` · `get_balance_sheet` · `get_cash_flow` · `get_trial_balance` · `get_runway` · `get_payments_by_payee` · `get_year_end` · `get_close_checklist` · `list_activity` |
-| Categorise | `categorize_transaction` (teaches a rule, like the UI) · `categorize_transactions` (several, one account) · `create_category_rule` (before the first charge) · `reclassify_transaction` (closed period) · `split_transaction` · `forget_category_rule` |
+| Categorise | `categorize_transaction` (teaches a rule, like the UI) · `categorize_transactions` (several, one account) · `create_category_rule` (before the first charge) · `reclassify_transaction` (closed period) · `split_transaction` · `forget_category_rule` · `label_transactions` · `create_label` · `update_label` |
 | Transfers | `match_transfer` · `unmatch_transfer` |
 | Write | `add_transaction` · `create_journal_entry` · `reverse_journal_entry` · `delete_journal_entry` · `update_entry_memo` |
 | Chart | `create_account` · `update_account` · `remove_account` · `restore_account` |

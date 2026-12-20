@@ -9,6 +9,7 @@ import { feedLinesFor, loadFeedContext } from "@/lib/rebuild";
 import { CARD_CHARGE_SOURCES } from "@/lib/feedSigns";
 import { Refused, fail, type Result } from "@/lib/result";
 import { moveDocuments } from "@/lib/documents";
+import { moveLabels } from "@/lib/labels";
 import { statementLines } from "@/lib/statementLines";
 
 // A transfer between two of the company's own accounts arrives as two
@@ -384,6 +385,7 @@ export async function pairTransfer(
       // it there.
       await tx.transaction.update({ where: { id: mirror.id }, data: { journalEntryId: null } });
       await moveDocuments(tx, mirror.id, primary.id);
+      await moveLabels(tx, mirror.id, primary.id);
       await tx.journalEntry.delete({ where: { id: mirrorEntryId } });
     });
     return { ok: true };

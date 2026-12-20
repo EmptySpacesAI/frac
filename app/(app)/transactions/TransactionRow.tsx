@@ -26,6 +26,8 @@ import SplitButton from "./SplitButton";
 import EntryActions from "./EntryActions";
 import MatchTransferButton from "./MatchTransferButton";
 import UnmatchTransferButton from "./UnmatchTransferButton";
+import { LabelsButton } from "./LabelsDialog";
+import type { LabelOption } from "@/lib/labelKinds";
 import DocumentsButton, { type DocumentItem } from "./DocumentsButton";
 import { useIsSelected, useSelection } from "./Selection";
 import MergeTwinButton from "./MergeTwinButton";
@@ -59,6 +61,9 @@ export type Txn = {
     reversedBy: { id: string } | null;
     lines: Line[];
   } | null;
+  classId: string | null;
+  locationId: string | null;
+  tags: Array<{ labelId: string }>;
   // Details only — the files are fetched one at a time from /api/documents.
   documents: DocumentItem[];
 };
@@ -74,6 +79,7 @@ export default function TransactionRow({
   why = null,
   hasBankTwin = false,
   reclassifiedTo = null,
+  labels,
 }: {
   txn: Txn;
   isLast: boolean;
@@ -90,6 +96,8 @@ export default function TransactionRow({
   hasBankTwin?: boolean;
   /** Where a closed-period row's amount sits after "Reclassify…" (lib/reclassify.ts). */
   reclassifiedTo?: CategoryOption | null;
+  /** The company's classes, locations and tags, archived ones too; none, and the row says nothing of them. */
+  labels: LabelOption[];
 }) {
   const [open, setOpen] = useState(false);
 
@@ -135,10 +143,13 @@ export default function TransactionRow({
   // against its reversal — neither is re-categorised (the server refuses too).
   const isReversed = txn.journalEntry?.reversedBy != null;
   const categoryEditable = !locked && !isTransfer && !isReversed;
-  // To review's bulk mode (S55): a row with one category line it can change.
+  // Bulk mode: in To review, a row with one category line it can change (S55);
+  // elsewhere any row, for its class, location and tags.
   const selection = useSelection();
   // The same rule as the page's list of what can be ticked.
-  const selectable = selection && categoryEditable && catLines.length === 1 ? catLines[0].id : null;
+  const selectable = selection && (!selection.review || (categoryEditable && catLines.length === 1)) ? txn.id : null;
+  const labelIds = [txn.classId, txn.locationId, ...txn.tags.map((t) => t.labelId)];
+  const ownLabels = labels.filter((l) => labelIds.includes(l.id));
   const ticked = useIsSelected(selectable);
 
   return (
@@ -219,6 +230,11 @@ export default function TransactionRow({
             )}
             {txn.journalEntry?.reversedBy && <Badge variant="outline">Reversed</Badge>}
           </div>
+          {ownLabels.length > 0 && (
+            <div className="mt-0.5 max-w-90 truncate text-[11px] text-muted-foreground" title={ownLabels.map((l) => l.name).join(" · ")}>
+              {ownLabels.map((l) => (l.kind === "TAG" ? `#${l.name}` : l.name)).join(" · ")}
+            </div>
+          )}
         </TableCell>
         <TableCell className="py-1.5">
           <div className="flex items-center gap-1">
@@ -303,6 +319,15 @@ export default function TransactionRow({
           ) : null}
         </TableCell>
         <TableCell className="pr-4 text-right whitespace-nowrap">
+          {labels.length > 0 && (
+            <LabelsButton
+              txnId={txn.id}
+              labels={labels}
+              current={{ classId: txn.classId, locationId: txn.locationId, tagIds: txn.tags.map((t) => t.labelId) }}
+              locked={locked}
+              subject={rowLabel}
+            />
+          )}
           <DocumentsButton
             transactionId={txn.id}
             description={txn.description}

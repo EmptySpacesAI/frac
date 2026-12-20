@@ -283,6 +283,32 @@ rebuild, the lock, the edits' refusals, the reports and the exports; run it afte
 touching `lib/rebuild.ts`, `lib/journalEdits.ts`, `lib/lock.ts`, `lib/reports.ts`,
 `lib/exports.ts` or `lib/transfers.ts`.
 
+## Classes, locations and tags
+
+What a company sorts its transactions by besides the account: at most one **class** (a
+department, a project, a line of business) and one **location** per transaction, and any
+number of **tags**. The three lists are on Classes & tags (`app/(app)/classes`); once
+there is one, each row on Transactions has a tag icon, rows can be ticked to set several
+at once, and the list filters by them. `lib/labels.ts` has the rules:
+
+- **On the `Transaction`, like the paperwork**, so a rebuild, which replaces the entry,
+  leaves them. They follow the row the same way too: to the settled card charge, to the
+  bank's copy of a hand-added payment, to the visible half of a matched transfer
+  (`moveLabels`). What that row already had of its own stays.
+- **Archive, never delete.** An archived one is out of the pickers and stays on its
+  transactions and reports. Deleting it would move a year's money to Unassigned.
+- **They change no booked amount, but a class and a location do move money between the
+  columns of a report**, so neither can change on a transaction in the closed period.
+  Tags can: no statement reads them.
+
+The P&L has a **By class** and a **By location** view (`profitAndLossByLabel`; `by_label`
+on `get_profit_and_loss`; each exports). It reads the same entries as the P&L, each in one
+column, so the columns add up to it. **Unassigned**, always last, is what has no class. A
+**journal entry written by hand** has no transaction to carry one, so it is there, and the
+page says how much of the column that is. A reversal, and the correcting entry that
+reclassifies a closed transaction, go with the transaction they correct: a reversed sale
+comes off its own class. `pnpm run verify:classes` holds all of it.
+
 ## Paperwork
 
 Every transaction can carry its paperwork — the receipt for a card charge, the
