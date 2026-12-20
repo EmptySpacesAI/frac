@@ -6,6 +6,7 @@ import { lockForEdit } from "@/lib/journal";
 import { displayCents } from "@/lib/feedSigns";
 import { lockError } from "@/lib/lock";
 import { moveDocuments } from "@/lib/documents";
+import { movePayments } from "@/lib/settlements";
 import { Refused, fail } from "@/lib/result";
 
 // A transaction someone added by hand before the bank was connected — or on a
@@ -188,6 +189,7 @@ export async function mergeManualIntoFeed(
         })),
       });
       await moveDocuments(tx, manual.id, feed.id);
+      await movePayments(tx, manual.id, feed.id);
       // What was decided about a loan payment's interest goes with the lines it
       // is about (lib/loans.ts). The bank's row had been split as a second
       // payment that month: that goes with the lines it had.

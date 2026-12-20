@@ -1,3 +1,4 @@
+import type { Basis } from "@/lib/accrual";
 import type { TenantDb } from "@/lib/db";
 import { windowedBalances } from "@/lib/balances";
 import { endOfDay, FAR_PAST, PRESET_IDS, startOfDay, type Period, type PresetId } from "@/lib/period";
@@ -96,11 +97,12 @@ export type ComparedProfitAndLoss = {
 /** The P&L for `period` with each comparison's figures beside it, in one query. An account with a figure in any of them is a row. */
 export async function profitAndLossCompared(
   db: TenantDb,
-  period: Pick<Period, "from" | "to" | "presetId">
+  period: Pick<Period, "from" | "to" | "presetId">,
+  basis?: Basis
 ): Promise<ComparedProfitAndLoss> {
   const comparisons = comparisonsFor(period);
   const windows = [{ key: "now", from: period.from, to: period.to }, ...comparisons.map((c) => ({ key: c.id, ...c.span }))];
-  const balances = await windowedBalances(db, windows);
+  const balances = await windowedBalances(db, windows, basis);
   const was = comparisons.map((c) => new Map(balances[c.id].map((b) => [b.id, b.signedCents])));
   const rowsOf = (type: "INCOME" | "EXPENSE"): ComparedRow[] =>
     balances.now

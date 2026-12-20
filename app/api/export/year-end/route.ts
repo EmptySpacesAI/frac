@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { fiscalYearDays, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
-import { BOM, claimExport, exportReport, snapshotParts, streamedReport, type ExportReport } from "@/lib/exports";
+import { BOM, claimExport, documentRegisters, exportReport, snapshotParts, streamedReport, type ExportReport } from "@/lib/exports";
 import { endOfDay, FAR_PAST, toInputDate } from "@/lib/period";
+import { billFile } from "@/lib/bills";
 import { documentFile } from "@/lib/documents";
 import { ZIP_MAX_BYTES, ZIP_MAX_ENTRIES, ZipWriter } from "@/lib/zip";
 
@@ -70,12 +71,18 @@ export async function GET(req: Request) {
       select: { id: true, sizeBytes: true, transaction: { select: { date: true, description: true } } },
       orderBy: [{ transaction: { date: "asc" } }, { createdAt: "asc" }],
     });
+    // And the bills' own files, which hang on the bill and not on a transaction.
+    const billFiles = await db.billFile.findMany({
+      where: { bill: { date: { gte: from, lte: to } } },
+      select: { billId: true, sizeBytes: true, bill: { select: { date: true, vendorName: true } } },
+      orderBy: [{ bill: { date: "asc" } }, { createdAt: "asc" }],
+    });
     // Past the plain ZIP format's ceilings the file would come out unreadable;
     // said here, before the download starts, rather than as a broken one (L58).
-    const receiptBytes = docs.reduce((s, d) => s + d.sizeBytes, 0);
-    if (docs.length + REPORTS.length > ZIP_MAX_ENTRIES || receiptBytes > ZIP_MAX_BYTES) {
+    const receiptBytes = [...docs, ...billFiles].reduce((s, d) => s + d.sizeBytes, 0);
+    if (docs.length + billFiles.length + REPORTS.length + 2 > ZIP_MAX_ENTRIES || receiptBytes > ZIP_MAX_BYTES) {
       return new NextResponse(
-        `That's more than one ZIP file can hold: ${docs.length.toLocaleString("en-US")} receipts, ${(receiptBytes / 1e9).toFixed(1)} GB.${all ? " Download it a year at a time." : ""}`,
+        `That's more than one ZIP file can hold: ${(docs.length + billFiles.length).toLocaleString("en-US")} receipts and bills, ${(receiptBytes / 1e9).toFixed(1)} GB.${all ? " Download it a year at a time." : ""}`,
         { status: 413 }
       );
     }
@@ -104,6 +111,7 @@ export async function GET(req: Request) {
           const file = await exportReport(tx, workspace.slug, report, range);
           emit({ name: file.filename, data: [enc.encode(BOM + file.csv)] });
         }
+        for (const file of await documentRegisters(tx, workspace.slug, { from, to })) emit({ name: file.filename, data: [enc.encode(BOM + file.csv)] });
       },
       BUNDLE_SNAPSHOT_MS
     );
@@ -115,6 +123,14 @@ export async function GET(req: Request) {
       const name = `receipts/${toInputDate(d.transaction.date)} ${what || "transaction"} - ${String(i + 1).padStart(3, "0")} ${fileSafe(file.filename) || "document"}`;
       return zip.add(name, new Uint8Array(file.bytes));
     });
+    receipts.push(
+      ...billFiles.map((b, i) => async () => {
+        const file = await billFile(db, b.billId);
+        if (!file) return null;
+        const name = `bills/${toInputDate(b.bill.date)} ${fileSafe(b.bill.vendorName).slice(0, 60)} - ${String(i + 1).padStart(3, "0")} ${fileSafe(file.filename) || "bill"}`;
+        return zip.add(name, new Uint8Array(file.bytes));
+      })
+    );
 
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {

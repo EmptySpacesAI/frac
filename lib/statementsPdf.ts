@@ -1,3 +1,4 @@
+import type { Basis } from "@/lib/accrual";
 import { QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 import { comparisonsFor } from "@/lib/compare";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
@@ -11,8 +12,10 @@ import { balanceSheet, cashFlow, profitAndLoss, type BalanceSheet, type CashFlow
 // or the package: a cover, then all three with the same days a year earlier
 // beside them.
 //
-// Every page says what these are not — audited, or on an accrual basis —
-// because the person reading it wasn't there when it was made.
+// Every page says that these are not audited, and which basis they are on,
+// because the person reading it wasn't there when it was made. A P&L or a
+// balance sheet can be on accrual (lib/accrual.ts); the cash flow and the
+// package a lender gets are the cash books.
 
 export const PDF_STATEMENTS = ["pnl", "balance-sheet", "cash-flow", "package"] as const;
 export type PdfStatement = (typeof PDF_STATEMENTS)[number];
@@ -25,7 +28,7 @@ const MARGIN = 54;
 const WIDTH = PAGE.width - MARGIN * 2;
 const BOTTOM = PAGE.height - 60;
 /** What every page says. `imported`: the books hold history from other software, which came over with its receivables and payables (docs/moving-in.md). */
-const basisOf = (imported: boolean) => `Unaudited. ${imported ? "Cash basis, except imported history" : "Cash basis"}. US dollars.`;
+const basisLine = (imported: boolean, basis: Basis) => `Unaudited. ${basis === "accrual" ? "Accrual basis" : imported ? "Cash basis, except imported history" : "Cash basis"}. US dollars.`;
 
 type Statement = {
   title: string;
@@ -62,9 +65,9 @@ const heading = (title: string): TableRow => ({ kind: "section", cells: [title] 
 const total = (label: string, cents: number[], kind: "total" | "grand" = "total"): TableRow => ({ kind, cells: [label, ...cents.map(money)] });
 const none = (label: string): TableRow => ({ cells: [label], indent: 10 });
 
-async function pnlStatement(db: TenantDb, spans: Span[]): Promise<Statement> {
+async function pnlStatement(db: TenantDb, spans: Span[], basis: Basis): Promise<Statement> {
   const r: Awaited<ReturnType<typeof profitAndLoss>>[] = [];
-  for (const s of spans) r.push(await profitAndLoss(db, s.from, s.to));
+  for (const s of spans) r.push(await profitAndLoss(db, s.from, s.to, basis));
   const income = merged(r.map((x) => x.income));
   const expense = merged(r.map((x) => x.expense));
   return {
@@ -84,9 +87,9 @@ async function pnlStatement(db: TenantDb, spans: Span[]): Promise<Statement> {
   };
 }
 
-async function balanceStatement(db: TenantDb, days: Date[]): Promise<Statement> {
+async function balanceStatement(db: TenantDb, days: Date[], basis: Basis): Promise<Statement> {
   const r: BalanceSheet[] = [];
-  for (const d of days) r.push(await balanceSheet(db, d));
+  for (const d of days) r.push(await balanceSheet(db, d, basis));
   const earnings = (label: string, cents: number[]): TableRow[] => (cents.some((c) => c !== 0) ? [{ cells: [label, ...cents.map(money)], indent: 10 }] : []);
   const section = (title: string, rows: TableRow[], cents: number[]) => [heading(title), ...(rows.length ? rows : [none("None")]), total(`Total ${title.toLowerCase()}`, cents)];
   const longTerm = merged(r.map((x) => x.longTermLiabilities));
@@ -212,8 +215,8 @@ function drawCover(pdf: Pdf, company: string, span: Span, prior: Span | null, co
   const about = [
     `Prepared on ${made} from the company's own books, kept in Frac.`,
     imported
-      ? `${basisOf(true)} Entries made in Frac count income when it is received and expenses when they are paid. History brought in from the company's earlier accounting software is as that software kept it, and can include unpaid invoices and bills.`
-      : `${basisOf(false)} Income is counted when it is received and expenses when they are paid, so unpaid bills and invoices are not here.`,
+      ? `${basisLine(true, "cash")} Entries made in Frac count income when it is received and expenses when they are paid. History brought in from the company's earlier accounting software is as that software kept it, and can include unpaid invoices and bills.`
+      : `${basisLine(false, "cash")} Income is counted when it is received and expenses when they are paid, so unpaid bills and invoices are not here.`,
     "No accountant has audited, reviewed or compiled these statements.",
     ...notes,
   ];
@@ -235,17 +238,18 @@ export type PdfFile = { filename: string; bytes: Buffer; pages: number };
  */
 export async function statementsPdf(
   db: TenantDb,
-  opts: { company: string; slug: string; statement: PdfStatement; from: Date; to: Date; today: Date; created?: Date }
+  opts: { company: string; slug: string; statement: PdfStatement; from: Date; to: Date; today: Date; created?: Date; basis?: Basis }
 ): Promise<PdfFile> {
   const { company, statement } = opts;
+  const basis: Basis = statement === "pnl" || statement === "balance-sheet" ? (opts.basis ?? "cash") : "cash";
   const span: Span = { from: opts.from, to: endOfDay(opts.to) };
   const prior = statement === "package" ? (comparisonsFor({ ...span, presetId: null }).at(-1)?.span ?? null) : null;
   const spans = prior ? [span, prior] : [span];
   const { statements, firstEntry, imported } = await onOneSnapshot(db, async (tx) => {
     const out: Statement[] = [];
     // One after another: a transaction is one connection.
-    if (statement === "pnl" || statement === "package") out.push(await pnlStatement(tx, spans));
-    if (statement === "balance-sheet" || statement === "package") out.push(await balanceStatement(tx, spans.map((s) => s.to)));
+    if (statement === "pnl" || statement === "package") out.push(await pnlStatement(tx, spans, basis));
+    if (statement === "balance-sheet" || statement === "package") out.push(await balanceStatement(tx, spans.map((s) => s.to), basis));
     if (statement === "cash-flow" || statement === "package") out.push(await cashStatement(tx, spans));
     const first = prior ? await tx.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }) : null;
     const brought = await tx.journalEntry.count({ where: { clientReference: { startsWith: QBO_REFERENCE_PREFIX } }, take: 1 });
@@ -270,7 +274,7 @@ export async function statementsPdf(
   }
   for (let i = 0; i < pdf.pageCount; i++) {
     if (statement === "package" && i === 0) continue;
-    pdf.text(MARGIN, PAGE.height - 36, `${basisOf(imported)} Prepared ${formatDate(opts.today)}.`, { size: 8, gray: 0.4 }, i);
+    pdf.text(MARGIN, PAGE.height - 36, `${basisLine(imported, basis)} Prepared ${formatDate(opts.today)}.`, { size: 8, gray: 0.4 }, i);
     pdf.text(PAGE.width - MARGIN, PAGE.height - 36, `Page ${i + 1} of ${pdf.pageCount}`, { size: 8, gray: 0.4, align: "right" }, i);
   }
   const name = { pnl: "profit-and-loss", "balance-sheet": "balance-sheet", "cash-flow": "cash-flow", package: "financial-statements" }[statement];
@@ -280,5 +284,5 @@ export async function statementsPdf(
       : span.from.getTime() <= FAR_PAST.getTime()
         ? `through-${toInputDate(span.to)}`
         : `${toInputDate(span.from)}-to-${toInputDate(span.to)}`;
-  return { filename: `${opts.slug}-${name}-${dates}.pdf`, bytes: pdf.finish(), pages: pdf.pageCount };
+  return { filename: `${opts.slug}-${name}${basis === "accrual" ? "-accrual" : ""}-${dates}.pdf`, bytes: pdf.finish(), pages: pdf.pageCount };
 }

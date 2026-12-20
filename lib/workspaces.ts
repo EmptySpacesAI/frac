@@ -421,7 +421,7 @@ function ourNamesByCode(): Map<string, Set<string>> {
  * Says what a company is, or changes it: saves the profile and brings the
  * chart up to it. Adds the accounts the new chart has and this one lacks, and
  * renames an account of ours to its new name when a person never renamed it
- * and it is either unused (no line, and no rule filing to it) or one of
+ * and it is either unused (no line, rule, invoice or bill on it) or one of
  * SAME_ROLE_CODES, which keeps the tax line it has. Never removes an
  * account, never touches one a person named, never moves a transaction.
  */
@@ -430,7 +430,7 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
     await tx.workspaceSettings.updateMany({ data: { entityType: profile.entityType, industry: profile.industry } });
     const chart = chartFor(profile);
     const existing = new Map(
-      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, loan: { select: { id: true } }, _count: { select: { lines: true, rules: true, budgets: true, loansInterest: true, assets: true, assetsAccumulated: true, assetsDepreciation: true } } } })).map((a) => [a.code, a])
+      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, loan: { select: { id: true } }, _count: { select: { lines: true, rules: true, budgets: true, loansInterest: true, assets: true, assetsAccumulated: true, assetsDepreciation: true, invoiceLines: true, taxedInvoices: true, billLines: true, stockItems: true, costItems: true } } } })).map((a) => [a.code, a])
     );
     const ours = ourNamesByCode();
     // An owner's transfers book to this type's owner accounts by code. One of
@@ -453,8 +453,9 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
       const sameRole = SAME_ROLE_CODES.has(a.code);
       // A rule that files to it is use, as a line is: renamed to another
       // account, it would take that counterparty's next charge with it. So is
-      // a budget, which would become another account's, and a loan or an asset
-      // booked to it, whose entries would follow the new name.
+      // a budget, which would become another account's, a loan or an asset
+      // booked to it, whose entries would follow the new name, and a line of an
+      // invoice or a bill, whose payment would be filed under it.
       const used = Object.values(have._count).some((n) => n > 0) || have.loan !== null;
       if (used && !sameRole) continue;
       await tx.account.update({

@@ -140,7 +140,7 @@ export default async function Overview() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <ProfitTile income={monthIncomeTotal} expense={monthExpenseTotal} waiting={figures.monthUncategorized} monthLabel={formatMonthYear(today)} />
         <BurnTile
-          thisMonth={monthExpenseTotal}
+          thisMonth={figures.monthBurn}
           thisMonthLabel={formatMonthYear(today)}
           sameDays={figures.lastMonthToDateBurn}
           sameDaysLabel={formatMonthThrough(figures.lastMonthToDateEnd)}

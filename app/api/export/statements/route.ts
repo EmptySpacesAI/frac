@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
+import { basisOf } from "@/lib/accrual";
 import { companyNow } from "@/lib/companyClock";
 import { claimExport } from "@/lib/exports";
 import { resolveAsOf, resolvePeriod } from "@/lib/period";
@@ -31,7 +32,7 @@ export async function GET(req: Request) {
       statement === "balance-sheet"
         ? { from: new Date(0), to: resolveAsOf(sp.get("asOf") ?? undefined, now, fiscalStart).date }
         : resolvePeriod(sp.get("from") ?? undefined, sp.get("to") ?? undefined, sp.get("period") ?? undefined, "ytd", now, fiscalStart);
-    const file = await statementsPdf(db, { company: workspace.name, slug: workspace.slug, statement, from: period.from, to: period.to, today: now });
+    const file = await statementsPdf(db, { company: workspace.name, slug: workspace.slug, statement, from: period.from, to: period.to, today: now, basis: basisOf(sp.get("basis")) });
     return new NextResponse(new Uint8Array(file.bytes), {
       headers: {
         "content-type": "application/pdf",

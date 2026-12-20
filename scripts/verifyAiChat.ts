@@ -191,6 +191,7 @@ export async function chatOverBooks(t: {
   check("a report, for the period it was asked for", (await at("get_profit_and_loss", { by_month: true }, period)) === "/reports/pnl?from=2026-01-01&to=2026-03-31&view=month");
   check("an account's own page", (await at("get_account_ledger", { account_code: "6900" }, period)) === `/accounts/${ledger.id}?from=2026-01-01&to=2026-03-31`);
   check("a balance, for its day", (await at("get_balance_sheet", {}, { as_of: "2026-03-31" })) === "/reports/balance-sheet?asOf=2026-03-31");
+  check("a statement on accrual, on accrual", (await at("get_balance_sheet", { basis: "accrual" }, { as_of: "2026-03-31" })) === "/reports/balance-sheet?asOf=2026-03-31&basis=accrual" && (await at("get_profit_and_loss", { compare: true, basis: "accrual" }, period)).endsWith("view=compare&basis=accrual"));
   check("a what-if, with its figures filled in", (await at("get_runway", { one_time_spend: 50000 }, {})) === "/reports/runway?oneTime=50000");
   check("balances on a past day, on the page that has them", (await at("list_accounts", { as_of: "2026-03-31" }, { as_of: "2026-03-31" })) === "/reports/trial-balance?asOf=2026-03-31" && (await at("list_accounts", {}, { as_of: "2026-03-31" })) === "/accounts");
   const year = new Date().getFullYear();

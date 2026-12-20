@@ -64,6 +64,10 @@ jobs:
       - run: pnpm run verify:fiscal
       - run: pnpm run verify:quickbooks
       - run: pnpm run verify:demo
+      - run: pnpm run verify:invoices
+      - run: pnpm run verify:bills
+      - run: pnpm run verify:accrual
+      - run: pnpm run verify:inventory
       - run: pnpm run verify:movein
       - run: pnpm run verify:tools
       - run: pnpm run verify:reports

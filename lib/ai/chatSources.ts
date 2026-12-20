@@ -33,9 +33,12 @@ function report(href: string, name: string, out: Out, extra: Record<string, stri
   return { label: period ? `${name}, ${period.label}` : name, href: query ? `${href}?${query}` : href };
 }
 
-function asOf(href: string, name: string, out: Out): Source {
+/** A statement read on accrual opens on accrual (components/BasisSwitch.tsx). */
+const onBasis = (args: Args): Record<string, string> => (args.basis === "accrual" ? { basis: "accrual" } : {});
+
+function asOf(href: string, name: string, out: Out, extra: Record<string, string> = {}): Source {
   const day = parseInputDate(text(out.as_of) ?? undefined);
-  return day ? { label: `${name}, ${formatDate(endOfDay(day))}`, href: `${href}?asOf=${out.as_of}` } : { label: name, href };
+  return day ? { label: `${name}, ${formatDate(endOfDay(day))}`, href: `${href}?${new URLSearchParams({ asOf: String(out.as_of), ...extra })}` } : { label: name, href };
 }
 
 async function accountByCode(db: TenantDb, code: unknown) {
@@ -86,13 +89,13 @@ export async function sourcesOf(db: TenantDb, tool: string, args: Args, out: Out
       return account ? [report(`/accounts/${account.id}`, `${account.code} ${account.name}`, out)] : [];
     }
     case "get_profit_and_loss":
-      return [report("/reports/pnl", "Profit & loss", out, args.by_month ? { view: "month" } : {})];
+      return [report("/reports/pnl", "Profit & loss", out, { ...(args.by_month ? { view: "month" } : args.compare ? { view: "compare" } : {}), ...onBasis(args) })];
     case "get_cash_flow":
       return [report("/reports/cash-flow", "Cash flow", out)];
     case "get_balance_sheet":
-      return [asOf("/reports/balance-sheet", "Balance sheet", out)];
+      return [asOf("/reports/balance-sheet", "Balance sheet", out, onBasis(args))];
     case "get_trial_balance":
-      return [asOf("/reports/trial-balance", "Trial balance", out)];
+      return [asOf("/reports/trial-balance", "Trial balance", out, onBasis(args))];
     case "get_runway":
       return [runway(args)];
     case "get_year_end":
@@ -109,6 +112,12 @@ export async function sourcesOf(db: TenantDb, tool: string, args: Args, out: Out
     }
     case "list_category_rules":
       return [{ label: "Rules", href: "/rules" }];
+    case "list_invoices":
+      return [{ label: "Invoices", href: "/invoices" }];
+    case "list_bills":
+      return [{ label: "Bills", href: "/bills" }];
+    case "list_items":
+      return [{ label: "Inventory", href: "/inventory" }];
     default:
       return [];
   }

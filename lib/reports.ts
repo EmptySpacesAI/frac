@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { fiscalYearDays, fiscalYearOf, fiscalYearStart } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
+import type { Basis } from "@/lib/accrual";
 import { accountBalances, STATEMENT_ENTRY_SQL, statementEntries, windowedBalances, type AccountBalance } from "@/lib/balances";
 import { asDebitCredit, DUE_TO_FOUNDERS_CODE, foreignCashNote, isCardCode, isCashAccount, isCurrentAsset, isLongTermLiability, RAMP_CLEARING_CODE, RETAINED_EARNINGS_CODE, signedBalanceCents, UNCATEGORIZED_CODE, UNCATEGORIZED_INCOME_CODE, WISE_CLEARING_CODE } from "@/lib/accounts";
 import { needsReview } from "@/lib/transactions";
@@ -44,8 +45,8 @@ function profitAndLossFrom(balances: AccountBalance[]): ProfitAndLoss {
   return { income, expense, totalIncome, totalExpense, netIncome: totalIncome - totalExpense };
 }
 
-export async function profitAndLoss(db: TenantDb, from: Date, to: Date): Promise<ProfitAndLoss> {
-  return profitAndLossFrom(await accountBalances(db, { from, to }));
+export async function profitAndLoss(db: TenantDb, from: Date, to: Date, basis?: Basis): Promise<ProfitAndLoss> {
+  return profitAndLossFrom(await accountBalances(db, { from, to, basis }));
 }
 
 /** One account across months, for the by-month P&L. */
@@ -75,7 +76,8 @@ export async function profitAndLossByMonth(
   from: Date,
   to: Date,
   /** The most recent this many months; a CSV passes Infinity — a file isn't a screen (L65). */
-  maxMonths = MAX_PNL_MONTHS
+  maxMonths = MAX_PNL_MONTHS,
+  basis?: Basis
 ): Promise<MonthlyProfitAndLoss> {
   const starts: Date[] = [];
   for (let m = new Date(from.getFullYear(), from.getMonth(), 1); m.getTime() <= to.getTime(); m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
@@ -88,7 +90,7 @@ export async function profitAndLossByMonth(
     from: i === 0 && !truncated && from.getTime() > m.getTime() ? from : m,
     to: endOfDay(new Date(Math.min(to.getTime(), endOfDay(new Date(m.getFullYear(), m.getMonth() + 1, 0)).getTime()))),
   }));
-  const byWindow = await windowedBalances(db, windows);
+  const byWindow = await windowedBalances(db, windows, basis);
 
   const rows = new Map<string, MonthlyRow & { type: string }>();
   windows.forEach((w, i) => {
@@ -347,14 +349,14 @@ export type BalanceSheet = {
 
 export { RETAINED_EARNINGS_CODE };
 
-export async function balanceSheet(db: TenantDb, asOf: Date): Promise<BalanceSheet> {
+export async function balanceSheet(db: TenantDb, asOf: Date, basis?: Basis): Promise<BalanceSheet> {
   const yearStart = fiscalYearStart(asOf, await fiscalStartMonth(db));
   // Both windows in one aggregate (D3-12); closing entries are left out of
   // both (lib/balances.ts → statementEntries), so the split needs no help.
   const { asOf: balances, prior: priorYears } = await windowedBalances(db, [
     { key: "asOf", to: asOf },
     { key: "prior", to: new Date(yearStart.getTime() - 1) },
-  ]);
+  ], basis);
   const netIncome = (bs: AccountBalance[]) =>
     bs.reduce((s, b) => s + (b.type === "INCOME" ? b.signedCents : b.type === "EXPENSE" ? -b.signedCents : 0), 0);
 
@@ -421,7 +423,7 @@ export type TrialBalance = {
   balanced: boolean;
 };
 
-export async function trialBalance(db: TenantDb, asOf: Date): Promise<TrialBalance> {
+export async function trialBalance(db: TenantDb, asOf: Date, basis?: Basis): Promise<TrialBalance> {
   // The books close at each year end (sweep S4): income and expense show this
   // fiscal year's activity, and every earlier year's net income sits in
   // retained earnings — what a preparer's tax software expects, and the same
@@ -431,7 +433,7 @@ export async function trialBalance(db: TenantDb, asOf: Date): Promise<TrialBalan
   const { all, prior } = await windowedBalances(db, [
     { key: "all", to: asOf },
     { key: "prior", to: new Date(yearStart.getTime() - 1) },
-  ]);
+  ], basis);
   const priorById = new Map(prior.map((b) => [b.id, b]));
   // Σ (debit − credit) of every P&L line before this year: a profit is negative.
   let priorPnlNet = 0;

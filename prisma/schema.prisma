@@ -69,6 +69,11 @@ model Account {
   workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lines     JournalLine[]
   rules     CategoryRule[]
+  invoiceLines  InvoiceLine[]
+  taxedInvoices Invoice[]
+  billLines     BillLine[]
+  stockItems  Item[] @relation("ItemInventory")
+  costItems   Item[] @relation("ItemCost")
   budgets   BudgetLine[]
   loan          Loan?  @relation("LoanPrincipal")
   loansInterest Loan[] @relation("LoanInterest")
@@ -98,6 +103,7 @@ model JournalEntry {
   reversesId String?
   reverses   JournalEntry? @relation("Reversal", fields: [workspaceId, reversesId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
   reversedBy JournalEntry? @relation("Reversal")
+  stockMovement StockMovement?
 
   // The caller's own name for a hand entry, so a retried call returns this
   // entry instead of booking a second one — an assistant's add_transaction
@@ -208,6 +214,8 @@ model Transaction {
 
   workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   documents Document[]
+  invoicePayments InvoicePayment[]
+  billPayments    BillPayment[]
   loanPayment LoanPayment?
 
   // Per workspace: two workspaces connecting the same bank account must not
@@ -557,6 +565,18 @@ model Workspace {
   aiSuggestions    AiSuggestion[]
   aiUsage          AiUsage[]
   documentContents DocumentContent[]
+  customers        Customer[]
+  invoices         Invoice[]
+  invoiceLines     InvoiceLine[]
+  invoicePayments  InvoicePayment[]
+  invoiceSettings  InvoiceSettings?
+  invoiceLinks     InvoiceLink[]
+  bills            Bill[]
+  billLines        BillLine[]
+  billPayments     BillPayment[]
+  billFiles        BillFile[]
+  items          Item[]
+  stockMovements StockMovement[]
 }
 
 // Who can open which workspace. A user with no membership signs in and lands
@@ -932,6 +952,254 @@ model ActivityEvent {
   @@index([workspaceId, at])
 }
 
+// Invoices sit beside the books, not in them: none of these tables writes a
+// journal entry, so the cash statements read exactly as they would without
+// them. What an invoice is owed, and the accrual view, are worked out from
+// them when asked (lib/settlements.ts). See docs/invoices.md.
+
+// Who an invoice is for.
+model Customer {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  name        String
+  email       String?
+  address     String?
+  isArchived  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoices  Invoice[]
+
+  @@unique([workspaceId, id])
+}
+
+// What every new invoice starts from, one row per company, made on first use.
+model InvoiceSettings {
+  workspaceId  String    @id @default(dbgenerated("current_workspace_id()"))
+  prefix       String    @default("INV-")
+  nextNumber   Int       @default(1)
+  termsDays    Int       @default(30)
+  // Under the company's name on the invoice: address, phone, tax number.
+  fromDetails  String?
+  // The note a new invoice starts with: how to pay, thanks.
+  notes        String?
+  // The owner's own payment page, https only. Frac takes no card payments.
+  paymentUrl   String?
+  taxName      String?
+  // Thousandths of a percent: 8875 is 8.875%.
+  taxRateMilli Int       @default(0)
+  // Invoices emailed on `emailDay`, for the daily limit (lib/invoiceEmail.ts).
+  emailDay     DateTime?
+  emailCount   Int       @default(0)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model Invoice {
+  id              String    @id @default(cuid())
+  workspaceId     String    @default(dbgenerated("current_workspace_id()"))
+  customerId      String
+  // Given when it is issued; a draft has none.
+  number          String?
+  // DRAFT | ISSUED | VOID. Paid, part paid and overdue are worked out.
+  status          String    @default("DRAFT")
+  date            DateTime
+  dueDate         DateTime
+  // The day a void takes it off the accrual books: its own date while that is
+  // open, the day it was voided when that is closed.
+  voidedOn        DateTime?
+  notes           String?
+  paymentUrl      String?
+  // Who it was made out to, as it read when it was issued.
+  billToName      String?
+  billToAddress   String?
+  fromDetails     String?
+  taxName         String?
+  taxRateMilli    Int       @default(0)
+  // Where the tax is owed from; null when there is none.
+  taxAccountId    String?
+  subtotalCents   BigInt
+  taxCents        BigInt    @default(0)
+  totalCents      BigInt
+  // The form's own name for this draft, so a lost response isn't a second one.
+  clientReference String?
+  emailedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  workspace  Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer   Customer         @relation(fields: [workspaceId, customerId], references: [workspaceId, id], onDelete: NoAction)
+  taxAccount Account?         @relation(fields: [workspaceId, taxAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  lines      InvoiceLine[]
+  payments   InvoicePayment[]
+  stock    StockMovement[]
+  link       InvoiceLink?
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, number])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, customerId])
+  @@index([workspaceId, date])
+}
+
+model InvoiceLine {
+  id             String  @id @default(cuid())
+  workspaceId    String  @default(dbgenerated("current_workspace_id()"))
+  invoiceId      String
+  position       Int
+  description    String
+  // Thousandths: 1500 is 1.5.
+  quantityMilli  Int
+  unitPriceCents BigInt
+  amountCents    BigInt
+  // The income account it is sold under.
+  accountId      String
+  taxable        Boolean @default(false)
+  // What it takes out of stock, if it is an item: docs/inventory.md.
+  itemId         String?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice   Invoice   @relation(fields: [workspaceId, invoiceId], references: [workspaceId, id], onDelete: Cascade)
+  account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: NoAction)
+  item      Item?     @relation(fields: [workspaceId, itemId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, itemId])
+  @@index([workspaceId, invoiceId])
+  @@index([workspaceId, accountId])
+}
+
+// A bank deposit (or a payment typed in by hand, which is a transaction too)
+// that paid an invoice, or part of one. The money is booked by the
+// transaction; this only says what it was for.
+model InvoicePayment {
+  id            String   @id @default(cuid())
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  invoiceId     String
+  transactionId String
+  amountCents   BigInt
+  /// What the processor kept of it, on a payout whose sales were imported (lib/settlements.ts).
+  feeCents      BigInt   @default(0)
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice     Invoice     @relation(fields: [workspaceId, invoiceId], references: [workspaceId, id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, invoiceId, transactionId])
+  @@index([workspaceId, transactionId])
+}
+
+// The public link to one invoice. Not under row-level security: the token is
+// looked up before any company is known, and names the one company and the one
+// invoice it opens (lib/invoiceLinks.ts). Taking the link back deletes it.
+model InvoiceLink {
+  token       String   @id
+  workspaceId String
+  invoiceId   String
+  createdAt   DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice   Invoice   @relation(fields: [workspaceId, invoiceId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, invoiceId])
+}
+
+// What the company owes someone, as their bill says it: docs/bills.md. Like an
+// invoice it is beside the books: the bank payment that pays it is the one
+// record of the money.
+model Bill {
+  id              String    @id @default(cuid())
+  workspaceId     String    @default(dbgenerated("current_workspace_id()"))
+  // Who it is from, as typed. Not a list to keep: earlier names are offered.
+  vendorName      String
+  // Their number on it, if it has one.
+  number          String?
+  // ISSUED | VOID. Paid, part paid and overdue are worked out.
+  status          String    @default("ISSUED")
+  date            DateTime
+  dueDate         DateTime
+  // The day a void takes it off the accrual books, as on an invoice.
+  voidedOn        DateTime?
+  notes           String?
+  totalCents      BigInt
+  // The form's own name for it, so a lost response isn't a second one.
+  clientReference String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  workspace Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lines     BillLine[]
+  payments  BillPayment[]
+  file      BillFile?
+  stock     StockMovement[]
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, date])
+}
+
+model BillLine {
+  id          String  @id @default(cuid())
+  workspaceId String  @default(dbgenerated("current_workspace_id()"))
+  billId      String
+  position    Int
+  description String?
+  amountCents BigInt
+  // What it was for: an expense account, or an asset it bought.
+  accountId   String
+  // What it brought into stock, and how many in thousandths: both or neither.
+  itemId        String?
+  quantityMilli Int?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bill      Bill      @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: Cascade)
+  account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: NoAction)
+  item      Item?     @relation(fields: [workspaceId, itemId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, itemId])
+  @@index([workspaceId, billId])
+  @@index([workspaceId, accountId])
+}
+
+// A bank or card payment that paid a bill, or part of one. Books nothing, as InvoicePayment.
+model BillPayment {
+  id            String   @id @default(cuid())
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  billId        String
+  transactionId String
+  amountCents   BigInt
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bill        Bill        @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, billId, transactionId])
+  @@index([workspaceId, transactionId])
+}
+
+// The bill itself, as a PDF or a photo: one per bill. Its bytes are here, so
+// every query but the one that serves it names its columns (lib/bills.ts).
+model BillFile {
+  billId           String   @id
+  workspaceId      String   @default(dbgenerated("current_workspace_id()"))
+  filename         String
+  // From the file's own first bytes (lib/documents.ts).
+  contentType      String
+  sizeBytes        Int
+  bytes            Bytes
+  uploadedByUserId String?
+  createdAt        DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bill      Bill      @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, billId])
+}
+
 // What the model suggested for a payee nobody has decided (lib/ai/suggest.ts):
 // shown on Transactions for a person to accept, never booked by itself. Keyed
 // as a CategoryRule is. Kept so a payee is asked about once: `accountId` null
@@ -969,4 +1237,75 @@ model AiUsage {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@id([workspaceId, day])
+}
+
+// Something the company buys to sell: docs/inventory.md. What is in stock and
+// what it cost are the sums of its movements, kept nowhere else.
+model Item {
+  id                 String   @id @default(cuid())
+  workspaceId        String   @default(dbgenerated("current_workspace_id()"))
+  name               String
+  sku                String?
+  // What an invoice line starts from.
+  unitPriceCents     BigInt   @default(0)
+  isArchived         Boolean  @default(false)
+  // Where its cost waits, and where it goes when it sells.
+  inventoryAccountId String
+  cogsAccountId      String
+  // The form's own name for it, so a lost response isn't a second one.
+  clientReference    String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  workspace        Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  inventoryAccount Account         @relation("ItemInventory", fields: [workspaceId, inventoryAccountId], references: [workspaceId, id], onDelete: NoAction)
+  cogsAccount      Account         @relation("ItemCost", fields: [workspaceId, cogsAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  movements        StockMovement[]
+  invoiceLines     InvoiceLine[]
+  billLines        BillLine[]
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, sku])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, inventoryAccountId])
+  @@index([workspaceId, cogsAccountId])
+}
+
+// Goods coming in or going out, and what they cost. In is above zero.
+model StockMovement {
+  id              String   @id @default(cuid())
+  workspaceId     String   @default(dbgenerated("current_workspace_id()"))
+  itemId          String
+  date            DateTime
+  // PURCHASE | SALE | COUNT
+  kind            String
+  // Thousandths, as on an invoice's line; a count can take out many lines' worth.
+  quantityMilli   BigInt
+  costCents       BigInt
+  note            String?
+  // The entry it booked: none for goods on a bill, which are booked when it is paid.
+  journalEntryId  String?
+  // What it came in or went out on, if not by hand.
+  invoiceId       String?
+  billId          String?
+  // The movement this one undoes, when that one's books were closed.
+  reversesId      String?
+  clientReference String?
+  createdAt       DateTime @default(now())
+
+  workspace    Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  item         Item           @relation(fields: [workspaceId, itemId], references: [workspaceId, id], onDelete: NoAction)
+  journalEntry JournalEntry?  @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  invoice      Invoice?       @relation(fields: [workspaceId, invoiceId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  bill         Bill?          @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  reverses     StockMovement? @relation("StockReversal", fields: [workspaceId, reversesId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  reversedBy   StockMovement? @relation("StockReversal")
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, journalEntryId])
+  @@unique([workspaceId, reversesId])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, itemId, date])
+  @@index([workspaceId, invoiceId])
+  @@index([workspaceId, billId])
 }

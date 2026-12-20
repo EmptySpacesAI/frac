@@ -44,6 +44,35 @@ function makeClient() {
       transaction: {
         amountCents: { needs: { amountCents: true }, compute: (t) => Number(t.amountCents) },
       },
+      invoice: {
+        subtotalCents: { needs: { subtotalCents: true }, compute: (i) => Number(i.subtotalCents) },
+        taxCents: { needs: { taxCents: true }, compute: (i) => Number(i.taxCents) },
+        totalCents: { needs: { totalCents: true }, compute: (i) => Number(i.totalCents) },
+      },
+      invoiceLine: {
+        unitPriceCents: { needs: { unitPriceCents: true }, compute: (l) => Number(l.unitPriceCents) },
+        amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
+      },
+      invoicePayment: {
+        amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
+        feeCents: { needs: { feeCents: true }, compute: (p) => Number(p.feeCents) },
+      },
+      bill: {
+        totalCents: { needs: { totalCents: true }, compute: (b) => Number(b.totalCents) },
+      },
+      billLine: {
+        amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
+      },
+      billPayment: {
+        amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
+      },
+      item: {
+        unitPriceCents: { needs: { unitPriceCents: true }, compute: (i) => Number(i.unitPriceCents) },
+      },
+      stockMovement: {
+        quantityMilli: { needs: { quantityMilli: true }, compute: (m) => Number(m.quantityMilli) },
+        costCents: { needs: { costCents: true }, compute: (m) => Number(m.costCents) },
+      },
       budgetLine: {
         monthlyCents: { needs: { monthlyCents: true }, compute: (l) => Number(l.monthlyCents) },
       },
@@ -148,6 +177,17 @@ const TENANT_TABLES = [
   "Document",
   "DocumentContent",
   "ActivityEvent",
+  "Customer",
+  "InvoiceSettings",
+  "Invoice",
+  "InvoiceLine",
+  "InvoicePayment",
+  "Bill",
+  "BillLine",
+  "BillPayment",
+  "BillFile",
+  "Item",
+  "StockMovement",
   "BudgetLine",
   "TaxParty",
   "Loan",
@@ -162,11 +202,6 @@ const TENANT_TABLES = [
 // Global tables that carry a workspaceId anyway — who belongs where, and the
 // keys into it — read through systemDb by design. Any other table with a
 // workspaceId column is a ledger table someone forgot to list above (R-M11).
-//
-// InvoiceLink is the next release's: the tokens that open one invoice's public
-// page, looked up before any company is known, so no policy can hold it. Its
-// migration runs while this release is still serving, and a global table it
-// had never heard of is the one thing rlsProblems can't clear by itself.
 const GLOBAL_TABLES_WITH_WORKSPACE = ["Membership", "Invitation", "ApiToken", "OAuthCode", "InvoiceLink"] as const;
 
 /**
@@ -197,6 +232,17 @@ export type TenantDb = Pick<
   | "document"
   | "documentContent"
   | "activityEvent"
+  | "customer"
+  | "invoiceSettings"
+  | "invoice"
+  | "invoiceLine"
+  | "invoicePayment"
+  | "bill"
+  | "billLine"
+  | "billPayment"
+  | "billFile"
+  | "item"
+  | "stockMovement"
   | "budgetLine"
   | "taxParty"
   | "loan"

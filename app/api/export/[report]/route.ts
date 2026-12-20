@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { fiscalStartMonth } from "@/lib/settings";
 import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
+import { basisOf } from "@/lib/accrual";
 import { BOM, claimExport, ExportRefused, exportReport, isAsOfReport, isExportReport, streamedReport } from "@/lib/exports";
 import { resolveAsOf, resolvePeriod } from "@/lib/period";
 import { comparedAs } from "@/lib/compare";
@@ -90,7 +91,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ report: 
         },
       });
     }
-    const file = await exportReport(db, workspace.slug, report, range);
+    const file = await exportReport(db, workspace.slug, report, { ...range, basis: basisOf(sp.get("basis")) });
     return new NextResponse(BOM + file.csv, {
       headers: {
         "content-type": "text/csv; charset=utf-8",

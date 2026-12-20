@@ -11,7 +11,11 @@ New here? Start with the [README](../README.md), or [run Frac yourself](quicksta
 | [Workspaces and row-level security](workspaces.md) | How companies are kept apart, adding a ledger model, the admin command line |
 | [Sign-in](sign-in.md) | Google, GitHub and email, sessions, invitations |
 | [Bookkeeping](bookkeeping.md) | The categorizer, reports, closing the books, paperwork |
+| [Invoices](invoices.md) | Customers, invoices, the public link, email, and how a deposit pays one |
+| [Bills](bills.md) | What you owe, and how a bank payment pays one |
+| [Cash and accrual](accrual.md) | The accrual switch on the statements, and what it counts |
 | [Loans and deductions](loans-and-deductions.md) | Splitting loan payments into principal and interest, equipment and depreciation, the mileage log, the home office deduction |
+| [Inventory](inventory.md) | What you have to sell, what it cost, and how that sits with cash books |
 | [Moving in](moving-in.md) | Importing a company's accounts and history from QuickBooks Online, QuickBooks Desktop, Xero, Wave or GnuCash |
 | [Imports](imports.md) | Bringing in sales and payroll from the file another tool exports |
 | [Connected banks](banks.md) | What each feed books and how transfers are matched. Deeper notes: [Wise](wise.md), [Mercury](mercury/DECISIONS.md) |

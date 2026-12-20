@@ -32,6 +32,8 @@ type Correction = {
   /** The line of the correction that holds the amount now, and the one it came off. */
   to: { id: string; accountId: string };
   from: { id: string; accountId: string };
+  /** When it was itself reversed: only ever set on one asked for with `reversed`. */
+  reversedOn: Date | null;
 };
 
 /**
@@ -39,8 +41,11 @@ type Correction = {
  * reversed correction no longer moves anything and is left out. The amount's
  * side tells the two lines apart: money out sat on the debit side, so the
  * correction's debit line is where it went.
+ *
+ * `reversed`: those too, with the day they were. They moved the amount until
+ * then, which is for a statement of some earlier day to know.
  */
-export async function correctionsOf(db: TenantDb, lineIds: string[]): Promise<Map<string, Correction[]>> {
+export async function correctionsOf(db: TenantDb, lineIds: string[], opts: { reversed?: boolean } = {}): Promise<Map<string, Correction[]>> {
   const out = new Map<string, Correction[]>();
   if (lineIds.length === 0) return out;
   const [originals, entries] = await Promise.all([
@@ -53,12 +58,13 @@ export async function correctionsOf(db: TenantDb, lineIds: string[]): Promise<Ma
         ...(lineIds.length <= 20
           ? { OR: lineIds.map((id) => ({ clientReference: { startsWith: `${RECLASS_PREFIX}${id}:` } })) }
           : { clientReference: { startsWith: RECLASS_PREFIX } }),
-        reversedBy: null,
+        ...(opts.reversed ? {} : { reversedBy: null }),
       },
       select: {
         id: true,
         date: true,
         clientReference: true,
+        reversedBy: { select: { date: true } },
         lines: { select: { id: true, accountId: true, debitCents: true } },
       },
     }),
@@ -72,7 +78,7 @@ export async function correctionsOf(db: TenantDb, lineIds: string[]): Promise<Ma
     const aIsDebit = a.debitCents > 0;
     const [to, from] = aIsDebit === wasDebit.get(lineId) ? [a, b] : [b, a];
     const list = out.get(lineId) ?? [];
-    list.push({ id: e.id, date: e.date, n, to: { id: to.id, accountId: to.accountId }, from: { id: from.id, accountId: from.accountId } });
+    list.push({ id: e.id, date: e.date, n, to: { id: to.id, accountId: to.accountId }, from: { id: from.id, accountId: from.accountId }, reversedOn: e.reversedBy?.date ?? null });
     out.set(lineId, list);
   }
   for (const list of out.values()) list.sort((x, y) => x.n - y.n);

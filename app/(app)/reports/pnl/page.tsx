@@ -7,6 +7,8 @@ import PeriodPicker from "@/components/PeriodPicker";
 import StatCard from "@/components/StatCard";
 import ReportSection from "@/components/ReportSection";
 import ExportButton, { PdfButton } from "@/components/ExportButton";
+import BasisSwitch, { AccrualNote } from "@/components/BasisSwitch";
+import { basisOf, type Basis } from "@/lib/accrual";
 import { profitAndLoss, profitAndLossByMonth, type MonthlyProfitAndLoss, type MonthlyRow } from "@/lib/reports";
 import { formatDate, formatMonthYear, periodParams, resolvePeriod, type Period } from "@/lib/period";
 import { changeRatio, profitAndLossCompared, type ComparedProfitAndLoss } from "@/lib/compare";
@@ -22,7 +24,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Profit & loss" };
 
-type SP = Promise<{ from?: string; to?: string; period?: string; view?: string }>;
+type SP = Promise<{ from?: string; to?: string; period?: string; view?: string; basis?: string }>;
 type View = "total" | "month" | "compare";
 
 export default async function PnlPage({ searchParams }: { searchParams: SP }) {
@@ -32,6 +34,7 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
   const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db), await fiscalStartMonth(db));
   // A column per month — the investor update and the board deck (S84).
   const view: View = sp.view === "month" || sp.view === "compare" ? sp.view : "total";
+  const basis = basisOf(sp.basis);
 
   return (
     <div>
@@ -40,13 +43,15 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
         subtitle={period.label}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <ViewSwitch period={period} view={view} />
+            <BasisSwitch basis={basis} path="/reports/pnl" params={{ ...Object.fromEntries(periodParams(period)), ...(view === "total" ? {} : { view }) }} />
+            <ViewSwitch period={period} view={view} basis={basis} />
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
             <ExportButton
               report={view === "month" ? "pnl-by-month" : view === "compare" ? "pnl-compared" : "pnl"}
               workspaceId={workspace.id}
               from={period.from}
               to={period.to}
+              basis={basis}
               presetId={view === "compare" ? period.presetId : undefined}
             />
             {/* The period's totals; by month and compared are spreadsheets' work. */}
@@ -56,23 +61,24 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
       />
 
       <ReportIntro>
-        What the company earned against what it spent over the period. Cash
-        basis. Money an owner or an investor puts in, and what an owner draws
+        What the company earned against what it spent over the period,{" "}
+        {basis === "cash" ? "on the day the money moved (cash basis)" : "on the day it was invoiced or billed (accrual basis)"}. Money an owner or an investor puts in, and what an owner draws
         out, is on the balance sheet, not here.
+        <AccrualNote basis={basis} />
       </ReportIntro>
 
       {view === "compare" ? (
-        <Compared period={period} report={await profitAndLossCompared(db, period)} />
+        <Compared period={period} report={await profitAndLossCompared(db, period, basis)} />
       ) : view === "month" ? (
-        <ByMonth report={await profitAndLossByMonth(db, period.from, period.to)} />
+        <ByMonth report={await profitAndLossByMonth(db, period.from, period.to, undefined, basis)} />
       ) : (
-        <Total report={await profitAndLoss(db, period.from, period.to)} />
+        <Total report={await profitAndLoss(db, period.from, period.to, basis)} />
       )}
 
       <p className="mt-3 text-xs text-muted-foreground">
         Net income shows as current-year earnings on the{" "}
         <Link
-          href="/reports/balance-sheet"
+          href={basis === "accrual" ? "/reports/balance-sheet?basis=accrual" : "/reports/balance-sheet"}
           className="underline underline-offset-3 hover:text-foreground"
         >
           balance sheet
@@ -84,10 +90,11 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
 }
 
 /** "Total" | "By month" | "Compare", as links: the view lives in the URL with the period. */
-function ViewSwitch({ period, view }: { period: Period; view: View }) {
+function ViewSwitch({ period, view, basis }: { period: Period; view: View; basis: Basis }) {
   const href = (to: View) => {
     const q = periodParams(period);
     if (to !== "total") q.set("view", to);
+    if (basis === "accrual") q.set("basis", basis);
     return `/reports/pnl?${q}`;
   };
   const item = (label: string, to: View) => (

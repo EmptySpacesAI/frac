@@ -54,6 +54,10 @@ import { TXN_SOURCES, sourceLabel } from "@/lib/types";
 import { loadKnowledge } from "@/lib/categorize";
 import { closeChecks } from "@/lib/close";
 import { listActivity } from "@/lib/activity";
+import { billsOwed, listBills } from "@/lib/bills";
+import { AGE_BUCKETS, QUANTITY_ONE } from "@/lib/documentMath";
+import { averageCents, listItems } from "@/lib/inventory";
+import { invoicesOwed, listInvoices } from "@/lib/invoices";
 import {
   Day,
   Dollars,
@@ -91,6 +95,12 @@ function runwayOut(r: Runway) {
   if (r.kind === "unknown") return { status: r.noBank ? "no_bank" : "not_enough_history" };
   return { status: "months", months: Math.round(r.months * 10) / 10, out_of_cash_date: toInputDate(r.outDate) };
 }
+
+/** For the three statements that have both. */
+const BasisInput = z
+  .enum(["cash", "accrual"])
+  .optional()
+  .describe("Default cash, the basis the books are kept on and taxes are figured on. accrual counts income when it was invoiced and cost when it was billed, from the invoices and bills in the app.");
 
 const asOfInput = {
   as_of: Day().optional().describe("Balances as of the end of this day, YYYY-MM-DD. Defaults to today."),
@@ -229,7 +239,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
             : {}),
         },
         burn: {
-          this_month_to_date: usd(figures.monthExpenseTotal),
+          this_month_to_date: usd(figures.monthBurn),
           // The same days of last month: compare month-to-date with this, not
           // with last month's total.
           same_days_last_month: usd(figures.lastMonthToDateBurn),
@@ -584,7 +594,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       title: "Profit & loss",
       status: ["Preparing the profit & loss…", "Profit & loss"],
       description:
-        "Income and expense by account for a period, and net income. Cash basis. Defaults to the year to date. " +
+        "Income and expense by account for a period, and net income. Cash basis unless asked for accrual. Defaults to the year to date. " +
         "Income is everything in the 4000s; only 4000–4099 is sales revenue — cashback, other income and " +
         "uncategorized deposits are income but not revenue. by_month gives a column per calendar month (up to " +
         "24, the latest) — for an investor update or a board deck. compare sets the period beside the one before it and " +
@@ -592,6 +602,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       input: {
         ...PeriodInput,
         by_month: z.boolean().optional().describe("One amount per calendar month for each account, oldest first."),
+        basis: BasisInput,
         compare: z.boolean().optional().describe("Each account beside the previous period and the same days last year. Not with by_month."),
       },
       kind: "read",
@@ -600,7 +611,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       if (args.by_month && args.compare) throw new Refused("Ask for by_month or compare, not both.");
       const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       if (args.by_month) {
-        const m = await profitAndLossByMonth(db, period.from, period.to);
+        const m = await profitAndLossByMonth(db, period.from, period.to, undefined, args.basis);
         const months = m.months.map((d) => toInputDate(d).slice(0, 7));
         const byMonth = (r: { code: string; name: string; byMonth: number[]; total: number }) => ({
           code: r.code,
@@ -610,6 +621,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         });
         return {
           period: periodOut(period),
+          basis: args.basis ?? "cash",
           months,
           ...(m.truncated ? { note: `Only the last ${months.length} months are shown.` } : {}),
           income: m.income.map(byMonth),
@@ -618,7 +630,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         };
       }
       if (args.compare) {
-        const c = await profitAndLossCompared(db, period);
+        const c = await profitAndLossCompared(db, period, args.basis);
         if (c.comparisons.length === 0) throw new Refused("All time has nothing before it to compare with. Ask for a month, a quarter or a year.");
         const beside = (v: { amountCents: number; was: number[] }) => ({
           amount: usd(v.amountCents),
@@ -634,6 +646,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         });
         return {
           period: periodOut(period),
+          basis: args.basis ?? "cash",
           compared_with: Object.fromEntries(c.comparisons.map((k) => [k.id === "previous" ? "previous_period" : "last_year", periodOut(k.span)])),
           income: c.income.map((r) => ({ code: r.code, name: r.name, ...beside(r) })),
           total_income: beside(c.totalIncome),
@@ -642,9 +655,10 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           net_income: beside(c.netIncome),
         };
       }
-      const r = await profitAndLoss(db, period.from, period.to);
+      const r = await profitAndLoss(db, period.from, period.to, args.basis);
       return {
         period: periodOut(period),
+        basis: args.basis ?? "cash",
         income: r.income.map(rowOut),
         total_income: usd(r.totalIncome),
         expenses: r.expense.map(rowOut),
@@ -993,13 +1007,14 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       description:
         "Assets, liabilities and equity as of a day. SAFEs are equity (3200), not debt. Retained earnings is " +
         "every prior year's net income; current-year earnings is this year's so far. `balanced` should be true.",
-      input: asOfInput,
+      input: { ...asOfInput, basis: BasisInput },
       kind: "read",
     },
-    async ({ as_of }) => {
-      const r = await balanceSheet(db, asOfDate(as_of, await companyNow(db)));
+    async ({ as_of, basis }) => {
+      const r = await balanceSheet(db, asOfDate(as_of, await companyNow(db)), basis);
       return {
         as_of: toInputDate(r.asOf),
+        basis: basis ?? "cash",
         assets: r.assets.map(rowOut),
         total_assets: usd(r.totalAssets),
         current_liabilities: r.currentLiabilities.map(rowOut),
@@ -1052,14 +1067,15 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       title: "Trial balance",
       status: ["Preparing the trial balance…", "Trial balance"],
       description: "Every account's debit or credit balance as of a day, with totals that should agree. What a CPA asks for first.",
-      input: asOfInput,
+      input: { ...asOfInput, basis: BasisInput },
       kind: "read",
     },
-    async ({ as_of }) => {
+    async ({ as_of, basis }) => {
       const asOf = asOfDate(as_of, await companyNow(db));
-      const r = await trialBalance(db, asOf);
+      const r = await trialBalance(db, asOf, basis);
       return {
         as_of: toInputDate(asOf),
+        basis: basis ?? "cash",
         accounts: r.sections.flatMap((s) =>
           s.rows.map((row) => ({
             code: row.code,
@@ -1253,6 +1269,120 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           // By code: a reserved account keeps its code but may be renamed.
           ...(c.differenceCents ? { difference: usd(c.differenceCents), difference_account_code: c.differenceCode } : {}),
         })),
+      };
+    }
+  );
+
+  tool(
+    "list_invoices",
+    {
+      title: "Invoices and who owes the company",
+      status: ["Reading the invoices…", "Invoices"],
+      description:
+        "What the company has billed its customers: each invoice's total, what has been paid and what is still owed, " +
+        "and what is owed by how late it is. Invoices sit beside the books: the cash reports count a sale when its " +
+        "deposit arrives, not when it is billed. Writing, issuing and sending invoices is done in the app.",
+      input: {
+        status: z.enum(["owed", "overdue", "paid", "draft", "void", "all"]).optional().describe("Which ones. Default owed: issued and not paid in full."),
+        customer: z.string().max(120).optional().describe("Only customers whose name contains this."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ status = "owed", customer, limit = 50, offset = 0 }) => {
+      const where = customer ? { customer: { name: { contains: likeText(customer), mode: "insensitive" as const } } } : {};
+      const [all, aged] = await Promise.all([listInvoices(db, where), invoicesOwed(db, where)]);
+      const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
+      return {
+        total_owed: usd(aged.totalCents),
+        owed_by_age: Object.fromEntries(AGE_BUCKETS.map((b, i) => [b, usd(aged.buckets[i])])),
+        count: rows.length,
+        invoices: rows.slice(offset, offset + limit).map((r) => ({
+          number: r.number,
+          customer: r.customer,
+          date: day(r.date),
+          due: day(r.dueDate),
+          status: r.state,
+          total: usd(r.totalCents),
+          paid: usd(r.paidCents),
+          owed: usd(r.openCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
+      };
+    }
+  );
+
+  tool(
+    "list_bills",
+    {
+      title: "Bills and what the company owes",
+      status: ["Reading the bills…", "Bills"],
+      description:
+        "What vendors have billed the company: each bill's total, what has been paid and what is still owed, when it " +
+        "is due, and everything owed by how late it is. Bills sit beside the books: the cash reports count the cost " +
+        "when the payment leaves, not when the bill comes. Adding and paying bills is done in the app.",
+      input: {
+        status: z.enum(["owed", "overdue", "paid", "void", "all"]).optional().describe("Which ones. Default owed: not paid in full."),
+        vendor: z.string().max(120).optional().describe("Only vendors whose name contains this."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ status = "owed", vendor, limit = 50, offset = 0 }) => {
+      const where = vendor ? { vendorName: { contains: likeText(vendor), mode: "insensitive" as const } } : {};
+      const [all, aged] = await Promise.all([listBills(db, where), billsOwed(db, where)]);
+      const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
+      return {
+        total_owed: usd(aged.totalCents),
+        owed_by_age: Object.fromEntries(AGE_BUCKETS.map((b, i) => [b, usd(aged.buckets[i])])),
+        count: rows.length,
+        bills: rows.slice(offset, offset + limit).map((r) => ({
+          vendor: r.vendorName,
+          number: r.number,
+          date: day(r.date),
+          due: day(r.dueDate),
+          status: r.state,
+          total: usd(r.totalCents),
+          paid: usd(r.paidCents),
+          owed: usd(r.openCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
+      };
+    }
+  );
+
+  tool(
+    "list_items",
+    {
+      title: "Inventory",
+      status: ["Reading the inventory…", "Inventory"],
+      description:
+        "What the company has to sell: each item's SKU, price, how many are in stock, the average cost of one and what they " +
+        "are worth at cost. Cost moves to cost of goods sold on the day something is sold. Adding, selling and counting " +
+        "stock is done in the app.",
+      input: {
+        search: z.string().max(120).optional().describe("Only items whose name or SKU contains this."),
+        in_stock_only: z.boolean().optional().describe("Leave out what there is none of. Default false."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ search, in_stock_only, limit = 50, offset = 0 }) => {
+      const like = search ? { contains: likeText(search), mode: "insensitive" as const } : null;
+      const all = await listItems(db, { isArchived: false, ...(like ? { OR: [{ name: like }, { sku: like }] } : {}) });
+      const rows = in_stock_only ? all.filter((i) => i.quantityMilli > 0) : all;
+      return {
+        total_at_cost: usd(rows.reduce((s, i) => s + i.valueCents, 0)),
+        count: rows.length,
+        items: rows.slice(offset, offset + limit).map((i) => ({
+          name: i.name,
+          sku: i.sku,
+          price: usd(i.unitPriceCents),
+          in_stock: i.quantityMilli / QUANTITY_ONE,
+          ...(i.quantityMilli > 0 ? { average_cost: usd(averageCents(i)) } : {}),
+          worth_at_cost: usd(i.valueCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
       };
     }
   );

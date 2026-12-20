@@ -119,6 +119,8 @@ async function feedHolds(db: WorkspaceDb, code: string): Promise<string | null> 
 
 /** An account a loan or an asset books to can't go while it is on the register. */
 async function registerHolds(db: WorkspaceDb, id: string, code: string): Promise<string | null> {
+  const item = await db.item.findFirst({ where: { OR: [{ inventoryAccountId: id }, { cogsAccountId: id }] }, select: { name: true } });
+  if (item) return `${code} is where the cost of “${item.name}” is kept under Inventory, so it stays.`;
   const loan = await db.loan.findFirst({ where: { OR: [{ liabilityAccountId: id }, { interestAccountId: id }] }, select: { name: true } });
   if (loan) return `${code} is used by the loan “${loan.name}”. Change or remove the loan on Loans first.`;
   const asset = await db.fixedAsset.findFirst({ where: { OR: [{ assetAccountId: id }, { accumulatedAccountId: id }, { expenseAccountId: id }] }, select: { name: true } });

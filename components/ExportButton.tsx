@@ -1,10 +1,11 @@
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toInputDate, type PresetId } from "@/lib/period";
+import type { Basis } from "@/lib/accrual";
 import type { ExportReport } from "@/lib/exports";
 import type { PdfStatement } from "@/lib/statementsPdf";
 
-type Dates = { from: Date; to: Date; presetId?: PresetId | null } | { asOf: Date };
+type Dates = ({ from: Date; to: Date; presetId?: PresetId | null } | { asOf: Date }) & { basis?: Basis };
 
 /** The period a page is showing, as /api/export reads it. */
 function query(props: { workspaceId: string } & Dates): URLSearchParams {
@@ -16,6 +17,7 @@ function query(props: { workspaceId: string } & Dates): URLSearchParams {
     // Which preset the dates are, for a comparison (lib/compare.ts → comparedAs).
     if (props.presetId) q.set("as", props.presetId);
   }
+  if (props.basis === "accrual") q.set("basis", "accrual");
   // The route refuses a download for a different workspace than this page
   // was rendered for — see app/api/export/[report]/route.ts.
   q.set("ws", props.workspaceId);
@@ -40,7 +42,7 @@ export default function ExportButton(props: { report: ExportReport; workspaceId:
   );
 }
 
-/** The statement as a PDF, for a bank or a lender (lib/statementsPdf.ts). */
+/** The statement as a PDF, for a bank or a lender (lib/statementsPdf.ts). On accrual for a P&L or a balance sheet alone. */
 export function PdfButton({ statement, children = "PDF", ...dates }: { statement: PdfStatement; workspaceId: string; children?: React.ReactNode } & Dates) {
   return (
     <Button variant="outline" size="sm" asChild>
