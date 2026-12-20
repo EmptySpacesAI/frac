@@ -30,6 +30,7 @@ import {
   Truck,
   Car,
   House,
+  Repeat,
 } from "lucide-react";
 
 // `keywords` are the other words someone types for a page in the ⌘K palette
@@ -54,6 +55,12 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
         label: "Journal",
         icon: BookText,
         keywords: ["entries", "journal entry", "debits", "credits"],
+      },
+      {
+        href: "/recurring",
+        label: "Recurring",
+        icon: Repeat,
+        keywords: ["repeat", "every month", "schedule", "rent", "subscription", "template", "memorized"],
       },
       { href: "/accounts", label: "Chart of accounts", icon: ListTree, keywords: ["coa", "accounts"] },
       {

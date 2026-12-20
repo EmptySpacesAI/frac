@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useRef, useState, useTransition } from "react";
 import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import { useFocusReturn } from "@/hooks/use-focus-return";
-import { MoreHorizontal, Pencil, Trash2, Undo2 } from "lucide-react";
+import { MoreHorizontal, Pencil, Repeat, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ export default function EntryActions({
   alreadyReversed,
   isReversal,
   isTransfer = false,
+  canRecur = false,
   label,
 }: {
   entryId: string;
@@ -53,6 +55,8 @@ export default function EntryActions({
   isReversal: boolean;
   /** A matched transfer's entry: deleting it is refused until it is unmatched. */
   isTransfer?: boolean;
+  /** Written by hand, so it can be booked again and again (lib/recurring.ts → canRecur). */
+  canRecur?: boolean;
   /** What the entry is, for the menu button's accessible name. */
   label?: string;
 }) {
@@ -144,6 +148,14 @@ export default function EntryActions({
             <Undo2 />
             {alreadyReversed ? "Already reversed" : isReversal ? "Is a reversal" : "Reverse entry"}
           </DropdownMenuItem>
+          {canRecur && (
+            <DropdownMenuItem asChild>
+              <Link href={`/recurring?from=${entryId}`}>
+                <Repeat />
+                Make it recurring
+              </Link>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             variant="destructive"

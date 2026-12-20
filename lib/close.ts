@@ -8,6 +8,7 @@ import { formatMoney } from "@/lib/currency";
 import { formatUSD } from "@/lib/money";
 import { endOfDay, formatDate, startOfDay, toInputDate } from "@/lib/period";
 import { companyToday } from "@/lib/companyClock";
+import { recurringStandings } from "@/lib/recurring";
 import { reconciliation, OPENING_BALANCE_CODE } from "@/lib/reconcile";
 import { statementDue, statementStandings } from "@/lib/statements";
 import { needsReview } from "@/lib/transactions";
@@ -164,6 +165,18 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
       status: "todo",
       detail: `${due} ${due === 1 ? "month of depreciation isn't" : "months of depreciation aren't"} booked yet. Book ${due === 1 ? "it" : "them"} on Assets before closing.`,
       href: "/assets",
+    });
+  }
+
+  // Closed over, one that is due waits for the books to be reopened.
+  const waiting = (await recurringStandings(db, today)).reduce((s, r) => s + r.due.filter((d) => !d.closed && d.date <= to).length, 0);
+  if (waiting > 0) {
+    checks.push({
+      id: "recurring",
+      label: "Recurring entries booked",
+      status: "todo",
+      detail: `${waiting} recurring ${waiting === 1 ? "entry is" : "entries are"} due and not booked. Book or skip ${waiting === 1 ? "it" : "them"} on Recurring before closing.`,
+      href: "/recurring",
     });
   }
 

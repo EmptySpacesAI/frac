@@ -33,6 +33,7 @@ import AddTransactionButton from "./AddTransactionButton";
 import TransactionRow from "./TransactionRow";
 import Pager from "@/components/Pager";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
+import { canRecur } from "@/lib/recurring";
 import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import { idleFeedAccountIds } from "@/lib/setup";
 import { loadKnowledge } from "@/lib/categorize";
@@ -281,6 +282,7 @@ async function TransactionsView({
             id: true,
             memo: true,
             reversesId: true,
+            clientReference: true,
             reversedBy: { select: { id: true } },
             lines: {
               select: {
@@ -326,6 +328,7 @@ async function TransactionsView({
   const transactions = (hasMore ? rows.slice(0, PAGE_SIZE) : rows).map((t) => ({
     ...t,
     documents: t.documents.map((d) => ({ ...d, filename: shownFilename(d) })),
+    canRecur: t.journalEntry !== null && canRecur({ ...t.journalEntry, transaction: t }),
   }));
   // Closed-period rows moved by a correcting entry (S34): the row shows where
   // the amount sits now, not the account the closed entry still names.

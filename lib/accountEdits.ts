@@ -117,14 +117,16 @@ async function feedHolds(db: WorkspaceDb, code: string): Promise<string | null> 
   return booked > 0 ? `${code} is where the ${feed.name} feed books, so it can't be re-coded or removed.` : null;
 }
 
-/** An account a loan or an asset books to can't go while it is on the register. */
+/** An account a loan, an asset or something recurring books to can't go while it does. */
 async function registerHolds(db: WorkspaceDb, id: string, code: string): Promise<string | null> {
   const item = await db.item.findFirst({ where: { OR: [{ inventoryAccountId: id }, { cogsAccountId: id }] }, select: { name: true } });
   if (item) return `${code} is where the cost of “${item.name}” is kept under Inventory, so it stays.`;
   const loan = await db.loan.findFirst({ where: { OR: [{ liabilityAccountId: id }, { interestAccountId: id }] }, select: { name: true } });
   if (loan) return `${code} is used by the loan “${loan.name}”. Change or remove the loan on Loans first.`;
   const asset = await db.fixedAsset.findFirst({ where: { OR: [{ assetAccountId: id }, { accumulatedAccountId: id }, { expenseAccountId: id }] }, select: { name: true } });
-  return asset ? `${code} is used by “${asset.name}” on the Assets page, so it stays.` : null;
+  if (asset) return `${code} is used by “${asset.name}” on the Assets page, so it stays.`;
+  const line = await db.recurringLine.findFirst({ where: { accountId: id }, select: { recurring: { select: { name: true } } } });
+  return line ? `${code} is used by “${line.recurring.name}” on the Recurring page. Change or remove that first.` : null;
 }
 
 function isUniqueViolation(e: unknown): boolean {

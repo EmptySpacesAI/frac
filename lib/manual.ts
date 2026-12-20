@@ -67,44 +67,58 @@ export async function createManualEntry(db: WorkspaceDb, input: ManualEntryInput
   const before = await alreadyBooked(db, input.clientReference);
   if (before) return { ok: true, id: before.id, repeated: true };
   try {
-    return await db.$tx(async (tx) => {
-      const locked = await lockError(tx, input.date);
-      if (locked) throw new Refused(locked);
-      const ids = [...new Set(input.lines.map((l) => l.accountId))];
-      const accounts = await tx.account.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, code: true, name: true, isArchived: true, currency: true },
-      });
-      if (accounts.length !== ids.length) throw new Refused("One or more accounts not found.");
-      const archived = accounts.find((a) => a.isArchived);
-      if (archived) throw new Refused(`Account ${archived.code} ${archived.name} is archived.`);
-      // The grid is US dollars: a line on a foreign-currency account would
-      // carry no native amount, and the account would drift from the bank's
-      // own balance — as for addTransaction (A5-30, R-L54).
-      const foreign = accounts.find((a) => (a.currency || "USD").toUpperCase() !== "USD");
-      if (foreign) {
-        throw new Refused(`${foreign.code} ${foreign.name} holds ${foreign.currency}, and a journal entry here is in US dollars — let its feed bring the transaction in.`);
-      }
-      const je = await createJournalEntry(
-        {
-          date: input.date,
-          memo: input.memo,
-          clientReference: input.clientReference,
-          lines: input.lines.map((l) => ({
-            accountId: l.accountId,
-            debitCents: l.debitCents,
-            creditCents: l.creditCents,
-            memo: l.memo || null,
-          })),
-        },
-        tx
-      );
-      return { ok: true as const, id: je.id };
-    });
+    return { ok: true, id: await db.$tx((tx) => createManualEntryIn(tx, input)) };
   } catch (e) {
     const raced = isReferenceClash(e) ? await alreadyBooked(db, input.clientReference) : null;
     if (raced) return { ok: true, id: raced.id, repeated: true };
     return fail(e);
+  }
+}
+
+/**
+ * createManualEntry inside the caller's transaction: what a recurring entry
+ * books (lib/recurring.ts). Its reference is the app's own, so a reserved one
+ * is fine here. Returns the entry's id; throws Refused for what it refuses.
+ */
+export async function createManualEntryIn(tx: TenantDb, input: ManualEntryInput): Promise<string> {
+  const badDate = manualDateError(input.date);
+  if (badDate) throw new Refused(badDate);
+  const locked = await lockError(tx, input.date);
+  if (locked) throw new Refused(locked);
+  await checkEntryAccounts(tx, input.lines.map((l) => l.accountId));
+  const je = await createJournalEntry(
+    {
+      date: input.date,
+      memo: input.memo,
+      clientReference: input.clientReference,
+      lines: input.lines.map((l) => ({
+        accountId: l.accountId,
+        debitCents: l.debitCents,
+        creditCents: l.creditCents,
+        memo: l.memo || null,
+      })),
+    },
+    tx
+  );
+  return je.id;
+}
+
+/** Refuses accounts a hand-written entry can't be on: gone, archived, or not in dollars. */
+export async function checkEntryAccounts(tx: TenantDb, accountIds: string[]): Promise<void> {
+  const ids = [...new Set(accountIds)];
+  const accounts = await tx.account.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, code: true, name: true, isArchived: true, currency: true },
+  });
+  if (accounts.length !== ids.length) throw new Refused("One or more accounts not found.");
+  const archived = accounts.find((a) => a.isArchived);
+  if (archived) throw new Refused(`Account ${archived.code} ${archived.name} is archived.`);
+  // The grid is US dollars: a line on a foreign-currency account would
+  // carry no native amount, and the account would drift from the bank's
+  // own balance — as for addTransaction (A5-30, R-L54).
+  const foreign = accounts.find((a) => (a.currency || "USD").toUpperCase() !== "USD");
+  if (foreign) {
+    throw new Refused(`${foreign.code} ${foreign.name} holds ${foreign.currency}, and a journal entry here is in US dollars — let its feed bring the transaction in.`);
   }
 }
 
@@ -147,23 +161,12 @@ export async function addTransaction(db: WorkspaceDb, input: AddTransactionInput
   }
 }
 
-/**
- * addTransaction inside the caller's transaction, with what it was for in one
- * or more parts: a payment recorded against an invoice is its sales and its
- * sales tax (lib/invoices.ts). Its reference is the app's own, so a reserved
- * one is fine here. Returns the transaction's id; throws Refused
- * for what it refuses.
- */
-export async function addTransactionIn(
+/** Refuses accounts money can't move between by hand: what a transaction went through, and what it was for. */
+export async function checkTransactionAccounts(
   tx: TenantDb,
-  input: Omit<AddTransactionInput, "categoryAccountId" | "amountCents"> & { parts: Array<{ accountId: string; amountCents: number }> }
-): Promise<string> {
-  const { direction, date, description, fundsAccountId, parts } = input;
+  { direction, fundsAccountId, parts }: { direction: "OUT" | "IN"; fundsAccountId: string; parts: Array<{ accountId: string }> }
+): Promise<void> {
   if (parts.some((p) => p.accountId === fundsAccountId)) throw new Refused("Pick a different account for what it was for.");
-  const badDate = manualDateError(date);
-  if (badDate) throw new Refused(badDate);
-  const locked = await lockError(tx, date);
-  if (locked) throw new Refused(locked);
   const partIds = [...new Set(parts.map((p) => p.accountId))];
   const accounts = await tx.account.findMany({
     where: { id: { in: [fundsAccountId, ...partIds] }, isArchived: false },
@@ -200,8 +203,27 @@ export async function addTransactionIn(
     const problem = await otherSideProblem(tx, c, funds.id, "MANUAL");
     if (problem) throw new Refused(problem);
   }
+}
+
+/**
+ * addTransaction inside the caller's transaction, with what it was for in one
+ * or more parts: a payment recorded against an invoice is its sales and its
+ * sales tax (lib/invoices.ts). Its reference is the app's own, so a reserved
+ * one is fine here. Returns the transaction's id; throws Refused
+ * for what it refuses.
+ */
+export async function addTransactionIn(
+  tx: TenantDb,
+  input: Omit<AddTransactionInput, "categoryAccountId" | "amountCents"> & { parts: Array<{ accountId: string; amountCents: number }> }
+): Promise<string> {
+  const { direction, date, description, fundsAccountId, parts } = input;
+  const badDate = manualDateError(date);
+  if (badDate) throw new Refused(badDate);
+  const locked = await lockError(tx, date);
+  if (locked) throw new Refused(locked);
+  await checkTransactionAccounts(tx, input);
   const amountCents = parts.reduce((s, p) => s + p.amountCents, 0);
-  const fundsLine: JournalLineInput = direction === "OUT" ? { accountId: funds.id, creditCents: amountCents } : { accountId: funds.id, debitCents: amountCents };
+  const fundsLine: JournalLineInput = direction === "OUT" ? { accountId: fundsAccountId, creditCents: amountCents } : { accountId: fundsAccountId, debitCents: amountCents };
   const partLines = parts.map((p) => (direction === "OUT" ? { accountId: p.accountId, debitCents: p.amountCents } : { accountId: p.accountId, creditCents: p.amountCents }));
   const je = await createJournalEntry(
     {

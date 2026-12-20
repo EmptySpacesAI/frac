@@ -67,6 +67,8 @@ export type Txn = {
   tags: Array<{ labelId: string }>;
   // Details only — the files are fetched one at a time from /api/documents.
   documents: DocumentItem[];
+  /** Added by hand, so "Make it recurring" is offered (lib/recurring.ts). */
+  canRecur: boolean;
 };
 
 type CategoryOption = { id: string; code: string; name: string; type: AccountType };
@@ -394,6 +396,7 @@ export default function TransactionRow({
                     alreadyReversed={txn.journalEntry.reversedBy !== null}
                     isReversal={txn.journalEntry.reversesId !== null}
                     isTransfer={isTransfer}
+                    canRecur={txn.canRecur}
                     label={rowLabel}
                   />
                 )}

@@ -30,6 +30,7 @@
     "verify:loans": "TZ=UTC tsx scripts/verifyLoans.ts",
     "verify:assets": "TZ=UTC tsx scripts/verifyAssets.ts",
     "verify:mileage": "TZ=UTC tsx scripts/verifyMileage.ts",
+    "verify:recurring": "TZ=UTC tsx scripts/verifyRecurring.ts",
     "verify:homeoffice": "TZ=UTC tsx scripts/verifyHomeOffice.ts",
     "verify:ai": "TZ=UTC tsx scripts/verifyAi.ts",
     "verify:categorize": "TZ=UTC tsx scripts/verifyCategorize.ts",
