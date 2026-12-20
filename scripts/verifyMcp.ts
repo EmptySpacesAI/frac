@@ -199,7 +199,7 @@ async function main() {
   const owTools = await ow.tools();
   check("every tool has a description and a schema", owTools.every((t) => (t.description?.length ?? 0) > 40 && t.inputSchema.type === "object"));
   check("destructive tools are marked", owTools.find((t) => t.name === "delete_journal_entry")?.annotations?.destructiveHint === true);
-  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "split_loan_payment", "dispose_asset", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
+  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "split_loan_payment", "dispose_asset", "set_home_office", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
   check("read tools are marked read-only", owTools.find((t) => t.name === "get_balance_sheet")?.annotations?.readOnlyHint === true);
 
   // What ChatGPT reads off the tool list (docs/chatgpt-plugin.md).
@@ -779,6 +779,24 @@ async function main() {
   check("book_mileage books them once, in dollars", bookedTrips.ok && bookedTrips.data.amount === 77.35 && bookedTrips.data.entries === 2 && rebookedTrips.ok && rebookedTrips.data.trips === 0, [bookedTrips, rebookedTrips]);
   const mileageList = await ow.call("list_mileage", { year: 2025 });
   check("list_mileage has the year and each trip", mileageList.ok && mileageList.data.miles === 110.5 && mileageList.data.booked === 77.35 && mileageList.data.trips.length === 2, mileageList);
+
+  console.log("\n— home office —");
+  const noType = await ow.call("set_home_office", { year: 2025, method: "SIMPLIFIED", office_square_feet: 200 });
+  check("set_home_office needs to know the kind of business", !noType.ok && /business type/.test(noType.error), noType);
+  const kindBefore = await db.workspaceSettings.findFirst({ select: { entityType: true } });
+  await db.workspaceSettings.updateMany({ data: { entityType: "PARTNERSHIP" } });
+  const setOffice = await ow.call("set_home_office", { year: 2025, person: "Partner A", method: "ACTUAL", office_square_feet: 150, home_square_feet: 1500, rent: 24000, mortgage_interest: 100, partner_income: 2000 });
+  check("set_home_office gives the year's figure, and what carries over", setOffice.ok && setOffice.data.deduction === 2000 && setOffice.data.carried_to_a_later_year === 410 && setOffice.data.replaced === false, setOffice);
+  const resetOffice = await ow.call("set_home_office", { year: 2025, person: "partner a", method: "SIMPLIFIED", office_square_feet: 200, partner_income: 2000 });
+  const office = await ow.call("get_home_office", { year: 2025 });
+  check("again for the same partner replaces it, and get_home_office reads it", resetOffice.ok && resetOffice.data.replaced === true && office.ok && office.data.home_offices.length === 1 && office.data.deduction === 1000, [resetOffice, office]);
+  await db.homeOffice.deleteMany({});
+  await db.workspaceSettings.updateMany({ data: { entityType: "SOLE_PROP" } });
+  const named = await ow.call("set_home_office", { year: 2025, person: "Owner", method: "SIMPLIFIED", office_square_feet: 200 });
+  const ownersOwn = await ow.call("set_home_office", { year: 2025, method: "ACTUAL", office_square_feet: 150, home_square_feet: 1500, rent: 100, itemizes: true, carried_over: 14 });
+  const readBack = await ow.call("get_home_office", { year: 2025 });
+  check("a sole proprietor's takes no name, and reads back all that was set", !named.ok && ownersOwn.ok && readBack.ok && readBack.data.home_offices[0].itemizes === true && readBack.data.home_offices[0].carried_over === 14, [named, ownersOwn, readBack]);
+  await db.workspaceSettings.updateMany({ data: { entityType: kindBefore?.entityType ?? null } });
 
   console.log("\n— tokens end when access does —");
   const ownerView = await listApiTokens(ws.id, { userId: owner.id, role: "OWNER" });

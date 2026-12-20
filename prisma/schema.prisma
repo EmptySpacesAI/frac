@@ -428,6 +428,39 @@ model MileageTrip {
   @@index([workspaceId, journalEntryId])
 }
 
+// A home office for a calendar year, as the tax return has it: what was used
+// and what the home cost (lib/homeOffice.ts). Never booked: the deduction is
+// worked out from this and the year's profit when it is asked for.
+model HomeOffice {
+  id          String @id @default(cuid())
+  workspaceId String @default(dbgenerated("current_workspace_id()"))
+  year        Int
+  // SCHEDULE_C | PARTNER: whose deduction it was when it was saved. A company
+  // that becomes a corporation later keeps the years before as they were.
+  basis       String
+  // Whose home, in a partnership; empty otherwise.
+  person      String @default("")
+  // SIMPLIFIED | ACTUAL
+  method      String
+  officeSqft  Int
+  homeSqft    Int?
+  // UTC midnight, when it wasn't the whole year.
+  startedOn   DateTime?
+  endedOn     DateTime?
+  // lib/homeOfficeMath.ts → COSTS, each in cents
+  costs       Json    @default("{}")
+  itemizes    Boolean @default(false)
+  carriedInCents BigInt  @default(0)
+  // A partner's income from the partnership: their limit, which the books don't have.
+  incomeCents    BigInt?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, year, person])
+}
+
 // A tenant: one company's books. Every ledger row belongs to exactly one.
 // Not itself under RLS — read through the system client (auth, the cron, the
 // ops scripts), always by id or by a membership. See docs/workspaces.md.
@@ -460,6 +493,7 @@ model Workspace {
   loanPayments     LoanPayment[]
   fixedAssets      FixedAsset[]
   mileageTrips     MileageTrip[]
+  homeOffices      HomeOffice[]
   documents        Document[]
   activity         ActivityEvent[]
   documentContents DocumentContent[]

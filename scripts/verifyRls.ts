@@ -275,6 +275,12 @@ async function main() {
   await rejects("a trip in A can't be booked in B's entry", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { journalEntryId: B.entry.id } }), /foreign key/i);
   await rejects("the database refuses a trip of no miles", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { milesTenths: 0 } }), /check constraint/i);
 
+  console.log("\n— home offices: A's stay A's —");
+  const homeA = await dbA.homeOffice.create({ data: { year: 2025, basis: "SCHEDULE_C", method: "SIMPLIFIED", officeSqft: 100 } });
+  check("B sees none of A's, nor can change it, nor does an unscoped read", (await dbB.homeOffice.count()) === 0 && (await dbB.homeOffice.updateMany({ where: { id: homeA.id }, data: { officeSqft: 1 } })).count === 0 && (await systemDb.homeOffice.count()) === 0);
+  check("and both can have one for the same year", !!(await dbB.homeOffice.create({ data: { year: 2025, basis: "SCHEDULE_C", method: "SIMPLIFIED", officeSqft: 100 } })));
+  await rejects("the database refuses an office larger than its home", () => dbA.homeOffice.update({ where: { id: homeA.id }, data: { method: "ACTUAL", homeSqft: 50 } }), /check constraint/i);
+
   console.log("\n— the activity log: what changed in A stays A's (S87) —");
   await recordActivity(dbA, { userId: null, who: "Alice", via: "web" }, "Categorised", "something in A");
   await recordActivity(dbB, { userId: null, who: "Bob", via: "assistant", client: "Claude" }, "Categorised", "something in B");

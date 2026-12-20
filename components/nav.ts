@@ -20,6 +20,7 @@ import {
   Landmark,
   Truck,
   Car,
+  House,
 } from "lucide-react";
 
 // `keywords` are the other words someone types for a page in the ⌘K palette
@@ -70,6 +71,12 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         label: "Mileage",
         icon: Car,
         keywords: ["miles", "car", "driving", "trips", "standard rate", "vehicle"],
+      },
+      {
+        href: "/home-office",
+        label: "Home office",
+        icon: House,
+        keywords: ["deduction", "8829", "square feet", "rent", "working from home", "schedule c"],
       },
     ],
   },

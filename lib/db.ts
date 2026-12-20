@@ -55,6 +55,10 @@ function makeClient() {
           compute: (l) => (l.openingBalanceCents === null ? null : Number(l.openingBalanceCents)),
         },
       },
+      homeOffice: {
+        carriedInCents: { needs: { carriedInCents: true }, compute: (h) => Number(h.carriedInCents) },
+        incomeCents: { needs: { incomeCents: true }, compute: (h) => (h.incomeCents === null ? null : Number(h.incomeCents)) },
+      },
       fixedAsset: {
         costCents: { needs: { costCents: true }, compute: (a) => Number(a.costCents) },
         salvageCents: { needs: { salvageCents: true }, compute: (a) => Number(a.salvageCents) },
@@ -145,6 +149,7 @@ const TENANT_TABLES = [
   "LoanPayment",
   "FixedAsset",
   "MileageTrip",
+  "HomeOffice",
 ] as const;
 
 // Global tables that carry a workspaceId anyway — who belongs where, and the
@@ -184,6 +189,7 @@ export type TenantDb = Pick<
   | "loanPayment"
   | "fixedAsset"
   | "mileageTrip"
+  | "homeOffice"
   | "$queryRaw"
   | "$executeRaw"
 >;

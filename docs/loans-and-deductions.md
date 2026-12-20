@@ -10,6 +10,7 @@ trip's purpose. Nothing here is tax advice, and the pages say what they leave ou
 | Loans | `app/(app)/loans` | `lib/loanMath.ts`, `lib/loans.ts` | `pnpm run verify:loans` |
 | Assets | `app/(app)/assets` | `lib/assetMath.ts`, `lib/assets.ts` | `pnpm run verify:assets` |
 | Mileage | `app/(app)/mileage` | `lib/mileageRates.ts`, `lib/mileage.ts` | `pnpm run verify:mileage` |
+| Home office | `app/(app)/home-office` | `lib/homeOfficeMath.ts`, `lib/homeOffice.ts` | `pnpm run verify:homeoffice` |
 
 ## Loans
 
@@ -140,3 +141,31 @@ in the books until it is booked.
 - **The rate or the car's costs, not both.** The rate covers fuel, servicing, insurance and
   depreciation. The page points out other vehicle costs filed the same year; it can't tell
   which car they were for.
+
+## Home office
+
+A deduction on a person's own return, worked out from the year's profit. It is never
+booked; `HomeOffice` holds what was used and what the home cost, one row a calendar year
+(and partner), and `homeOfficeDeduction(db, year)` works it out when asked. A tax report
+reads that: the figure comes on top of what the books say.
+
+- **Whose it is** (`basis`) follows the business type. Form 1040's Schedule C: the owner's,
+  line 30. Form 1065: each partner's, on their own Schedule E, so each has a row and the
+  limit is their own income from the partnership, which they type. A corporation or a
+  nonprofit can't take it: nothing is computed, and the page explains paying the person
+  back under an accountable plan (Publication 463). With no type set, it asks for one.
+  Each row keeps the basis it was saved under, so a company that becomes a corporation
+  still has the years before.
+- **Simplified**: $5 a square foot, at most 300, for the months with 15 days' use or more,
+  over 12 (Publication 587). What is over the limit is lost.
+- **Actual costs**: the home's costs by the office's share of the floor area, and the
+  office's own whole. For part of a year, only the costs of that part are typed, as the
+  publication has it. What is over the limit carries to the next year on actual costs; a
+  simplified year in between leaves it waiting, and the next year's form is offered it.
+- **The limit** is the profit without this deduction: the books' for the calendar year, less
+  mileage nobody has booked, with what Schedule C doesn't deduct counted back in: half of
+  meals, gifts to charity, and what is marked not deductible. A report that has worked out the line itself passes its own
+  `profitCents`. For someone who itemizes, the office's share of mortgage interest and
+  property tax is deducted first and outside the limit; for anyone else it is inside.
+- **Not here**: depreciation of the home, daycare, and two homes in one year. The page says
+  that depreciation isn't counted.
