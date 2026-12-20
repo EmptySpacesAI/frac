@@ -241,11 +241,6 @@ export async function moveLabels(tx: TenantDb, fromId: string, toId: string): Pr
   await tx.transaction.update({ where: { id: fromId }, data: { classId: null, locationId: null } });
 }
 
-/** Transactions someone has put a label on. */
-export const LABELLED = {
-  OR: [{ classId: { not: null } }, { locationId: { not: null } }, { tags: { some: {} } }],
-} satisfies Prisma.TransactionWhereInput;
-
 /** A Transactions filter by label ids; NO_LABEL is the rows with no class, or no location. */
 export function labelFilter(f: { classId?: string; locationId?: string; tagId?: string }): Prisma.TransactionWhereInput {
   const one = (id: string) => (id === NO_LABEL ? null : id);

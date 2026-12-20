@@ -180,6 +180,8 @@ async function withDatabase() {
     check("a reversal comes off the class it was booked to, not off Unassigned", undone.adds && undone.at("Retail") === 100_000 && undone.at("Unassigned") === -700, undone.r.totals);
     const csv = (await exportReport(db, SLUG, "pnl-by-class", { from: year[0], to: year[1] })).csv;
     check("it exports with the same columns", /^Section,Code,Account,Catering,Retail,Unassigned,Total\r\n/.test(csv), csv.slice(0, 120));
+    const onAccrual = await exportReport(db, SLUG, "pnl-by-class", { from: year[0], to: year[1], basis: "accrual" }).then(() => "", (e: Error) => e.message);
+    check("there is none on accrual, and it says why instead of handing over cash figures", /invoices and bills, which have neither/.test(onAccrual), onAccrual);
     check("archiving a class keeps its column", (await archiveLabel(db, catering, true)).ok && (await by("CLASS")).at("Catering") === -2_000);
 
     console.log("\n— through what replaces an entry, or the row —");

@@ -12,7 +12,7 @@ import { buildCategorizer, type Categorizer } from "@/lib/categorize";
 import { bookFeedTransaction, bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
 import { merchantKey } from "@/lib/categorize/normalize";
 import { moveDocuments } from "@/lib/documents";
-import { LABELLED, moveLabels } from "@/lib/labels";
+import { moveLabels } from "@/lib/labels";
 import { bankDay } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
@@ -517,7 +517,9 @@ export async function settlePendingCardRows(
 const DAY_MS = 86_400_000;
 
 /** A pending charge with something of a person's on it, which the settled row must get. */
-const HOLDS_WORK = { OR: [{ documents: { some: {} } }, ...LABELLED.OR] } satisfies Prisma.TransactionWhereInput;
+const HOLDS_WORK = {
+  OR: [{ documents: { some: {} } }, { classId: { not: null } }, { locationId: { not: null } }, { tags: { some: {} } }],
+} satisfies Prisma.TransactionWhereInput;
 
 /**
  * The settled card transaction a pending charge became, or null when none can

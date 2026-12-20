@@ -683,6 +683,8 @@ async function main() {
       Math.abs(byClass.data.net_income.reduce((s: number, x: number) => s + x, 0) - wholePnl.data.net_income) < 0.005,
     [byClass, wholePnl]
   );
+  const byClassAccrual = await or.call("get_profit_and_loss", { period: "all", by_label: "class", basis: "accrual" });
+  check("…and is refused on accrual, where nothing has a class", !byClassAccrual.ok && /cash basis/.test(byClassAccrual.error), byClassAccrual);
   const without = await or.call("list_transactions", { without: "class" });
   const everyRow = await or.call("list_transactions", {});
   check("`without` finds what has no class", without.ok && everyRow.ok && without.data.total === everyRow.data.total - 1, [without.ok && without.data.total]);
