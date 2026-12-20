@@ -105,6 +105,7 @@ model JournalEntry {
   workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lines       JournalLine[]
   transaction Transaction?
+  trips       MileageTrip[]
 
   // Target of the composite foreign keys; `id` alone is the PK.
   @@unique([workspaceId, id])
@@ -403,6 +404,30 @@ model FixedAsset {
   @@index([workspaceId, expenseAccountId])
 }
 
+// A business trip in someone's own car. Nothing in the books until it is
+// booked at the IRS's rate (lib/mileage.ts): then journalEntryId is the entry
+// that has it, so no trip is booked twice, and it is fixed until that is undone.
+model MileageTrip {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  // UTC midnight, as every ledger day.
+  date        DateTime
+  purpose     String
+  fromPlace   String
+  toPlace     String
+  milesTenths Int
+  journalEntryId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // The migration writes ON DELETE SET NULL ("journalEntryId").
+  journalEntry JournalEntry? @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([workspaceId, date])
+  @@index([workspaceId, journalEntryId])
+}
+
 // A tenant: one company's books. Every ledger row belongs to exactly one.
 // Not itself under RLS — read through the system client (auth, the cron, the
 // ops scripts), always by id or by a membership. See docs/workspaces.md.
@@ -434,6 +459,7 @@ model Workspace {
   loans            Loan[]
   loanPayments     LoanPayment[]
   fixedAssets      FixedAsset[]
+  mileageTrips     MileageTrip[]
   documents        Document[]
   activity         ActivityEvent[]
   documentContents DocumentContent[]

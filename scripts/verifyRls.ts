@@ -269,6 +269,12 @@ async function main() {
   await rejects("the database refuses straight-line with no life", () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { lifeMonths: null } }), /check constraint/i);
   await rejects("…and a disposal without what it fetched", () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { disposedOn: day } }), /check constraint/i);
 
+  console.log("\n— mileage: A's stay A's, on A's entries —");
+  const tripA = await dbA.mileageTrip.create({ data: { date: day, purpose: "x", fromPlace: "a", toPlace: "b", milesTenths: 10 } });
+  check("B sees none of A's trips, nor can change one, nor does an unscoped read", (await dbB.mileageTrip.count()) === 0 && (await dbB.mileageTrip.deleteMany({ where: { id: tripA.id } })).count === 0 && (await systemDb.mileageTrip.count()) === 0);
+  await rejects("a trip in A can't be booked in B's entry", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { journalEntryId: B.entry.id } }), /foreign key/i);
+  await rejects("the database refuses a trip of no miles", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { milesTenths: 0 } }), /check constraint/i);
+
   console.log("\n— the activity log: what changed in A stays A's (S87) —");
   await recordActivity(dbA, { userId: null, who: "Alice", via: "web" }, "Categorised", "something in A");
   await recordActivity(dbB, { userId: null, who: "Bob", via: "assistant", client: "Claude" }, "Categorised", "something in B");

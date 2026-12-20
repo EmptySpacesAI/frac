@@ -5,7 +5,7 @@ import { categorySide, isCardCode, isReservedCode, LOANS_PAYABLE_CODE, pickBankL
 import { accountBalances } from "@/lib/balances";
 import { splitTransactionIn } from "@/lib/journalEdits";
 import { lockForEdit } from "@/lib/journal";
-import { booksLockedThrough, isLocked } from "@/lib/lock";
+import { booksLockedThrough, isLocked, oneAtATime } from "@/lib/lock";
 import { addOwnAccount, ownAccount, type Wanted } from "@/lib/ownAccount";
 import { formatUSD } from "@/lib/money";
 import { endOfDay, startOfDay } from "@/lib/period";
@@ -125,6 +125,12 @@ export async function saveLoan(
   if (problem) return { ok: false, error: problem };
   try {
     return await db.$tx(async (tx) => {
+      if (!id) {
+        // Not twice from a call sent again, or a form submitted from two tabs.
+        await oneAtATime(tx);
+        const same = await tx.loan.findFirst({ where: { name: terms.name, amountCents: terms.amountCents, firstPaymentOn: terms.firstPaymentOn }, select: { id: true } });
+        if (same) throw new Refused(`${terms.name} is here already, with that amount and first payment. If this is another one, give it its own name.`);
+      }
       const liability = liabilityAccountId
         ? await pickedAccount(tx, liabilityAccountId, "LIABILITY")
         : await addOwnAccount(tx, {

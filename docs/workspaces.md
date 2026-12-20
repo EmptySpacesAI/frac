@@ -29,7 +29,7 @@ How a request gets its books:
    `$transaction`, on purpose.
 3. Each ledger table's policy (`prisma/migrations/20260929180000_workspaces`, and
    each later table's own migration — `CategoryRule`, `Document`, `DocumentContent`,
-   `ActivityEvent`, `Loan`, `FixedAsset`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
+   `ActivityEvent`, `Loan`, `FixedAsset`, `MileageTrip`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
    when `workspaceId = current_workspace_id()`. `workspaceId` defaults to the same
    function, so inserts never name a workspace.
 

@@ -71,7 +71,7 @@ export RAMP_SANDBOX="" MERCURY_SANDBOX=""
 # checkout's, and its cleanup stops whatever listens there.
 VERIFY_AUTH_PORT=$(node -e "const s=require('net').createServer().listen(0,()=>{process.stdout.write(String(s.address().port));s.close()})")
 export VERIFY_AUTH_PORT
-for suite in rls ledger mcp oauth mercury ramp simplefin company fiscal quickbooks movein loans assets demo auth; do
+for suite in rls ledger mcp oauth mercury ramp simplefin company fiscal quickbooks movein loans assets mileage demo auth; do
   # The whole log on failure; just the tally when it passes.
   if out=$(pnpm -s run "verify:$suite" 2>&1); then
     echo "— verify:$suite: $(printf '%s\n' "$out" | grep -E '^[0-9]+ passed' | tail -1)"

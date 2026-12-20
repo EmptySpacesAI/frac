@@ -769,6 +769,17 @@ async function main() {
   const soldAsset = await ow.call("dispose_asset", { asset_id: assetId, on: "2025-07-20", proceeds: 3000 });
   check("dispose_asset takes depreciation through the month before, and gives the gain or loss", soldAsset.ok && soldAsset.data.gain_or_loss === 0, soldAsset);
 
+  console.log("\n— mileage —");
+  const aTrip = { date: "2025-03-03", purpose: "Delivery", from: "Workshop", to: "12 Example St", miles: 100 };
+  const logged = await ow.call("add_trips", { trips: [aTrip, aTrip, { ...aTrip, date: "2025-04-01", miles: 10.5 }] });
+  const loggedAgain = await ow.call("add_trips", { trips: [aTrip] });
+  check("add_trips logs each once, however often it is sent", logged.ok && logged.data.added === 2 && loggedAgain.ok && loggedAgain.data.added === 0 && (await db.mileageTrip.count()) === 2, [logged, loggedAgain]);
+  const bookedTrips = await ow.call("book_mileage", { year: 2025 });
+  const rebookedTrips = await ow.call("book_mileage", { year: 2025 });
+  check("book_mileage books them once, in dollars", bookedTrips.ok && bookedTrips.data.amount === 77.35 && bookedTrips.data.entries === 2 && rebookedTrips.ok && rebookedTrips.data.trips === 0, [bookedTrips, rebookedTrips]);
+  const mileageList = await ow.call("list_mileage", { year: 2025 });
+  check("list_mileage has the year and each trip", mileageList.ok && mileageList.data.miles === 110.5 && mileageList.data.booked === 77.35 && mileageList.data.trips.length === 2, mileageList);
+
   console.log("\n— tokens end when access does —");
   const ownerView = await listApiTokens(ws.id, { userId: owner.id, role: "OWNER" });
   const memberView = await listApiTokens(ws.id, { userId: member.id, role: "MEMBER" });

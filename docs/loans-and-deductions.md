@@ -9,6 +9,7 @@ trip's purpose. Nothing here is tax advice, and the pages say what they leave ou
 |---|---|---|---|
 | Loans | `app/(app)/loans` | `lib/loanMath.ts`, `lib/loans.ts` | `pnpm run verify:loans` |
 | Assets | `app/(app)/assets` | `lib/assetMath.ts`, `lib/assets.ts` | `pnpm run verify:assets` |
+| Mileage | `app/(app)/mileage` | `lib/mileageRates.ts`, `lib/mileage.ts` | `pnpm run verify:mileage` |
 
 ## Loans
 
@@ -114,3 +115,28 @@ on the property class, the year's limits and elections that a preparer makes on 
 so the books' depreciation isn't what the return deducts. The CSV has what that form needs:
 cost, date in service, and disposals. A gain on business property goes on Form 4797, which
 is why its account has no income line of its own.
+
+## Mileage
+
+Business trips in someone's own car: the day, what for, from, to and how far. Nothing is
+in the books until it is booked.
+
+- **The rate is the IRS's for that day** (`lib/mileageRates.ts`, with the source of each):
+  67¢ for 2024, 70¢ for 2025, 72.5¢ for January to June 2026 and 76¢ from July 2026. A new
+  one is a new line there, and the IRS can set one midway through a year. Until 2027's is
+  added, a trip that year is kept with no amount and isn't booked.
+- **Booked once, by the month.** "Book" makes one entry a month for the trips that aren't
+  booked: DR vehicle expenses (6130), CR the account an owner's own money goes to for this
+  kind of business (`ENTITY_TYPES.ownerIn`). That is owner's contributions (3000) for a
+  sole proprietor, an LLC or a partnership, and what the company owes (2600) for a
+  corporation or a nonprofit, which deducts the mileage it pays back. A trip carries the
+  entry it is in, so it can't be booked twice and can't be changed until that is undone on
+  the page. The entry itself is refused on the Journal (`lib/ownEntries.ts`).
+- **The closed period** is left alone: a trip in it stays in the year's figure and off the
+  books, and a booking with a trip in it can't be undone, as that trip couldn't go back.
+- **Calendar years**, whatever the fiscal year. `mileageDeduction(db, year)` is the year
+  for a tax report: what is booked is in the profit and loss already, so only
+  `notBookedCents` is still to be added.
+- **The rate or the car's costs, not both.** The rate covers fuel, servicing, insurance and
+  depreciation. The page points out other vehicle costs filed the same year; it can't tell
+  which car they were for.

@@ -44,6 +44,16 @@ async function landedAfter(db: TenantDb, through: Date, at: Date | null): Promis
 }
 
 /**
+ * Makes a company's other writers wait until this transaction ends: for "add
+ * it unless it is there", which two calls at once would each find missing.
+ * First thing in the transaction: the books lock is on the same row, and
+ * taking it FOR SHARE before this is how two of them would deadlock.
+ */
+export async function oneAtATime(tx: TenantDb): Promise<void> {
+  await tx.$queryRaw`SELECT 1 FROM "WorkspaceSettings" FOR UPDATE`;
+}
+
+/**
  * End of the last closed day, or null when the books are open all the way
  * back. `view`: for showing it, never for an edit deciding by it.
  */

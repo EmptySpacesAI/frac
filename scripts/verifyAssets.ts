@@ -139,6 +139,10 @@ async function withDatabase() {
     const standing = async (id: string, day = "2026-07-31") => (await assetStandings(db, on(day), id))[0];
     await bookDepreciation(db);
 
+    const double = await Promise.all([1, 2].map(() => saveAsset(db, { ...input, name: "Planer", method: "NONE", lifeMonths: null, salvageCents: 0 }, undefined, now)));
+    const planer = double.find((r) => r.ok);
+    check("the same one added twice at once is added once", double.filter((r) => r.ok).length === 1 && !!planer?.ok && (await removeAsset(db, planer.id)).ok, JSON.stringify(double));
+
     console.log("\n— database: what it is kept in step with —");
     const entry = await db.journalEntry.findFirstOrThrow({ where: { clientReference: `dep:${lathe.id}:2026-03` } });
     const [del, rev] = [await deleteEntry(db, entry.id), await reverseEntry(db, entry.id)];

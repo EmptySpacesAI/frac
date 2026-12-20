@@ -21,7 +21,7 @@ import {
 import { accountBalances } from "@/lib/balances";
 import { companyToday } from "@/lib/companyClock";
 import { createJournalEntry, type JournalLineInput } from "@/lib/journal";
-import { booksLockedThrough, isLocked, lockedMessage } from "@/lib/lock";
+import { booksLockedThrough, isLocked, lockedMessage, oneAtATime } from "@/lib/lock";
 import { formatUSD } from "@/lib/money";
 import { ownAccount, type Wanted } from "@/lib/ownAccount";
 import { DEPRECIATION_PREFIX, DISPOSAL_PREFIX } from "@/lib/ownEntries";
@@ -290,6 +290,12 @@ export async function saveAsset(
   }
   try {
     return await db.$tx(async (tx) => {
+      if (!id) {
+        // Not twice from a call sent again, or a form submitted from two tabs.
+        await oneAtATime(tx);
+        const same = await tx.fixedAsset.findFirst({ where: { name: terms.name, costCents: terms.costCents, inServiceOn: terms.inServiceOn }, select: { id: true } });
+        if (same) throw new Refused(`${terms.name} is here already, with that cost and day. If this is another one, give it its own name.`);
+      }
       const today = await companyToday(tx, now);
       if (terms.inServiceOn.getTime() > today.getTime()) throw new Refused("That day hasn't come yet. Add it once it is in use.");
       const before = id ? await held(tx, id) : null;

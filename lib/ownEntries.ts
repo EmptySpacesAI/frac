@@ -10,7 +10,10 @@ export const DEPRECIATION_PREFIX = "dep:";
 /** "disposal:<asset id>" — an asset sold or scrapped. */
 export const DISPOSAL_PREFIX = "disposal:";
 
-const RESERVED = [RECLASS_PREFIX, DEPRECIATION_PREFIX, DISPOSAL_PREFIX];
+/** "mileage:<id of its first trip>" — a month's trips (lib/mileage.ts). */
+export const MILEAGE_PREFIX = "mileage:";
+
+const RESERVED = [RECLASS_PREFIX, DEPRECIATION_PREFIX, DISPOSAL_PREFIX, MILEAGE_PREFIX];
 
 /** The prefix a caller's own reference may not use, or null. */
 export function reservedPrefix(clientReference: string | null | undefined): string | null {
@@ -25,6 +28,9 @@ export function keptByRegister(clientReference: string | null | undefined): stri
   }
   if (/^disposal:[a-z0-9]{20,}$/.test(clientReference ?? "")) {
     return "This is an asset's disposal. Undo it on the asset's own page.";
+  }
+  if (/^mileage:[a-z0-9]{20,}$/.test(clientReference ?? "")) {
+    return "This is a month of mileage. Undo its booking on the Mileage page, and the trips can be booked again.";
   }
   return null;
 }

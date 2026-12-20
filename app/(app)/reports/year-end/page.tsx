@@ -5,6 +5,7 @@ import Money from "@/components/Money";
 import { Download } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
+import YearPicker from "@/components/YearPicker";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { FORM_1099_THRESHOLD_CENTS, paymentsByPayee, yearEnd } from "@/lib/reports";
 import { closeChecks } from "@/lib/close";
@@ -97,27 +98,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
         title="Year-end"
         subtitle={`${workspace.name} · ${yearName}${fiscalStart === 1 ? "" : ` · ${formatDate(from)} – ${formatDate(to)}`}`}
         actions={
-          <nav aria-label="Year" className="inline-flex rounded-md border">
-            {years.map((y) => (
-              <Button
-                key={y}
-                variant="ghost"
-                size="sm"
-                asChild
-                // Underlined as well as filled: the fill alone was 1.10:1 on the page (R-L88).
-                className={
-                  y === year
-                    ? "rounded-none bg-muted font-medium underline decoration-2 underline-offset-4 first:rounded-l-md last:rounded-r-md"
-                    : "rounded-none first:rounded-l-md last:rounded-r-md"
-                }
-              >
-                <Link href={`/reports/year-end?year=${y}`} aria-current={y === year ? "page" : undefined}>
-                  {fiscalYearLabel(y, fiscalStart)}
-                  {y === current ? " to date" : ""}
-                </Link>
-              </Button>
-            ))}
-          </nav>
+          <YearPicker years={years} year={year} path="/reports/year-end" label={(y) => `${fiscalYearLabel(y, fiscalStart)}${y === current ? " to date" : ""}`} />
         }
       />
 
