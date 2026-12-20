@@ -13,6 +13,8 @@ import { companyNow } from "@/lib/companyClock";
 import { fiscalStartMonth } from "@/lib/settings";
 import { forgetRule } from "@/lib/categorize/rules";
 import { attachDocument, removeDocument } from "@/lib/documents";
+import { recordActivity, txnLabel } from "@/lib/activity";
+import { addNote, deleteNote } from "@/lib/notes";
 import { deleteEntry, editEntryMemo, reclassifyLine, recategorizeLine, reverseEntry, splitTransaction } from "@/lib/journalEdits";
 import { booksLockedThrough, closeBooks, setBooksLock } from "@/lib/lock";
 import { addTransaction, createManualEntry } from "@/lib/manual";
@@ -33,6 +35,7 @@ import {
   Dollars,
   accountByCode,
   accountsByCode,
+  assistantActor,
   bankLineIds,
   parseDay,
   unchanged,
@@ -427,6 +430,51 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     }
   );
 
+  // ── Notes ──────────────────────────────────────────────────────────────────
+
+  tool(
+    "add_transaction_note",
+    {
+      title: "Add a note to a transaction",
+      status: ["Adding the note…", "Note added"],
+      description:
+        "Leaves a note on a transaction for the team to read, under the name of the person you act for and marked as " +
+        "coming through you: a question for the owner, or why something was booked as it was. Up to 2,000 characters. " +
+        "Changes no figure, so a closed period takes one. Add one only when the person asks for it.",
+      input: { transaction_id: z.string().min(1), text: z.string().min(1).max(4000) },
+      kind: "write",
+      // Recorded below by what it is on. The arguments hold its words, which
+      // would stay in Activity after the note was deleted.
+      logged: false,
+    },
+    async ({ transaction_id, text }) => {
+      const by = assistantActor(ctx);
+      const { note } = unwrap(await addNote(db, { transactionId: transaction_id, text, by }));
+      await recordActivity(db, by, "Added a note", `on ${await txnLabel(db, transaction_id)}`);
+      return { note_id: note.id, who: note.who, at: note.createdAt.toISOString(), text: note.body };
+    }
+  );
+
+  tool(
+    "delete_transaction_note",
+    {
+      title: "Delete a note",
+      status: ["Deleting the note…", "Note deleted"],
+      description:
+        "Deletes a note from a transaction, for good. Only the person who wrote it, or an owner of the company, can. " +
+        "list_transaction_notes has the ids.",
+      input: { note_id: z.string().min(1) },
+      kind: "write",
+      destructive: true,
+      logged: false,
+    },
+    async ({ note_id }) => {
+      const { transactionId } = unwrap(await deleteNote(db, note_id, ctx));
+      await recordActivity(db, assistantActor(ctx), "Deleted a note", `from ${await txnLabel(db, transactionId)}`);
+      return { deleted: true };
+    }
+  );
+
   // ── Transfers between the company's own banks ──────────────────────────────
 
   tool(
@@ -659,7 +707,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       status: ["Deleting the entry…", "Entry deleted"],
       description:
         "Removes an entry from the books outright. A bank-feed transaction's entry stays out on later syncs (the " +
-        "transaction is kept as a hidden tombstone); a hand-added transaction goes with it. Cannot be undone — " +
+        "transaction is kept as a hidden tombstone); a hand-added transaction goes with it, and so do its notes. Cannot be undone — " +
         "for a wrong category use categorize_transaction (or reclassify_transaction in a closed period); " +
         "reverse_journal_entry undoes the bank's side too. Refused for a pending card charge, a matched " +
         "transfer (unmatch first), an entry with a reversal against it, and anything in a closed period.",
@@ -1028,7 +1076,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     }
   );
 
-  // ── Closing the books (owners) ─────────────────────────────────────────────
+  // ── Closing the books (owners, accountants) ─────────────────────────────────────────────
 
   tool(
     "close_books",
@@ -1041,7 +1089,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         "deleted; a wrong category there is fixed by reclassify_transaction, an entry dated today, and " +
         "reverse_journal_entry undoes what didn't happen. Yesterday at the latest. Replaces any earlier close date.",
       input: { through: Day().describe("Last closed day, YYYY-MM-DD — usually a fiscal year end, e.g. 2025-12-31.") },
-      kind: "owner",
+      kind: "close",
       destructive: true,
       idempotent: true,
     },
@@ -1058,7 +1106,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       status: ["Reopening the books…", "Books reopened"],
       description: "Removes the close date entirely, so every period can be edited again. Undoes a decision made after filing — ask first.",
       input: {},
-      kind: "owner",
+      kind: "close",
       destructive: true,
       idempotent: true,
     },

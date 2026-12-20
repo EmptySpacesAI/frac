@@ -1,6 +1,6 @@
 # Moving in from other books
 
-An owner can bring a company's accounts and whole history over from QuickBooks
+An owner or an accountant can bring a company's accounts and whole history over from QuickBooks
 Online, QuickBooks Desktop, Xero, Wave or GnuCash: **Chart of accounts → Import
 your books**, then pick where the books are coming from. All of them are read
 into the same shape and written the same way; most of this page is about that,

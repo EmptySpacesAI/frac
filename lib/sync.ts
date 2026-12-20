@@ -6,11 +6,11 @@ import {
   type BrexCashTxn,
   type BrexExpense,
 } from "@/lib/brex";
-import { createJournalEntry, type JournalLineInput } from "@/lib/journal";
+import { createJournalEntry, lockForEdit, type JournalLineInput } from "@/lib/journal";
 import { buildCategorizer, type Categorizer } from "@/lib/categorize";
 import { bookFeedTransaction, bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
 import { merchantKey } from "@/lib/categorize/normalize";
-import { moveDocuments } from "@/lib/documents";
+import { HAS_ATTACHED, moveAttached } from "@/lib/documents";
 import { bankDay } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
@@ -443,6 +443,9 @@ export async function settlePendingCardRows(
     if (stillPending.has(externalId)) continue;
     try {
       await db.$tx(async (tx) => {
+        // Before looking for files and notes: one saved between the look and
+        // the delete went with the row.
+        await lockForEdit(tx, { transactionIds: [prior.id] });
         const lockedThrough = await booksLockedThrough(tx);
         if (isLocked(prior.date, lockedThrough) && !(await settledTwinOf(tx, { ...prior, externalId }))) {
           const today = await companyToday(tx);
@@ -455,8 +458,8 @@ export async function settlePendingCardRows(
           await tx.transaction.update({ where: { id: prior.id }, data: { isIgnored: true } });
           return;
         }
-        const files = await tx.document.count({ where: { transactionId: prior.id } });
-        if (files > 0) {
+        // A receipt, or a note someone left, outlives the pending row.
+        if ((await tx.transaction.count({ where: { id: prior.id, ...HAS_ATTACHED } })) > 0) {
           const twin = await settledTwinOf(tx, { ...prior, externalId });
           if (!twin) {
             await tx.transaction.update({
@@ -468,7 +471,7 @@ export async function settlePendingCardRows(
             }
             return;
           }
-          await moveDocuments(tx, prior.id, twin);
+          await moveAttached(tx, prior.id, twin);
         }
         await tx.transaction.delete({ where: { id: prior.id } });
         if (prior.journalEntryId) {
@@ -481,9 +484,9 @@ export async function settlePendingCardRows(
     }
   }
 
-  // Tombstones from the step above, still holding files: the settled row may
+  // Tombstones from the step above, still holding files or notes: the settled row may
   // have posted since. Give up after 45 days (a declined charge never posts);
-  // the files then stay on the hidden row, recoverable by an operator.
+  // they then stay on the hidden row, recoverable by an operator.
   const orphans = await db.transaction.findMany({
     where: {
       source: "BREX_CARD",
@@ -491,7 +494,7 @@ export async function settlePendingCardRows(
       isIgnored: true,
       journalEntryId: null,
       date: { gte: new Date(now.getTime() - 45 * DAY_MS) },
-      documents: { some: {} },
+      ...HAS_ATTACHED,
     },
     select: { id: true, externalId: true, amountCents: true, date: true, description: true },
   });
@@ -500,7 +503,7 @@ export async function settlePendingCardRows(
       await db.$tx(async (tx) => {
         const twin = await settledTwinOf(tx, { ...orphan, externalId: orphan.externalId ?? "" });
         if (!twin) return;
-        await moveDocuments(tx, orphan.id, twin);
+        await moveAttached(tx, orphan.id, twin);
         await tx.transaction.delete({ where: { id: orphan.id } });
       });
     } catch (err) {

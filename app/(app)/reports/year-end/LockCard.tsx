@@ -27,12 +27,12 @@ import { closeBooks, reopenBooks } from "./actions";
 
 export default function LockCard({
   workspaceId,
-  isOwner,
+  canClose,
   lock,
   suggestedThrough,
 }: {
   workspaceId: string;
-  isOwner: boolean;
+  canClose: boolean;
   lock: { through: Date; since: Date | null; landedSince: number } | null;
   // The last day of the fiscal year the page is showing.
   suggestedThrough: Date;
@@ -81,8 +81,8 @@ export default function LockCard({
             </span>
           </div>
         )}
-        {!isOwner ? (
-          <p className="text-sm text-muted-foreground">An owner can close or reopen the books.</p>
+        {!canClose ? (
+          <p className="text-sm text-muted-foreground">An owner or an accountant can close or reopen the books.</p>
         ) : lock ? (
           <div className="space-y-4">
             {/* Next year's close extends this one; reopening isn't needed for
@@ -188,7 +188,7 @@ function CloseForm({
             <AlertDialogDescription>
               Nothing dated on or before that day can then be re-categorised, split, paired,
               added or deleted. A wrong category is fixed with Reclassify, by an entry dated
-              today; Reverse is for what didn&rsquo;t happen. An owner can reopen them.
+              today; Reverse is for what didn&rsquo;t happen. An owner or an accountant can reopen them.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

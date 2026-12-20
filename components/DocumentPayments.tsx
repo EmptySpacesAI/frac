@@ -20,7 +20,7 @@ import type { Candidate, PaymentRow } from "@/lib/documentPayments";
 import { formatUSD, parseMoneyInput } from "@/lib/money";
 import { formatDate } from "@/lib/period";
 import { runAction } from "@/lib/runAction";
-import { cn } from "@/lib/utils";
+import { cn, notesGo } from "@/lib/utils";
 
 const dollars = (cents: number) => (cents / 100).toFixed(2);
 
@@ -135,7 +135,7 @@ export default function DocumentPayments({
                     confirm={{
                       title: "Take this payment off?",
                       description: p.recorded
-                        ? `You recorded it here, so its transaction for ${formatUSD(p.matchedCents)} is deleted from the books too.`
+                        ? `You recorded it here, so its transaction for ${formatUSD(p.matchedCents)} is deleted from the books too.${notesGo(p.notes)}`
                         : words.stays,
                       yes: "Take it off", destructive: true,
                     }}

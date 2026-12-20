@@ -212,6 +212,8 @@ async function withDatabase() {
     const [p1, p2] = await Promise.all([I.recordPayment(db, pay), I.recordPayment(db, pay)]);
     check("pressed twice, recorded once", p1.ok && p2.ok && (await db.journalEntry.count()) === before + 1 && (await state(d1.id)).state === "paid", [p1, p2]);
     const rec = (await I.invoicePayments(db, d1.id)).find((p) => p.recorded)!;
+    await db.transactionNote.create({ data: { transactionId: rec.transactionId, body: "Paid in cash", who: "Pat", via: "web" } });
+    check("the panel knows of notes that go with it", (await I.invoicePayments(db, d1.id)).find((p) => p.id === rec.id)?.notes === 1);
     check("it is a transaction in the books, filed by what was sold, tax apart", (await filedTo(db, rec.transactionId)) === "2100:3.29 4000:37.06 4010:18.53", await filedTo(db, rec.transactionId));
     refused("nobody else's transaction may go by a reference like its", await addTransaction(db, { direction: "IN", date: ago(3), description: "x", amountCents: 1_00, fundsAccountId: till.id, categoryAccountId: sales.id, clientReference: "invpay:mine" }), /reserved/);
     refused("more than is owed is refused", await I.recordPayment(db, { ...pay, invoiceId: i2.id, amountCents: 999_00, clientReference: "x" }), /still owed/);
@@ -341,7 +343,8 @@ async function withDatabase() {
       check("it names them by their checked address, without its tag, and replies go there", words.includes("pat.lee@alder.example sent you") && mail.reply_to === sender.email && String(mail.from).includes("notify.usefrac.app"));
       const links = [...new Set([...words.matchAll(/https?:\/\/[^\s"'\\<]+/g)].map((m) => m[0]))];
       check("its one link is the invoice's page", links.length === 1 && links[0] === `https://app.example/i/${await L.invoiceLinkToken(db, bait.id)}`, links);
-      ok(await E.emailInvoice(db, d1.id, sender, "https://app.example"));
+      ok(await E.emailInvoice(db, d1.id, { userId: "u4", email: "jane.m.roe@acme-tools.example" }, "https://app.example"));
+      check("a sender at a hyphenated domain is named: 'Someone' wants money reads as a scam", JSON.stringify(sent[1]).includes("jane.m.roe@acme-tools.example sent you"), sent[1]);
       check("a plain number is in the subject", sent[1].subject === "Invoice INV-0001 for $158.88", sent[1]);
       const odd = { userId: "u2", email: "me@call-us-now-on-555-0100.example" };
       ok(await E.emailInvoice(db, d1.id, odd, "https://app.example"));

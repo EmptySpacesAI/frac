@@ -1,18 +1,19 @@
 # Workspaces and row-level security
 
 A **workspace** is one company's books. `Workspace`, `Membership` (user ↔ workspace,
-role `OWNER` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
+role `OWNER` | `ACCOUNTANT` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
 `Account`, `JournalEntry`, `JournalLine`, `Transaction`, `CategoryRule`, `Document`,
-`DocumentContent`, `ActivityEvent`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`,
+`DocumentContent`, `TransactionNote`, `ActivityEvent`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`,
 `FixedAsset`, `MileageTrip`, `RecurringEntry`, `RecurringLine`, `HomeOffice`, `AiSuggestion`, `AiUsage`, `WorkspaceSettings` (the
 bank tokens) — has a `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
 
-Roles are enforced in `lib/auth/workspace.ts` — `requireRenderedOwner`, and
-`requireEditor` for anything that changes the books — and, for assistants, by each MCP
-tool's kind (`lib/mcp/shared.ts`: owner tools, and a viewer's token is read-only) and in
-`lib/apiTokens.ts` (an owner sees every member's connections). Owners rename the
-company, manage the team, connect and disconnect banks, turn AI on or off, and close or
-reopen the books.
+Roles are defined in `lib/roles.ts` and enforced in `lib/auth/workspace.ts` —
+`requireRenderedOwner`, `requireRenderedCloser`, and `requireEditor` for anything that
+changes the books — and, for assistants, by each MCP tool's kind (`lib/mcp/shared.ts`:
+the closing tools, and a viewer's token is read-only) and in `lib/apiTokens.ts` (an owner
+sees every member's connections). Owners rename the company, manage the team,
+connect and disconnect banks, turn AI on or off, and download the 1099 file. Closing and
+reopening the books, and moving books in from another tool, are theirs and an accountant's.
 Everything in the books themselves — categorising, matching, adding, syncing — is every
 member's; a viewer reads them and changes nothing.
 
@@ -100,19 +101,30 @@ invitation, connecting an assistant) sends them to `/login`, and a real session 
 wins over the cookie. The company's owner is a disabled placeholder at an address nobody
 has. `verify:demo` covers the data, and `verify:auth` what a visitor can and can't reach.
 
+## One person, several companies
+
+Someone in two or more companies gets a **Clients** page (`/clients`, first in the sidebar),
+for an accountant keeping the books of several: what each has to review, when its banks last
+synced or which one has a problem, and the date it is closed through, with one click into
+each. `clientCompanies` (`lib/clients.ts`) reads the person's own memberships and then asks
+each company through its own `workspaceDb`, three at a time, so no query spans two companies.
+`verify:team` covers it.
+
 ## Managing workspaces
 
 Self-serve, in the UI ("company" there; "workspace" in the code): a new sign-in
 creates one on `/welcome` (or joins one they were invited to), the sidebar switcher
 adds another (`/companies/new`, at most 10 per creator), and **Team** invites and
-removes people, changes their role, and lets anyone leave. **View only** (`VIEWER`) is
-for a CPA or an advisor: every page and download but the 1099 file (whole taxpayer
-numbers: an owner's alone), no change — server actions call
-`requireEditor()` or a `requireRendered*` helper, which refuse a viewer; uploads refuse
-too; and a viewer's API or OAuth token only ever reads, whatever it was made with. Only an `OWNER` can
+removes people, changes their role, and lets anyone leave. **Accountant**
+(`ACCOUNTANT`) is for a CPA or a bookkeeper: a member who also closes and reopens the
+books. **View only** (`VIEWER`) is for an advisor or a board member: every page and
+download but the 1099 file (whole taxpayer numbers: an owner's alone), no change — server actions call `requireEditor()` or a `requireRendered*`
+helper, which refuse a viewer; uploads refuse too; and a viewer's API or OAuth token only
+ever reads, whatever it was made with. Only an `OWNER` can
 manage the company and its team, and the last owner can't be removed, demoted or
 leave — they delete the company instead (Settings → General → Delete company, with
-its name typed back; `deleteWorkspace` in `lib/workspaces.ts`). Anyone can delete their
+its name typed back; `deleteWorkspace` in `lib/workspaces.ts`). When an owner is removed,
+leaves or stops being one, the invitations they sent and nobody has accepted are withdrawn. Anyone can delete their
 own account from the user menu (email typed back; refused while they're a company's only
 owner — `deleteUserAccount`), and Year-end downloads everything since the books began as
 one ZIP (`year=all`). The CLI does the same things for support, plus disabling a user
@@ -123,7 +135,7 @@ runs from the `migrate` image, however the host runs a one-off command
 ```bash
 pnpm workspace list
 pnpm workspace create acme "Acme Inc" founder@acme.com   # seeds the default chart
-pnpm workspace add-member acme teammate@acme.com [--owner | --viewer]
+pnpm workspace add-member acme teammate@acme.com [--owner | --accountant | --viewer]
 pnpm workspace remove-member acme teammate@acme.com     # or withdraws their invitation
 pnpm workspace disable someone@acme.com                 # every workspace, every session
 pnpm workspace enable someone@acme.com

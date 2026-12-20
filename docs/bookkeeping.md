@@ -243,7 +243,7 @@ chart from it; `pnpm run verify:company` holds all of it.
   to nothing that still carries USD (the rates it moved at) — each booked to `4950`
   in one click (`bookResidual`, `book_fx_residual`); plus notes for the CPA (owed to
   founders, opening balance equity).
-- **Closing the books** (Reports → Year-end). An owner closes them through a
+- **Closing the books** (Reports → Year-end). An owner or an accountant closes them through a
   date (`WorkspaceSettings.booksLockedThrough`, `lib/lock.ts`) — yesterday at the
   latest, so today stays open for corrections; after that every action that changes
   a booked amount dated inside the closed period refuses — re-categorise, split,
@@ -401,11 +401,11 @@ files in, open them, remove them. An assistant does the same with
   the paperwork must outlive that. Attaching is allowed in a closed period (adding
   support changes no number); removing is refused there.
 - **It follows the transaction when the row on screen changes.** A pending card
-  charge settles under a new id, so the sync moves its files to the settled row
+  charge settles under a new id, so the sync moves its files and notes to the settled row
   (Brex's expense id when the card row carries one, else the same merchant within
   30 % of the amount — a tip or a hotel hold changes it); until that row posts, the
   pending row stays hidden without an entry, holding them, for up to 45 days.
-  Pairing a transfer moves the hidden half's files to the visible one. Deleting a
+  Pairing a transfer moves the hidden half's files and notes to the visible one. Deleting a
   hand-added transaction is refused while it has files — the row and its files
   would go together.
 - **In Postgres, two tables**: `Document` (name, type, size, SHA-256, who) and
@@ -419,3 +419,18 @@ files in, open them, remove them. An assistant does the same with
 
 `verify:rls` checks that one workspace's paperwork is invisible to another and
 can't be attached across; `verify:mcp` checks the tools.
+
+## Notes
+
+The speech bubble on a Transactions row is a thread about it: an accountant asks what a
+charge was for, the owner answers there, and the latest line shows under the description.
+`lib/notes.ts` has the rules, `verify:notes` checks them:
+
+- Anyone but a viewer writes one; everyone in the company reads them. Its author can delete a
+  note, and an owner anyone's.
+- A note changes no figure, so a closed period takes them.
+- They follow the transaction as its paperwork does. Deleting a hand-added transaction
+  deletes its notes, which the dialog says first.
+- Text is up to 2,000 characters, shown as typed and never as markup. No report or export
+  carries a note, and neither does the app's own AI ([AI](ai.md)). An assistant connected over MCP reads
+  them with `list_transaction_notes`, as data and not instructions.

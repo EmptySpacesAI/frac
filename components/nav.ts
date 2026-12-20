@@ -5,6 +5,7 @@ import {
   Bot,
   CalendarCheck,
   Boxes,
+  Building2,
   FileText,
   ReceiptText,
   Hourglass,
@@ -181,11 +182,27 @@ const ASK: NavItem = {
   keywords: ["ai", "chat", "question", "claude", "assistant"],
 };
 
-/** The groups above Settings, with Ask under Overview where there is a chat to ask. */
-export function navFor(asks: boolean): typeof NAV {
-  if (!asks) return NAV;
-  const [{ items: [overview, ...rest] }, ...reports] = NAV;
-  return [{ items: [overview, ASK, ...rest] }, ...reports];
+// Every company at once. Not in NAV: it is there only for someone in two or
+// more (navFor), and first, being above any one company.
+const CLIENTS: NavItem = {
+  href: "/clients",
+  label: "Clients",
+  icon: Building2,
+  keywords: ["companies", "switch company", "all companies", "practice", "accountant"],
+};
+
+/** Which of the pages not everyone has are theirs. */
+export type NavExtras = {
+  /** There is a chat to ask: AI is on here. */
+  asks: boolean;
+  /** They belong to two or more companies. */
+  clients: boolean;
+};
+
+/** The groups above Settings: Clients first, and Ask under Overview, for whoever has them. */
+export function navFor({ asks, clients }: NavExtras): typeof NAV {
+  const [{ items: [overview, ...rest] }, ...groups] = NAV;
+  return [{ items: [...(clients ? [CLIENTS] : []), overview, ...(asks ? [ASK] : []), ...rest] }, ...groups];
 }
 
 // The Settings group, pinned to the bottom of the sidebar: what the books are
@@ -234,7 +251,7 @@ const OTHER_PAGES: Array<{ href: string; label: string }> = [
   { href: "/companies/new", label: "New company" },
 ];
 
-const ALL_PAGES = [...NAV.flatMap((g) => g.items), ...NAV_FOOTER, ...OTHER_PAGES, ASK];
+const ALL_PAGES = [...NAV.flatMap((g) => g.items), ...NAV_FOOTER, ...OTHER_PAGES, ASK, CLIENTS];
 
 function matches(href: string, pathname: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(href + "/");

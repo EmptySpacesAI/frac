@@ -12,3 +12,9 @@ export function initials(name: string): string {
       .join("") || "?"
   );
 }
+
+/** For a dialog that deletes a transaction: what becomes of the notes on it, or nothing. */
+export function notesGo(count: number): string {
+  if (count === 0) return "";
+  return count === 1 ? " The note someone left on it goes with it." : ` The ${count} notes people left on it go with it.`;
+}

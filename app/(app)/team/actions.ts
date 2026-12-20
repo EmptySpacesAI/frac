@@ -6,22 +6,20 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { requireRenderedOwner, requireRenderedWorkspace, WORKSPACE_COOKIE } from "@/lib/auth/workspace";
 import { originFromHeaders } from "@/lib/auth/constants";
-import { addMember, INVITATION_DAYS, removeMember, setMemberRole } from "@/lib/workspaces";
-import { BRAND } from "@/lib/brand";
+import { inviteByEmail } from "@/lib/invite";
+import { removeMember, setMemberRole } from "@/lib/workspaces";
 import { noteWeb } from "@/lib/activity";
+import { ROLE_WORDS, ROLES } from "@/lib/roles";
 import { systemDb } from "@/lib/db";
 
 type Result = { ok: true; message: string } | { ok: false; error: string };
 
-const ROLE_WORDS = { OWNER: "an owner", MEMBER: "a member", VIEWER: "view-only" } as const;
-
-// Owners manage who is in the company (lib/auth/workspace.ts →
-// requireRenderedOwner is also what gates renaming it, the bank connections
-// and closing the books). Letting any member add or remove anyone else, or
-// the last owner, would make the role meaningless.
+// Owners manage who is in the company; an accountant doesn't (lib/roles.ts).
+// Letting any member add or remove anyone else, or the last owner, would make
+// the role meaningless.
 const requireOwner = (workspaceId: string) => requireRenderedOwner(workspaceId);
 
-const Role = z.enum(["OWNER", "MEMBER", "VIEWER"]);
+const Role = z.enum(ROLES);
 const InviteInput = z.object({
   email: z.string().trim().toLowerCase().email(),
   role: Role,
@@ -35,22 +33,17 @@ export async function inviteTeammate(workspaceId: string, raw: unknown): Promise
   const { email, role } = parsed.data;
   if (email === ws.ctx.session.email) return { ok: false, error: "That's you." };
 
-  // A member's address typed again changes nothing: it logged a role change
-  // that hadn't happened, or quietly demoted them. Their row has the role picker.
-  const grant = await addMember(workspaceId, email, role, ws.ctx.userId, "leave");
-  if (grant !== "invited") {
-    return { ok: false, error: `${email} is already a member. Change their role on their row above.` };
-  }
+  const r = await inviteByEmail({
+    workspace: ws.ctx.workspace,
+    email,
+    role,
+    inviter: { userId: ws.ctx.userId, email: ws.ctx.session.email },
+    origin: originFromHeaders(await headers()),
+  });
+  if (!r.ok) return r;
   revalidatePath("/team");
   await noteWeb(ws.ctx, "Invited someone", `${email} as ${ROLE_WORDS[role]}`);
-  // Frac sends no invitation email, so say who has to tell them, and where to go (S19).
-  // One message whether or not that address has an account — the difference
-  // would tell an inviter who uses Frac (M32).
-  const where = originFromHeaders(await headers()).replace(/^https?:\/\//, "");
-  return {
-    ok: true,
-    message: `Invited ${email}. ${BRAND.name} doesn't email them — tell them to sign in at ${where} with that address within ${INVITATION_DAYS} days to join ${ws.ctx.workspace.name}.`,
-  };
+  return r;
 }
 
 export async function removeTeammate(workspaceId: string, rawEmail: unknown): Promise<Result> {
