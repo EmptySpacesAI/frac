@@ -2,6 +2,7 @@ import type { TenantDb } from "@/lib/db";
 import type { TaxCategory } from "@/lib/taxForms";
 import type { AccountType } from "@/lib/types";
 import { CASH_ON_HAND_CODE, isRevenueCode, isWiseAccountCode } from "@/lib/accounts";
+import { TOOL_REFERENCE_PREFIX } from "@/lib/ownEntries";
 import { toolPrefix, type Slot } from "@/lib/tools/read";
 import type { ToolDef, ToolKind } from "@/lib/tools/formats";
 
@@ -177,6 +178,23 @@ export async function clearingAccountOf(db: TenantDb, tool: ToolDef): Promise<{ 
     select: { account: { select: { id: true, code: true, name: true } } },
   });
   return line?.account ?? null;
+}
+
+/**
+ * Which of `accountIds` a tool's imports clear through now. Money filed there
+ * paid out sales, or pay, that the import has already counted.
+ */
+export async function clearingAmong(db: TenantDb, accountIds: string[]): Promise<Set<string>> {
+  if (accountIds.length === 0) return new Set();
+  const rows = await db.journalLine.groupBy({
+    by: ["accountId"],
+    where: {
+      accountId: { in: [...new Set(accountIds)] },
+      memo: { in: [LINE.sales.clearing!, LINE.payroll.clearing!] },
+      journalEntry: { clientReference: { startsWith: TOOL_REFERENCE_PREFIX }, reversedBy: { is: null } },
+    },
+  });
+  return new Set(rows.map((r) => r.accountId));
 }
 
 /**

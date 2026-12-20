@@ -84,6 +84,7 @@ CREATE TABLE "InvoicePayment" (
     "invoiceId" TEXT NOT NULL,
     "transactionId" TEXT NOT NULL,
     "amountCents" BIGINT NOT NULL,
+    "feeCents" BIGINT NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "InvoicePayment_pkey" PRIMARY KEY ("id")
@@ -126,7 +127,7 @@ ALTER TABLE "InvoiceLink" ADD CONSTRAINT "InvoiceLink_workspaceId_invoiceId_fkey
 ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_status_check" CHECK ("status" IN ('DRAFT', 'ISSUED', 'VOID'));
 ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_total_check" CHECK ("subtotalCents" >= 0 AND "taxCents" >= 0 AND "totalCents" = "subtotalCents" + "taxCents");
 ALTER TABLE "InvoiceLine" ADD CONSTRAINT "InvoiceLine_amount_check" CHECK ("quantityMilli" > 0 AND "unitPriceCents" >= 0 AND "amountCents" >= 0);
-ALTER TABLE "InvoicePayment" ADD CONSTRAINT "InvoicePayment_amount_check" CHECK ("amountCents" > 0);
+ALTER TABLE "InvoicePayment" ADD CONSTRAINT "InvoicePayment_amount_check" CHECK ("amountCents" > 0 AND "feeCents" >= 0);
 
 -- Row-level security, as on every ledger table (ENABLE, never FORCE).
 ALTER TABLE "Customer" ENABLE ROW LEVEL SECURITY;

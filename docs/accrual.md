@@ -23,6 +23,7 @@ nothing needs reversing at the end of a month and the cash figures can't move. W
 | Money comes before its invoice | It is owed to the customer until the invoice's date |
 | Money goes before its bill | It is prepaid until the bill's date |
 | A matched payment is later reversed | It was paid until that day, and is owed again from it |
+| It is paid by a payout on a [tool's clearing account](imports.md) | The imported sale is the income. The invoice's own comes off the day the payout arrives, so until then both count |
 
 Each is put on two accounts at once, so an accrual statement balances whatever the
 documents say. The four rows only accrual has (Receivable on invoices, Payable on bills,

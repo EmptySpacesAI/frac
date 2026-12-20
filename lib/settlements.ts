@@ -3,6 +3,7 @@ import { categorySide, DUE_TO_FOUNDERS_CODE, pickBankLine } from "@/lib/accounts
 import { CARD_PAYMENT_CODES } from "@/lib/categorize/decide";
 import { apportion, type Share } from "@/lib/documentMath";
 import { moneyWentOut } from "@/lib/feedSigns";
+import { clearingAmong } from "@/lib/tools/accounts";
 
 // Which bank money paid which invoice or bill, and how much of it counts.
 //
@@ -63,6 +64,15 @@ export type PayingTransaction = {
   journalEntry: { id: string; date: Date; reversedBy: { id: string; date: Date } | null; lines: PayingLine[] } | null;
 };
 
+/**
+ * What a processor kept of a payment before paying it out. A $100 sale whose
+ * file was imported is in the books whole, with its $3 fee, and the $97
+ * payout only clears what the processor held: so the $97 pays the $100, and
+ * books nothing. Off a clearing account nothing has booked the fee, so it
+ * doesn't count, and the invoice owes it again.
+ */
+type Fee = { cents: number; counts: boolean };
+
 /** IN pays an invoice, OUT pays a bill. */
 export type Way = "IN" | "OUT";
 
@@ -93,9 +103,12 @@ export type Settlement = {
   transaction: PayingTransaction;
   /** The day the money moved, as booked. */
   date: Date;
-  /** What was matched, and what of it counts now. */
+  /** What was matched, and what of it counts now. Both with the fee. */
   matchedCents: number;
   amountCents: number;
+  /** What it uses of the bank's money: `amountCents` without the fee. */
+  bankCents: number;
+  fee: Fee;
   /** The lines of the transaction it takes that from, for the accrual view. */
   takes: Array<{ lineId: string; accountId: string; amountCents: number }>;
 };
@@ -104,6 +117,7 @@ type PaymentRow = {
   id: string;
   documentId: string;
   amountCents: number;
+  fee?: Fee;
   transaction: PayingTransaction;
   /** On a void document. It takes nothing, and leaves the money to the others. */
   void?: boolean;
@@ -147,13 +161,19 @@ export function settle(rows: PaymentRow[], way: Way, sharesOf: (documentId: stri
     for (const s of apportion(shares, 0, want)) takeFrom(lines.filter((l) => l.accountId === s.accountId), s.amountCents);
     takeFrom(lines.filter((l) => own.has(l.accountId)), want);
     takeFrom(lines, want);
+    const bankCents = takes.reduce((n, t) => n + t.amountCents, 0);
+    const fee = p.fee ?? { cents: 0, counts: false };
+    // Beside what it took, not out of what is left of the deposit.
+    if (fee.counts && takes.length > 0) takes[takes.length - 1].amountCents += fee.cents;
     return {
       paymentId: p.id,
       documentId: p.documentId,
       transaction: p.transaction,
       date: p.transaction.journalEntry?.date ?? p.transaction.date,
-      matchedCents: p.amountCents,
+      matchedCents: p.amountCents + fee.cents,
       amountCents: takes.reduce((n, t) => n + t.amountCents, 0),
+      bankCents,
+      fee,
       takes,
     };
   });
@@ -172,14 +192,27 @@ export async function invoiceSettlements(db: TenantDb, invoiceIds?: string[]): P
     select: {
       id: true,
       amountCents: true,
+      feeCents: true,
       invoiceId: true,
       invoice: { select: { status: true, taxAccountId: true, taxCents: true, lines: { select: { accountId: true, amountCents: true } } } },
       transaction: { select: PAYING_TRANSACTION },
     },
   });
   const shares = new Map(rows.map((r) => [r.invoiceId, invoiceShares(r.invoice)]));
+  const categories = (t: PayingTransaction) => {
+    const lines = t.journalEntry?.lines ?? [];
+    return categorySide(lines, pickBankLine(t.source, lines, t.amountCents)).map((l) => l.accountId);
+  };
+  const clearing = await clearingAmong(db, rows.filter((r) => r.feeCents > 0).flatMap((r) => categories(r.transaction)));
   const all = settle(
-    rows.map((r) => ({ id: r.id, documentId: r.invoiceId, amountCents: r.amountCents, transaction: r.transaction, void: r.invoice.status === "VOID" })),
+    rows.map((r) => ({
+      id: r.id,
+      documentId: r.invoiceId,
+      amountCents: r.amountCents,
+      fee: { cents: r.feeCents, counts: r.feeCents > 0 && categories(r.transaction).every((a) => clearing.has(a)) },
+      transaction: r.transaction,
+      void: r.invoice.status === "VOID",
+    })),
     "IN",
     (id) => shares.get(id)
   );

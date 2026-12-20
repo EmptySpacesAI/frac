@@ -1079,6 +1079,8 @@ model InvoicePayment {
   invoiceId     String
   transactionId String
   amountCents   BigInt
+  /// What the processor kept of it, on a payout whose sales were imported (lib/settlements.ts).
+  feeCents      BigInt   @default(0)
   createdAt     DateTime @default(now())
 
   workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)

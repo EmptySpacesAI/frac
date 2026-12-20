@@ -27,7 +27,11 @@ deposit as it is now:
 **File the deposit by this invoice's lines** moves the deposit to the accounts the
 invoice was sold under, with the sales tax set apart. It is ticked for you when the
 deposit is still uncategorized, or when the invoice has sales tax and the deposit
-doesn't.
+doesn't. A payout on the clearing account of a tool whose sales are
+[imported](imports.md) can pay an invoice, but can't be filed by its lines: the import
+has the sale already. When that payout is short because the processor kept its
+fee, tick that the rest is the fee: the import has the fee too, so the invoice is paid in
+full and nothing is booked. Remove the import, and the invoice owes the fee again.
 
 **Record a payment** is for money no connected bank will show: cash, or a check into an
 account Frac doesn't see. It is the one thing on an invoice that does write to the books,

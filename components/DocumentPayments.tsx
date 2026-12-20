@@ -74,7 +74,7 @@ type Answer<T> = Promise<({ ok: true } & T) | { ok: false; error: string }>;
 /** The server actions of the page it is on. */
 export type PaymentActions = {
   search: (raw: { documentId: string; search: string }) => Answer<{ candidates: Candidate[] }>;
-  match: (raw: { documentId: string; transactionId: string; amountCents: number; refile: boolean }) => Answer<{ amountCents: number; openCents: number }>;
+  match: (raw: { documentId: string; transactionId: string; amountCents: number; feeCents?: number; refile: boolean }) => Answer<{ amountCents: number; openCents: number }>;
   record: (raw: { documentId: string; date: string; amountCents: number; fundsAccountId: string; clientReference: string }) => Answer<{ openCents: number }>;
   remove: (paymentId: string) => Answer<{ deletedTransaction: boolean }>;
 };
@@ -118,6 +118,9 @@ export default function DocumentPayments({
                     {formatDate(p.date)} ·{" "}
                     <Link href={`/transactions?q=${encodeURIComponent(p.description)}`} className="hover:underline">{p.description}</Link>
                   </p>
+                  {p.feeCents > 0 && (
+                    <p className="text-xs text-muted-foreground">{formatUSD(p.amountCents - p.feeCents)} paid out, after a {formatUSD(p.feeCents)} fee.</p>
+                  )}
                   {p.amountCents < p.matchedCents && (
                     <p className="text-xs text-warning">
                       {p.amountCents === 0
@@ -179,6 +182,7 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
   const [picked, setPicked] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
   const [refile, setRefile] = useState(false);
+  const [fee, setFee] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const [search, setSearch] = useState("");
@@ -187,6 +191,8 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
   const [searching, startSearch] = useTransition();
   const shown = found ?? listed;
   const chosen = shown.find((d) => d.id === picked);
+  // The whole of a payout, and still short of what is owed: the processor may have kept the rest.
+  const keptCents = chosen?.imported && parseMoneyInput(amount) === chosen.availableCents ? openCents - chosen.availableCents : 0;
 
   function look() {
     if (searching || pending) return;
@@ -204,6 +210,7 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
     setPicked(d.id);
     setAmount(dollars(Math.min(openCents, d.availableCents)));
     setRefile(d.refile === "suggest");
+    setFee(false);
     setError(null);
   }
 
@@ -214,7 +221,7 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
     if (!amountCents) return setError("Enter an amount like 1,234.50.");
     setError(null);
     start(async () => {
-      const r = await runAction(() => actions.match({ documentId, transactionId: chosen.id, amountCents, refile: refile && chosen.refile !== "no" }), { quiet: true });
+      const r = await runAction(() => actions.match({ documentId, transactionId: chosen.id, amountCents, ...(fee && keptCents > 0 ? { feeCents: keptCents } : {}), refile: refile && chosen.refile !== "no" }), { quiet: true });
       if (!r.ok) return setError(r.error);
       setOpen(false);
       toast.success(r.openCents === 0 ? "Paid in full" : `${formatUSD(r.openCents)} still owed`);
@@ -297,6 +304,17 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
             {chosen && (
               <>
                 <AmountField id="match-amount" value={amount} onChange={setAmount} help={words.part} />
+                {keptCents > 0 && (
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" checked={fee} onChange={(e) => setFee(e.target.checked)} className="mt-1 accent-foreground" />
+                    <span>
+                      The other {formatUSD(keptCents)} is the fee that was kept
+                      <span className="block text-xs text-muted-foreground">
+                        Pays the invoice in full. The sale and the fee are in your books already, from the file you imported.
+                      </span>
+                    </span>
+                  </label>
+                )}
                 {chosen.refile !== "no" && (
                   <label className="flex items-start gap-2 text-sm">
                     <input type="checkbox" checked={refile} onChange={(e) => setRefile(e.target.checked)} className="mt-1 accent-foreground" />

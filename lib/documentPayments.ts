@@ -12,6 +12,7 @@ import { likeText } from "@/lib/search";
 import { Refused, fail } from "@/lib/result";
 import { paidByDocument, payableLines, PAYING_TRANSACTION, type Settlement, type Way } from "@/lib/settlements";
 import { simplefinFeeds } from "@/lib/syncSimplefin";
+import { clearingAmong } from "@/lib/tools/accounts";
 
 // Paying an invoice or a bill: the same rules both ways round. Either points
 // at bank money the books already have (matchPayment, which books nothing) or
@@ -43,7 +44,7 @@ export type DocumentKind = {
   /** The documents each of these transactions pays. */
   paidBy(db: TenantDb, transactionIds: string[]): Promise<string[]>;
   notPaying(id: string): Prisma.TransactionWhereInput;
-  add(tx: TenantDb, id: string, transactionId: string, amountCents: number): Promise<string>;
+  add(tx: TenantDb, id: string, transactionId: string, amountCents: number, feeCents: number): Promise<string>;
   transactionOf(db: TenantDb, paymentId: string): Promise<string | null>;
   remove(tx: TenantDb, paymentId: string): Promise<void>;
 };
@@ -75,12 +76,14 @@ async function refile(k: DocumentKind, tx: TenantDb, transactionId: string, take
  * Says bank money in the books paid a document, or `amountCents` of it. Books
  * nothing: it was filed when the bank sent it, and stays the one record of
  * the money. `refile` also moves it to the accounts the document is booked to,
- * for a row nobody had categorised, or one that holds sales tax.
+ * for a row nobody had categorised, or one that holds sales tax. `feeCents`:
+ * what the processor kept, for a payout whose sales were imported, so that
+ * the rest of the invoice isn't owed for ever (lib/settlements.ts).
  */
 export async function matchPayment(
   k: DocumentKind,
   db: WorkspaceDb,
-  input: { documentId: string; transactionId: string; amountCents?: number; refile?: boolean }
+  input: { documentId: string; transactionId: string; amountCents?: number; feeCents?: number; refile?: boolean }
 ): Promise<{ ok: true; amountCents: number; openCents: number } | { ok: false; error: string }> {
   try {
     return await db.$tx(async (tx) => {
@@ -105,19 +108,34 @@ export async function matchPayment(
       const settled = await k.settlements(tx, [doc.id, ...others]);
       const open = doc.totalCents - (paidByDocument(settled).get(doc.id) ?? 0);
       if (open <= 0) throw new Refused("It's already paid in full.");
-      const available = lines.reduce((s, l) => s + l.amountCents, 0) - settled.filter((s) => s.transaction.id === t.id).reduce((n, s) => n + s.amountCents, 0);
+      const available = lines.reduce((s, l) => s + l.amountCents, 0) - settled.filter((s) => s.transaction.id === t.id).reduce((n, s) => n + s.bankCents, 0);
       if (available <= 0) throw new Refused(`All of that ${k.money} is already matched to other ${k.noun}s.`);
       const amountCents = input.amountCents ?? Math.min(open, available);
       if (!Number.isInteger(amountCents) || amountCents <= 0) throw new Refused("Enter an amount above zero.");
       if (amountCents > open) throw new Refused(`Only ${formatUSD(open)} of it is still owed.`);
       if (amountCents > available) throw new Refused(`Only ${formatUSD(available)} of that ${k.money} is left to match.`);
-      if (input.refile) await refuseArchived(k, tx, doc.shares);
-      const made = await k.add(tx, doc.id, t.id, amountCents);
+      const feeCents = input.feeCents ?? 0;
+      const clearing = input.refile || feeCents !== 0 ? await clearingAmong(tx, lines.map((l) => l.accountId)) : new Set<string>();
+      if (feeCents !== 0) {
+        if (!Number.isInteger(feeCents) || feeCents < 0) throw new Refused("A fee is an amount above zero.");
+        if (k.way !== "IN" || !lines.every((l) => clearing.has(l.accountId))) {
+          throw new Refused("Only a payout whose sales were imported can have had a fee kept from it: the import is what put the fee in the books. Split this deposit into the sale and the fee instead.");
+        }
+        if (amountCents < available) throw new Refused(`${formatUSD(available)} of that deposit is free, so nothing was kept from it. Match more of it first.`);
+        if (amountCents + feeCents > open) throw new Refused(`Only ${formatUSD(open)} of it is still owed, the fee included.`);
+      }
+      if (input.refile) {
+        await refuseArchived(k, tx, doc.shares);
+        if (clearing.size > 0) {
+          throw new Refused(`That ${k.money} is on the clearing account of a tool whose file was imported, which already counted it. Match it without filing it by this ${k.noun}'s lines.`);
+        }
+      }
+      const made = await k.add(tx, doc.id, t.id, amountCents, feeCents);
       if (input.refile) {
         const mine = (await k.settlements(tx, [doc.id])).find((s) => s.paymentId === made)!;
         await refile(k, tx, t.id, mine.takes, apportion(doc.shares, doc.totalCents - open, amountCents));
       }
-      return { ok: true as const, amountCents, openCents: open - amountCents };
+      return { ok: true as const, amountCents, openCents: open - amountCents - feeCents };
     });
   } catch (e) {
     return fail(e);
@@ -160,13 +178,16 @@ export async function recordPayment(
         parts: apportion(doc.shares, paid, input.amountCents),
         clientReference,
       });
-      await k.add(tx, doc.id, transactionId, input.amountCents);
+      await k.add(tx, doc.id, transactionId, input.amountCents, 0);
       return { ok: true as const, openCents: open - input.amountCents };
     });
   } catch (e) {
     return fail(e);
   }
 }
+
+/** A payment whose money moved in closed books, whose accrual figures have it. */
+export const paidInClosed = (lockedThrough: Date) => ({ transaction: { journalEntry: { date: { lte: lockedThrough } } } });
 
 /** A bank whose own feed will bring this money in: typing it in as well books it twice. */
 async function refuseFedBank(k: DocumentKind, tx: TenantDb, accountId: string): Promise<void> {
@@ -222,6 +243,8 @@ export type Candidate = {
   exact: boolean;
   /** Whether it can be filed by the document's own accounts, and whether that would change anything. */
   refile: "no" | "offer" | "suggest";
+  /** On the clearing account of a tool whose sales were imported: what is missing from it can be the fee it kept. */
+  imported: boolean;
 };
 
 const CANDIDATES_READ = 400;
@@ -260,14 +283,16 @@ export async function candidatesFor(k: DocumentKind, db: TenantDb, documentId: s
   const rows = [...new Map([...exact, ...newest].map((t) => [t.id, t])).values()];
   const used = new Map<string, number>();
   for (const s of await k.settlements(db, await k.paidBy(db, rows.map((t) => t.id)))) {
-    used.set(s.transaction.id, (used.get(s.transaction.id) ?? 0) + s.amountCents);
+    used.set(s.transaction.id, (used.get(s.transaction.id) ?? 0) + s.bankCents);
   }
   const names = new Map((await db.account.findMany({ select: { id: true, code: true, name: true } })).map((a) => [a.id, a]));
   const own = new Set(doc.shares.map((s) => s.accountId));
+  const payable = new Map(rows.map((t) => [t.id, payableLines(t, k.way)]));
+  const clearing = await clearingAmong(db, [...payable.values()].flatMap((lines) => lines.map((l) => l.accountId)));
   const out: Candidate[] = [];
   for (const t of rows) {
     if (isLocked(t.journalEntry!.date, lockedThrough)) continue;
-    const lines = payableLines(t, k.way);
+    const lines = payable.get(t.id)!;
     const availableCents = lines.reduce((s, l) => s + l.amountCents, 0) - (used.get(t.id) ?? 0);
     if (availableCents <= 0) continue;
     // A split can only replace categories that are all on one side.
@@ -275,6 +300,8 @@ export async function candidatesFor(k: DocumentKind, db: TenantDb, documentId: s
     const filed = own.size === 1 && lines.every((l) => own.has(l.accountId));
     const undecided = lines.some((l) => UNCATEGORIZED_CODES.has(names.get(l.accountId)?.code ?? ""));
     const missing = doc.apart.some((id) => !lines.some((l) => l.accountId === id));
+    // A payout whose sales were imported: filed as sales, they would be in the books twice.
+    const imported = lines.some((l) => clearing.has(l.accountId));
     out.push({
       id: t.id,
       date: t.date,
@@ -282,7 +309,8 @@ export async function candidatesFor(k: DocumentKind, db: TenantDb, documentId: s
       availableCents,
       accounts: [...new Set(lines.map((l) => `${names.get(l.accountId)?.code} ${names.get(l.accountId)?.name}`))],
       exact: availableCents === open,
-      refile: otherSide || filed ? "no" : undecided || missing ? "suggest" : "offer",
+      refile: otherSide || filed || imported ? "no" : undecided || missing ? "suggest" : "offer",
+      imported: lines.every((l) => clearing.has(l.accountId)),
     });
   }
   return out.sort((a, b) => Number(b.exact) - Number(a.exact)).slice(0, CANDIDATES_SHOWN);
@@ -296,6 +324,8 @@ export type PaymentRow = {
   matchedCents: number;
   /** Less than was matched when the transaction changed since; nothing when it no longer counts. */
   amountCents: number;
+  /** Of that, what the processor kept. */
+  feeCents: number;
   recorded: boolean;
   locked: boolean;
 };
@@ -308,7 +338,7 @@ export async function paymentsOn(k: DocumentKind, db: TenantDb, id: string): Pro
   );
   return settled.map((s) => ({
     id: s.paymentId, transactionId: s.transaction.id, date: s.date, description: s.transaction.description,
-    matchedCents: s.matchedCents, amountCents: s.amountCents,
+    matchedCents: s.matchedCents, amountCents: s.amountCents, feeCents: s.amountCents - s.bankCents,
     recorded: s.transaction.source === "MANUAL" && recorded.has(s.transaction.journalEntry?.id ?? ""),
     locked: isLocked(s.date, lockedThrough),
   }));

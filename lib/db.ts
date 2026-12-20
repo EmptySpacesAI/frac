@@ -55,6 +55,7 @@ function makeClient() {
       },
       invoicePayment: {
         amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
+        feeCents: { needs: { feeCents: true }, compute: (p) => Number(p.feeCents) },
       },
       bill: {
         totalCents: { needs: { totalCents: true }, compute: (b) => Number(b.totalCents) },

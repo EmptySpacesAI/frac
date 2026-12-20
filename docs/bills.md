@@ -30,7 +30,8 @@ A line can also bring an item into [stock](inventory.md): say which, and how man
   typed in twice is a bill paid twice.
 - A bill can be changed while its day is open, but not below what has been paid.
 - With nothing paid on it, it can be deleted. Dated in a closed period it is voided
-  instead: it stays listed, and comes off the accrual reports on the day you void it.
+  instead: it stays listed, and comes off the accrual reports on the day you void it. One
+  that was paid early, in a period since closed, by a payment that bounced is voided too.
 - Once the books are closed through a day, no bill can be added, changed or deleted on or
   before it, and its file can't be replaced or removed. A first file can still be added.
 - Vendors aren't a list to keep. The name is typed on each bill, earlier ones are offered,

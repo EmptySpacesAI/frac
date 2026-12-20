@@ -309,8 +309,8 @@ const INVOICE: DocumentKind = {
     return [...new Set(rows.map((r) => r.invoiceId))];
   },
   notPaying: (id) => ({ invoicePayments: { none: { invoiceId: id } } }),
-  add: async (tx, invoiceId, transactionId, amountCents) =>
-    (await tx.invoicePayment.create({ data: { invoiceId, transactionId, amountCents }, select: { id: true } })).id,
+  add: async (tx, invoiceId, transactionId, amountCents, feeCents) =>
+    (await tx.invoicePayment.create({ data: { invoiceId, transactionId, amountCents, feeCents }, select: { id: true } })).id,
   transactionOf: async (db, id) => (await db.invoicePayment.findUnique({ where: { id }, select: { transactionId: true } }))?.transactionId ?? null,
   async remove(tx, id) {
     await tx.invoicePayment.deleteMany({ where: { id } });
@@ -432,11 +432,13 @@ export async function voidInvoice(db: WorkspaceDb, id: string): Promise<Result> 
       if (invoice.status === "DRAFT") throw new Refused("It's a draft. Delete it instead.");
       if (invoice.status === "VOID") throw new Refused("It's already void.");
       if ((await paidOn(INVOICE, tx, id)) > 0) throw new Refused("It has payments on it. Take them off first, or leave it as it is.");
-      const closed = isLocked(invoice.date, await booksLockedThrough(tx));
+      const lockedThrough = await booksLockedThrough(tx);
+      const closed = isLocked(invoice.date, lockedThrough);
       await returnStock(tx, { invoiceId: id }, closed);
       // One whose check bounced: in closed books it stays, as what paid the
-      // invoice until it did (lib/accrual.ts). On a void invoice it is worth nothing, whatever becomes of it.
-      if (!closed) await tx.invoicePayment.deleteMany({ where: { invoiceId: id } });
+      // invoice until it did (lib/accrual.ts), and so does one from closed
+      // books for an invoice dated since. On a void invoice it is worth nothing, whatever becomes of it.
+      if (!closed) await tx.invoicePayment.deleteMany({ where: { invoiceId: id, ...(lockedThrough ? { NOT: payments.paidInClosed(lockedThrough) } : {}) } });
       await tx.invoice.update({ where: { id }, data: { status: "VOID", voidedOn: closed ? await companyToday(tx) : invoice.date }, select: { id: true } });
     });
     return { ok: true };
@@ -448,7 +450,7 @@ export async function voidInvoice(db: WorkspaceDb, id: string): Promise<Result> 
 // ── Getting paid ────────────────────────────────────────────────────────────
 // The rules are lib/documentPayments.ts, the same ones a bill is paid by.
 
-export const matchPayment = (db: WorkspaceDb, { invoiceId, ...input }: { invoiceId: string; transactionId: string; amountCents?: number; refile?: boolean }) =>
+export const matchPayment = (db: WorkspaceDb, { invoiceId, ...input }: { invoiceId: string; transactionId: string; amountCents?: number; feeCents?: number; refile?: boolean }) =>
   payments.matchPayment(INVOICE, db, { documentId: invoiceId, ...input });
 
 export const recordPayment = (

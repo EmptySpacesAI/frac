@@ -60,7 +60,7 @@ export async function saveBill(raw: unknown): Promise<{ ok: true; id: string } |
   return r;
 }
 
-export async function removeBill(raw: unknown): Promise<{ ok: true; mode: "deleted" | "voided" } | Fail> {
+export async function removeBill(raw: unknown): Promise<{ ok: true; mode: "deleted" | "voided"; message: string } | Fail> {
   const ws = await requireEditor();
   if (!ws.ok) return ws;
   const p = Id.safeParse(raw);
@@ -70,6 +70,8 @@ export async function removeBill(raw: unknown): Promise<{ ok: true; mode: "delet
   if (r.ok) {
     revalidateBooks();
     await noteWeb(ws.ctx, r.mode === "deleted" ? "Deleted a bill" : "Voided a bill", label);
+    // Not only the button knows: one with an open date can still have to be kept (lib/bills.ts).
+    return { ...r, message: r.mode === "deleted" ? "Bill deleted." : "Bill voided." };
   }
   return r;
 }

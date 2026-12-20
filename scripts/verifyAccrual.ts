@@ -11,7 +11,7 @@ import { postingsOf } from "@/lib/accrual";
 import type { Settlement } from "@/lib/settlements";
 import { endOfDay, FAR_PAST, toInputDate } from "@/lib/period";
 
-const { counts, check } = checker();
+const { counts, check, refused } = checker();
 
 function pure() {
   console.log("\n— every amount on two accounts —");
@@ -27,14 +27,14 @@ function pure() {
       const date = day();
       const cents = r.int(1, 900);
       return {
-        paymentId: `p${i}`, documentId: r.pick(docs).id, date, matchedCents: cents, amountCents: cents, takes: [{ lineId: `l${i}`, accountId: r.pick(["a", "c"]), amountCents: cents }],
+        paymentId: `p${i}`, documentId: r.pick(docs).id, date, matchedCents: cents, amountCents: cents, bankCents: cents, fee: { cents: 0, counts: false }, takes: [{ lineId: `l${i}`, accountId: r.pick(["a", "c"]), amountCents: cents }],
         transaction: { id: `t${i}`, source: "CSV", date, description: "", amountCents: cents, isIgnored: false, isPending: false, transferPairId: null, journalEntry: { id: `e${i}`, date, reversedBy: r.int(0, 4) === 0 ? { id: "r", date: on(2027, 1, 1) } : null, lines: [line(`l${i}`, "c", cents)] } },
       };
     });
     const corrections = new Map([["l0", [{ id: "x", date: on(2027, 2, 1), n: 1, to: { id: "1", accountId: "b" }, from: { id: "2", accountId: "c" }, reversedOn: k % 2 ? on(2027, 3, 1) : null }]]]);
     const kind = r.pick([{ way: "IN", sign: 1, open: "accrual:receivable", early: "accrual:prepayments" }, { way: "OUT", sign: -1, open: "accrual:payable", early: "accrual:prepaid-bills" }] as const);
     const byDay = new Map<number, number>();
-    const all = postingsOf(docs, settlements, corrections, kind);
+    const all = postingsOf(docs, settlements, corrections, kind, k % 2 ? new Set(["c"]) : undefined);
     // Owed is never less than nothing, and neither is what came early, on any day.
     for (const [id, way] of [[kind.open, kind.sign], [kind.early, -kind.sign]] as const) {
       let at = 0;
@@ -52,6 +52,20 @@ function pure() {
   }
   check("each day's additions come to nothing, whatever the documents and payments", uneven === 0 && money > 0, uneven);
   check("and nobody is ever owed less than nothing", wrongWay === 0, wrongWay);
+
+  // Filed as sales in a month since closed, then moved to the clearing account by a correcting entry: the invoice has replaced
+  // nothing the cash books still count, so past that day all of it but the invoice's own pair is undone.
+  const day = on(2026, 1, 5);
+  const paid: Settlement = {
+    paymentId: "p", documentId: "d", date: day, matchedCents: 100, amountCents: 100, bankCents: 100, fee: { cents: 0, counts: false }, takes: [{ lineId: "l", accountId: "sales", amountCents: 100 }],
+    transaction: { id: "t", source: "CSV", date: day, description: "", amountCents: 100, isIgnored: false, isPending: false, transferPairId: null, journalEntry: { id: "e", date: day, reversedBy: null, lines: [line("l", "sales", 100)] } },
+  };
+  const toClearing = new Map([["l", [{ id: "x", date: on(2026, 2, 1), n: 1, to: { id: "1", accountId: "clearing" }, from: { id: "2", accountId: "sales" }, reversedOn: null }]]]);
+  const sums = new Map<string, number>();
+  for (const p of postingsOf([{ id: "d", date: day, voidedOn: null, shares: [{ accountId: "sales", cents: 100 }] }], [paid], toClearing, { way: "IN", sign: 1, open: "accrual:receivable", early: "accrual:prepayments" }, new Set(["clearing"]))) {
+    sums.set(p.accountId, (sums.get(p.accountId) ?? 0) + p.cents);
+  }
+  check("a payout moved to clearing after its books closed leaves the sale to the import", [...sums.values()].every((c) => c === 0), [...sums]);
 }
 
 const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
@@ -71,6 +85,8 @@ async function main() {
   const { profitAndLossCompared } = await import("@/lib/compare");
   const { reverseEntry, reclassifyLine } = await import("@/lib/journalEdits");
   const { closeBooks, setBooksLock } = await import("@/lib/lock");
+  const { createJournalEntry } = await import("@/lib/journal");
+  const { LINE } = await import("@/lib/tools/accounts");
 
   const clean = async () => {
     for (const w of await systemDb.workspace.findMany({ where: { slug: { in: SLUGS } } })) await deleteWorkspace(w.id);
@@ -221,6 +237,66 @@ async function main() {
     check("compared, each column is that period's own accrual P&L, in the file too", each.length === 3 && [beside.netIncome.amountCents, ...beside.netIncome.was].join() === each.join() && each[0] !== (await R.profitAndLoss(db, halves.from, halves.to)).netIncome && /compared-accrual/.test(apart.filename) && apart.csv.includes(`Net income,${(each[0] / 100).toFixed(2)},`) && !/accrual/.test(cashApart.filename) && cashApart.csv !== apart.csv, { each, beside: beside.netIncome });
     const y = await R.profitAndLossByMonth(db, on(2026, 1, 1), endOfDay(on(2026, 12, 31)), 24, "accrual");
     check("the months add up to the year", y.totals.net.reduce((s, x) => s + x, 0) / 100 === (await net(a, on(2026, 1, 1), on(2026, 12, 31), "accrual")));
+
+    // An invoice paid through a processor whose sales are imported: the import
+    // has the sale, its payout is on the clearing account, and the invoice is for the same money.
+    const clearing = await db.account.create({ data: { code: "1210", name: "Stripe Clearing", type: "ASSET", normalBalance: "DEBIT" } });
+    const owedPay = await db.account.create({ data: { code: "2230", name: "Gusto Clearing", type: "LIABILITY", normalBalance: "CREDIT" } });
+    const imported = await createJournalEntry({ date: on(2023, 3, 10), memo: "Stripe", clientReference: "tool:stripe:r:a:1", lines: [{ accountId: clearing.id, memo: LINE.sales.clearing, debitCents: 108_00 }, { accountId: a.sales.id, creditCents: 108_00 }] }, db);
+    const payout = await bankRow(db, a.bank.id, on(2023, 3, 12), 108_00, [[clearing.id, 108_00]]);
+    const i7 = await invoice(a, on(2023, 3, 10), 100_00, a.sales.id, 8000);
+    refused("a payout on a tool's clearing account isn't filed as sales again", await I.matchPayment(db, { invoiceId: i7, transactionId: payout, refile: true }), /clearing/i);
+    check("nor offered to be", (await I.depositsFor(db, i7)).find((d) => d.id === payout)?.refile === "no");
+    ok(await I.matchPayment(db, { invoiceId: i7, transactionId: payout }));
+    same("matched, the sale counts once and nothing is left on clearing", await tb(a, on(2023, 3, 31)), { "1015": 108, "4000": -108 });
+    await createJournalEntry({ date: on(2023, 4, 1), memo: "Gusto", clientReference: "tool:gusto:r:a:1", lines: [{ accountId: a.pro.id, debitCents: 50_00 }, { accountId: owedPay.id, memo: LINE.payroll.clearing, creditCents: 50_00 }] }, db);
+    const b7 = await bill(a, on(2023, 4, 1), [[a.pro.id, 50_00]]);
+    ok(await B.matchPayment(db, { billId: b7, transactionId: await bankRow(db, a.bank.id, on(2023, 4, 3), -50_00, [[owedPay.id, 50_00]]) }));
+    same("and a bill for an imported payroll is one cost", await tb(a, on(2023, 4, 30)), { "1015": 58, "4000": -108, "5800": 50 });
+    // Its file removed: the payout is the only record of the sale, and is worth what it was before.
+    await db.journalEntry.delete({ where: { id: imported.id }, select: { id: true } });
+    same("with the import removed, the invoice alone is the sale", await tb(a, on(2023, 4, 30)), { "1015": 58, "4000": -100, [taxCode]: -8, "5800": 50 });
+
+    // A payout short by the processor's fee. The import has the $100 sale and the $3 fee, so $97 pays the $100.
+    const untouched = await tb(a, on(2023, 4, 30));
+    const held = await db.account.create({ data: { code: "1211", name: "Square Clearing", type: "ASSET", normalBalance: "DEBIT" } });
+    const sold = await createJournalEntry({ date: on(2023, 4, 10), memo: "Square", clientReference: "tool:square:r:a:1", lines: [{ accountId: held.id, memo: LINE.sales.clearing, debitCents: 97_00 }, { accountId: a.pro.id, debitCents: 3_00 }, { accountId: a.sales.id, creditCents: 100_00 }] }, db);
+    const netPayout = await bankRow(db, a.bank.id, on(2023, 4, 12), 97_00, [[held.id, 97_00]]);
+    const plain = await bankRow(db, a.bank.id, on(2023, 4, 13), 40_00, [[a.sales.id, 40_00]]);
+    const i9 = await invoice(a, on(2023, 4, 10), 100_00, a.sales.id);
+    refused("an ordinary deposit has no fee kept from it: nothing has booked one", await I.matchPayment(db, { invoiceId: i9, transactionId: plain, feeCents: 60_00 }), /imported/);
+    refused("nor has a payout with more of it free", await I.matchPayment(db, { invoiceId: i9, transactionId: netPayout, amountCents: 50_00, feeCents: 50_00 }), /nothing was kept/);
+    refused("nor one for more than is owed", await I.matchPayment(db, { invoiceId: i9, transactionId: netPayout, feeCents: 4_00 }), /still owed/);
+    check("the screen can tell which deposit that is", (await I.depositsFor(db, i9)).filter((d) => d.imported).map((d) => d.id).join() === netPayout);
+    check("a payout and its fee pay the invoice in full", ok(await I.matchPayment(db, { invoiceId: i9, transactionId: netPayout, feeCents: 3_00 })).openCents === 0);
+    const i10 = await invoice(a, on(2023, 5, 2), 10_00, a.sales.id);
+    refused("…and use up the payout, no more and no less", await I.matchPayment(db, { invoiceId: i10, transactionId: netPayout }), /already matched/);
+    const after = await tb(a, on(2023, 4, 30));
+    const april = Object.fromEntries([...new Set([...Object.keys(untouched), ...Object.keys(after)])].map((c) => [c, (after[c] ?? 0) - (untouched[c] ?? 0)]).filter(([, n]) => n !== 0));
+    same("the sale and the fee count once, and clearing is empty", april, { "1015": 137, "4000": -140, "5800": 3 });
+    await db.journalEntry.delete({ where: { id: sold.id }, select: { id: true } });
+    const [back] = await I.invoicePayments(db, i9);
+    check("with that import removed nothing has the fee, so the invoice owes it again", back.amountCents === 97_00 && back.matchedCents === 100_00 && back.feeCents === 0, back);
+    ok(await I.removePayment(db, back.id));
+    for (const id of [i9, i10]) ok(await I.voidInvoice(db, id));
+
+    // Paid before its invoice's day, in a month since closed, then bounced: calling the invoice off leaves that month alone.
+    const ahead2 = await bankRow(db, a.bank.id, on(2023, 5, 20), 30_00, [[a.sales.id, 30_00]]);
+    const i8 = await invoice(a, on(2023, 6, 5), 30_00, a.sales.id);
+    ok(await I.matchPayment(db, { invoiceId: i8, transactionId: ahead2 }));
+    const spent = await bankRow(db, a.bank.id, on(2023, 5, 21), -20_00, [[a.pro.id, 20_00]]);
+    const b8 = await bill(a, on(2023, 6, 6), [[a.pro.id, 20_00]]);
+    ok(await B.matchPayment(db, { billId: b8, transactionId: spent }));
+    ok(await closeBooks(db, on(2023, 5, 31)));
+    for (const t of [ahead2, spent]) await bounce(a, (await db.transaction.findUniqueOrThrow({ where: { id: t }, select: { journalEntryId: true } })).journalEntryId!, on(2023, 6, 10));
+    const shut = await tb(a, on(2023, 5, 31));
+    ok(await I.voidInvoice(db, i8));
+    const off = ok(await B.removeBill(db, b8));
+    same("calling off what was paid early in a closed month leaves that month as it was", await tb(a, on(2023, 5, 31)), shut);
+    check("…it had the money as prepaid, and the bill is kept, void, to say so", shut.prepayments === -30 && shut["prepaid-bills"] === 20 && off.mode === "voided", { shut, off });
+    const june8 = await tb(a, on(2023, 6, 30));
+    check("…and nothing of either is left after", !june8.prepayments && !june8["prepaid-bills"] && !june8.receivable && !june8.payable, june8);
+    await setBooksLock(db, null);
 
     for (const seed of [11, 12, 13]) await anything(await open(SLUGS[1]), seed);
 

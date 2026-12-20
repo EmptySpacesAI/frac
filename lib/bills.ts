@@ -172,7 +172,9 @@ export async function saveBill(db: WorkspaceDb, input: BillInput, id?: string): 
 /**
  * Takes a bill away. While its day is open it is deleted, its file with it.
  * Dated in a closed period, whose numbers were filed with it, it is voided
- * instead and comes off the accrual books today.
+ * instead and comes off the accrual books today. One dated since, but paid
+ * early in a closed period by a payment that bounced, is voided as of its own
+ * day: that period has the money as prepaid.
  */
 export async function removeBill(db: WorkspaceDb, id: string): Promise<{ ok: true; mode: "deleted" | "voided" } | { ok: false; error: string }> {
   try {
@@ -180,14 +182,17 @@ export async function removeBill(db: WorkspaceDb, id: string): Promise<{ ok: tru
       const bill = await lockBill(tx, id);
       if (bill.status === "VOID") throw new Refused("It's already void.");
       if ((await paidOn(BILL, tx, id)) > 0) throw new Refused("It has payments on it. Take them off first, or leave it as it is.");
-      const closed = isLocked(bill.date, await booksLockedThrough(tx));
+      const lockedThrough = await booksLockedThrough(tx);
+      const closed = isLocked(bill.date, lockedThrough);
       await returnStock(tx, { billId: id }, closed);
-      if (!closed) {
+      const before = lockedThrough ? payments.paidInClosed(lockedThrough) : null;
+      if (!closed && before) await tx.billPayment.deleteMany({ where: { billId: id, NOT: before } });
+      if (!closed && !(before && (await tx.billPayment.count({ where: { billId: id } })))) {
         await tx.bill.delete({ where: { id }, select: { id: true } });
         return { ok: true as const, mode: "deleted" as const };
       }
       // A payment that bounced stays, as what paid it until then (lib/accrual.ts), worth nothing on a void bill.
-      await tx.bill.update({ where: { id }, data: { status: "VOID", voidedOn: await companyToday(tx) }, select: { id: true } });
+      await tx.bill.update({ where: { id }, data: { status: "VOID", voidedOn: closed ? await companyToday(tx) : bill.date }, select: { id: true } });
       return { ok: true as const, mode: "voided" as const };
     });
   } catch (e) {

@@ -1,8 +1,9 @@
 import type { TenantDb } from "@/lib/db";
 import type { AccountType } from "@/lib/types";
 import { correctionsOf } from "@/lib/reclassify";
-import type { Share } from "@/lib/documentMath";
+import { apportion, type Share } from "@/lib/documentMath";
 import { billSettlements, invoiceSettlements, invoiceShares, settle, type Settlement, type Way } from "@/lib/settlements";
+import { clearingAmong } from "@/lib/tools/accounts";
 
 // The accrual view of cash books. See docs/accrual.md.
 //
@@ -58,12 +59,18 @@ type Leg = { date: Date; accountId: string; cents: number };
  * an account of the books by the same amount. What the balance comes to at the end
  * of each day is the receivable while it is above zero, and money received
  * early while it is below, however the dates fall.
+ *
+ * `clearing`: the accounts imported sales and payrolls clear through
+ * (lib/tools/). A payment filed there was counted by the import, as the same
+ * income or cost the document has, so it takes the document's own back out
+ * and leaves the clearing account to the import it settles.
  */
 export function postingsOf(
   docs: Doc[],
   settlements: Settlement[],
   corrections: Awaited<ReturnType<typeof correctionsOf>>,
-  kind: { way: Way; sign: 1 | -1; open: Synthetic; early: Synthetic }
+  kind: { way: Way; sign: 1 | -1; open: Synthetic; early: Synthetic },
+  clearing: Set<string> = new Set()
 ): Posting[] {
   const out: Posting[] = [];
   const post = (date: Date, accountId: string, cents: number) => {
@@ -87,22 +94,29 @@ export function postingsOf(
     const until = d.voidedOn && undoneOn && d.voidedOn < undoneOn ? d.voidedOn : undoneOn;
     if (until && until <= s.date) return;
     for (const t of s.takes) {
+      const already = total.get(d.id)! - left.get(d.id)!;
       // Past what the document came to, the money stays where the cash books
       // have it: nothing was invoiced or billed for it to clear.
       const cents = until ? t.amountCents : Math.min(t.amountCents, left.get(d.id)!);
       if (cents <= 0) continue;
       if (!until) left.set(d.id, left.get(d.id)! - cents);
-      legs.get(d.id)!.push({ date: s.date, accountId: t.accountId, cents: -cents });
-      if (until) legs.get(d.id)!.push({ date: until, accountId: t.accountId, cents });
+      const own = apportion(d.shares.map((x) => ({ accountId: x.accountId, amountCents: x.cents })), already, cents);
+      /** The account, or the document's own in its place. One for nothing has none. */
+      const on = (accountId: string): Share[] => (clearing.has(accountId) && own.length > 0 ? own : [{ accountId, amountCents: cents }]);
+      for (const x of on(t.accountId)) {
+        legs.get(d.id)!.push({ date: s.date, accountId: x.accountId, cents: -x.amountCents });
+        if (until) legs.get(d.id)!.push({ date: until, accountId: x.accountId, cents: x.amountCents });
+      }
       // Moved to another account after its books were closed: the correction
       // moved income or cost this document has already counted, until it was
       // itself reversed.
       for (const c of corrections.get(t.lineId) ?? []) {
-        post(c.date, c.to.accountId, cents);
-        post(c.date, c.from.accountId, -cents);
+        const move = (date: Date, accountId: string, way: 1 | -1) => on(accountId).forEach((x) => post(date, x.accountId, x.amountCents * way));
+        move(c.date, c.to.accountId, 1);
+        move(c.date, c.from.accountId, -1);
         if (!c.reversedOn) continue;
-        post(c.reversedOn, c.from.accountId, cents);
-        post(c.reversedOn, c.to.accountId, -cents);
+        move(c.reversedOn, c.from.accountId, 1);
+        move(c.reversedOn, c.to.accountId, -1);
       }
     }
   };
@@ -116,7 +130,8 @@ export function postingsOf(
     bounced.map((s) => ({
       id: s.paymentId,
       documentId: s.documentId,
-      amountCents: s.matchedCents,
+      amountCents: s.matchedCents - s.fee.cents,
+      fee: s.fee,
       transaction: { ...s.transaction, journalEntry: { ...s.transaction.journalEntry!, reversedBy: null } },
     })),
     kind.way,
@@ -152,19 +167,25 @@ export async function accrualPostings(db: TenantDb): Promise<Posting[]> {
     billSettlements(db),
   ]);
   const corrections = await correctionsOf(db, [...new Set([...paidIn, ...paidOut].flatMap((s) => s.transaction.journalEntry?.lines.map((l) => l.id) ?? []))], { reversed: true });
+  const clearing = await clearingAmong(db, [
+    ...[...paidIn, ...paidOut].flatMap((s) => s.transaction.journalEntry?.lines.map((l) => l.accountId) ?? []),
+    ...[...corrections.values()].flat().flatMap((c) => [c.to.accountId, c.from.accountId]),
+  ]);
   const shares = (of: Share[]) => of.map((s) => ({ accountId: s.accountId, cents: s.amountCents }));
   return [
     ...postingsOf(
       invoices.map((i) => ({ id: i.id, date: i.date, voidedOn: i.voidedOn, shares: shares(invoiceShares(i)) })),
       paidIn,
       corrections,
-      { way: "IN", sign: 1, open: "accrual:receivable", early: "accrual:prepayments" }
+      { way: "IN", sign: 1, open: "accrual:receivable", early: "accrual:prepayments" },
+      clearing
     ),
     ...postingsOf(
       bills.map((b) => ({ id: b.id, date: b.date, voidedOn: b.voidedOn, shares: shares(b.lines) })),
       paidOut,
       corrections,
-      { way: "OUT", sign: -1, open: "accrual:payable", early: "accrual:prepaid-bills" }
+      { way: "OUT", sign: -1, open: "accrual:payable", early: "accrual:prepaid-bills" },
+      clearing
     ),
   ];
 }

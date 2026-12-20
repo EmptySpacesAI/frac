@@ -197,7 +197,7 @@ export async function searchDeposits(raw: unknown): Promise<{ ok: true; candidat
   return { ok: true, candidates: await invoices.depositsFor(ws.ctx.db, p.data.documentId, p.data.search) };
 }
 
-const Match = z.object({ documentId: Id, transactionId: Id, amountCents: Cents.positive().optional(), refile: z.boolean() });
+const Match = z.object({ documentId: Id, transactionId: Id, amountCents: Cents.positive().optional(), feeCents: Cents.positive().optional(), refile: z.boolean() });
 
 export async function matchPayment(raw: unknown): Promise<{ ok: true; amountCents: number; openCents: number } | Fail> {
   const ws = await requireEditor();
