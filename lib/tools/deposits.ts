@@ -5,6 +5,7 @@ import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { recategorizeLine } from "@/lib/journalEdits";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
 import { clearingAccountOf, LINE } from "@/lib/tools/accounts";
+import { reclassifiedTo } from "@/lib/reclassify";
 import type { ToolDef } from "@/lib/tools/formats";
 import { toolPrefix } from "@/lib/tools/read";
 
@@ -148,6 +149,11 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
     booksLockedThrough(db, { view: true }),
   ]);
 
+  // One in a closed period is put right by a correcting entry, which leaves its
+  // own line as it was: what counts is where the amount sits now.
+  const closed = txns.filter((t) => isLocked(t.date, lockedThrough)).flatMap((t) => t.journalEntry?.lines.map((l) => l.id) ?? []);
+  const corrected = await reclassifiedTo(db, closed);
+
   const rows = txns.flatMap((t): Found[] => {
     const text = searchText(t.description);
     if (!phrases.some((p) => containsPhrase(text, p))) return [];
@@ -155,7 +161,10 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
     if (!to) return [];
     const parts = (t.journalEntry?.lines ?? []).map((l) => ({ ...l, debitCents: Number(l.debitCents), creditCents: Number(l.creditCents) }));
     const bank = pickBankLine(t.source, parts, Number(t.amountCents));
-    const counted = parts.filter((l) => l !== bank && l.account.type === (sales ? "INCOME" : "EXPENSE"));
+    const counted = parts
+      .filter((l) => l !== bank)
+      .map((l) => ({ ...l, account: corrected.get(l.id) ?? l.account }))
+      .filter((l) => l.account.type === (sales ? "INCOME" : "EXPENSE"));
     if (counted.length === 0) return [];
     const total = Math.abs(Number(t.amountCents));
     // A payroll's taxes leave the bank on their own. Not told by the words,

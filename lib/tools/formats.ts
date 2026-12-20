@@ -208,6 +208,8 @@ const OUT = /payout|withdraw|transfer (to|out)\b|(standard|instant) transfer|dep
 const EITHER = /transfer|deposit|\bwire\b/;
 const CASH = /^(cash|check|cheque|checks)$/;
 const GIFT = /^(gift ?card|store credit)s?$/;
+/** "Failed payment": no money came. "Refund failure" is money that did come back. */
+const NOT_MADE = /^(?!.*(refund|dispute|chargeback)).*(fail|declin|denied|void|cancel|unpaid)/;
 const SALE = /sale|charge|payment|refund|order|checkout|invoice|purchase|donation|dispute|return|reversal|credit card|debit card|credit|debit|card|visa|amex|american express|discover|\bach\b/;
 
 /**
@@ -223,6 +225,7 @@ export function guessTreatment(value: string): Treatment | null {
   if (EITHER.test(v)) return null;
   if (CASH.test(v)) return "cash";
   if (GIFT.test(v)) return "gift";
+  if (NOT_MADE.test(v)) return null;
   return SALE.test(v) ? "sale" : null;
 }
 

@@ -9,8 +9,9 @@
 import { parseCsv } from "@/lib/csvImport";
 import { guessColumns, guessStatus, guessTreatment, toolOf, TOOLS, type ToolDef } from "@/lib/tools/formats";
 import { readPayrollFile } from "@/lib/tools/payroll";
+import { payrollJournalTable } from "@/lib/tools/payrollJournal";
 import { PRESETS } from "@/lib/tools/presets";
-import { xlsx } from "./xlsxFile";
+import { xlsx, zip } from "./xlsxFile";
 import { readXlsx } from "@/lib/xlsx";
 import { readSalesFile, toolCents, toolDay, type Choices, type Slot, type ToolFile } from "@/lib/tools/read";
 
@@ -269,6 +270,9 @@ function knownExports() {
   const second = read("toast", fixture("toast").replace("7/5/26 9:00 AM,10.00,2.00", "7/9/26 9:00 AM,15.00,2.00"));
   const refundOf = (x: ToolFile) => x.entries.find((e) => e.amounts.returns)!;
   check("a second refund on one payment is that refund changed, not another beside it", refundOf(second).rowKey === refundOf(toast).rowKey && refundOf(second).reference !== refundOf(toast).reference);
+  for (const [what, bad] of [["amount", "7/5/26 9:00 AM,€10.00,2.00"], ["tip", "7/5/26 9:00 AM,10.00,two"], ["date", "soon,10.00,2.00"]]) {
+    check(`a Toast refund whose ${what} can't be read is named, not left out`, read("toast", fixture("toast").replace("7/5/26 9:00 AM,10.00,2.00", bad)).problems.some((p) => /can't be read: row 3/.test(p)));
+  }
   check("a Toast file with no Total to check against still reads", read("toast", fixture("toast").replace("Gratuity,Total,", "Gratuity,Sum,")).problems.length === 0);
   const sent = read("paypal", fixture("paypal").replace('"-1,050.00","0.00","-1,050.00"', '"-1,050.00","-1.75","-1,051.75"'));
   check("a withdrawal's fee is kept in a file that has a net", sent.problems.length === 0 && totals(sent).fees === 461 - 412 + 175, [sent.problems, totals(sent)]);
@@ -301,7 +305,7 @@ function pure() {
   check("a day-first date when the file says so", toolDay("02/07/2026", "dmy")?.toISOString().slice(0, 10) === "2026-07-02");
 
   console.log("\n— what a word means —");
-  const types: Array<[string, string | null]> = [["Payout", "out"], ["Transfer to bank", "out"], ["Bank Transfer", null], ["Deposit", null], ["Subscription Payment", "sale"], ["Debt", "out"], ["Debit Card", "sale"], ["Account Hold", "out"], ["Payout Fee", "fee"], ["Cash", "cash"], ["Gift Card", "gift"], ["Refund", "sale"], ["Credit Card", "sale"], ["Visa", "sale"], ["Zephyr", null], ["", null]];
+  const types: Array<[string, string | null]> = [["Payout", "out"], ["Transfer to bank", "out"], ["Bank Transfer", null], ["Deposit", null], ["Subscription Payment", "sale"], ["Debt", "out"], ["Debit Card", "sale"], ["Account Hold", "out"], ["Payout Fee", "fee"], ["Cash", "cash"], ["Gift Card", "gift"], ["Refund", "sale"], ["Credit Card", "sale"], ["Visa", "sale"], ["Zephyr", null], ["", null], ["Failed Payment", null], ["Voided Sale", null], ["Refund failure", "sale"]];
   check("a payout is never a sale, and an unknown word is asked about", types.every(([v, is]) => guessTreatment(v) === is), types.map(([v]) => [v, guessTreatment(v)]));
   const statuses: Array<[string, string | null]> = [["Paid", "in"], ["Completed", "in"], ["", "in"], ["Unpaid", "out"], ["Pending", "out"], ["Voided", "out"], ["Partially refunded", "in"], ["Partially paid", "out"], ["Partial", "out"], ["Lunar", null]];
   check("only money received counts", statuses.every(([v, is]) => guessStatus(v) === is), statuses.map(([v]) => [v, guessStatus(v)]));
@@ -421,6 +425,10 @@ function payroll() {
   check("a total beside a head count or a company is a total", totals(beside).wages === 100000 && beside.leftOut[0]?.rows === 2, [totals(beside), beside.leftOut]);
   const unpicked = read("adp", csv("Team Member,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,1000.00,200.00,800.00", "Total Counter Staff,,1000.00,200.00,800.00"));
   check("…and with no Employee column picked", totals(unpicked).wages === 100000, [totals(unpicked), unpicked.problems]);
+  const twoAndOne = read("adp", csv("Team Member,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,500.00,100.00,400.00", "B. Ortiz,07/02/2026,500.00,100.00,400.00", "C. Lee,07/02/2026,1000.00,200.00,800.00"));
+  check("with no Employee column, somebody paid what two others are together is asked about, not left out", twoAndOne.problems.some((p) => /row 3/.test(p) && /no employee/.test(p)) && twoAndOne.leftOut.length === 0, [twoAndOne.problems, twoAndOne.leftOut]);
+  const sections = Array.from({ length: 400 }, (_, i) => [["Last Name", ...Array.from({ length: 300 }, (_, j) => `h${i}x${j}`)], ["x"]]).flat();
+  check("a journal with new headings in every section isn't laid out into millions of cells", payrollJournalTable([["Employee Earnings"], ...sections])!.every((r) => r.length <= 300));
   const silent = read("adp", `${REGISTER.replace("Grand Total", "")}`);
   check("a total that doesn't say so is told by its figures, and listed", silent.problems.length === 0 && same(totals(silent), totals(r)) && silent.leftOut[0]?.rows === 2, [silent.problems, silent.leftOut]);
   const rewards = read("adp", csv("Department,Employee,Check Date,Gross Pay,Net Pay", "Total Rewards,A. Park,07/02/2026,100.00,100.00", "Total Rewards,B. Ortiz,07/02/2026,90.00,90.00", "Ops,,07/02/2026,55.00,55.00"));
@@ -452,10 +460,11 @@ async function withDatabase() {
   const { importToolFile, removeToolEntries, toolRows } = await import("@/lib/tools/write");
   const { moveToClearing, toolBank } = await import("@/lib/tools/deposits");
   const { createJournalEntry } = await import("@/lib/journal");
+  const { createManualEntry } = await import("@/lib/manual");
   const { importedTools } = await import("@/lib/tools/status");
   const { profitAndLoss, trialBalance } = await import("@/lib/reports");
   const { closeBooks, setBooksLock } = await import("@/lib/lock");
-  const { reverseEntry, splitTransaction } = await import("@/lib/journalEdits");
+  const { reclassifyLine, reverseEntry, splitTransaction } = await import("@/lib/journalEdits");
   const { withSyncLock } = await import("@/lib/syncWorkspace");
   const { endOfDay } = await import("@/lib/period");
 
@@ -472,6 +481,7 @@ async function withDatabase() {
     const ws = await createWorkspace({ slug: SLUG, name: "Verify Tools", ownerEmail: OWNER, profile: { entityType: "LLC_SINGLE", industry: "RESTAURANT" } });
     const db = workspaceDb(ws.id);
     const hcp = tool("housecall");
+    const ddb = workspaceDb((await createWorkspace({ slug: `${SLUG}-days`, name: "Verify Tools Days", ownerEmail: OWNER, profile: { entityType: "LLC_SINGLE", industry: "RETAIL" } })).id);
     const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
     const balanceOf = async (code: string) => {
       const s = await db.journalLine.aggregate({ where: { account: { code } }, _sum: { debitCents: true, creditCents: true } });
@@ -480,10 +490,16 @@ async function withDatabase() {
 
     check("a tab-separated file with commas in it is read by its tabs", toolRows(hcp, input("Date\tCustomer\tAmount\nJul 1, 2026\tDoe, Jane\t1,200.00\n", "sales.tsv"))[1].join("|") === "Jul 1, 2026|Doe, Jane|1,200.00");
 
+    const gappy = toolRows(hcp, input(["Date\tAmount", ...Array.from({ length: 15_000 }, (_, i) => `2026-07-01\t${i + 1}.00\n`)].join("\n"), "sales.tsv"));
+    check("blank lines in a tab-separated file don't push its last rows off", gappy.length === 15_001, gappy.length);
+
     const register = (rows: string[][], name = "register.xlsx") => ({ name, bytes: xlsx(rows) });
     const heads = ["Employee", "Pay Date", "Gross Pay", "Taxes", "Net Pay", "Employer Contributions"];
     const narrow = await importToolFile(db, tool("onpay"), register([heads, ["A. Park", "07/02/2026", "1,000.00", "200.00", "800.00", "50.00"], ["B. Ortiz", "07/02/2026", "500.00", "100.00", "400.00", ""]]), false);
     check("an Excel row whose last cell is empty isn't out of line", narrow.ok && narrow.problems.length === 0 && narrow.entries === 1, narrow);
+    const sheets = zip({ "xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Date</t></is></c><c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row><row r="2"><c r="A2"><v>46204</v></c><c r="B2"><v>5</v></c></row></sheetData></worksheet>`, "xl/worksheets/sheet2.xml": "<worksheet/>" }, true);
+    const many = await importToolFile(db, hcp, { name: "sales.xlsx", bytes: sheets }, false);
+    check("a workbook with more sheets than the one read says so", many.ok && many.entries === 1 && many.notes.some((n) => /only the first is read/.test(n)) && narrow.ok && !narrow.notes.some((n) => /only the first/.test(n)), many);
     const pushed = await importToolFile(db, hcp, register([["Date", "Customer", "Amount"], ["2026-07-01", "Smith", "120", "5.00"]], "sales.xlsx"), false);
     check("…and one with a cell past the headings is", pushed.ok && pushed.problems.some((p) => /line up/.test(p)), pushed);
 
@@ -522,6 +538,13 @@ async function withDatabase() {
     const guess = readSalesFile(hcp, parseCsv(longer));
     const byDay = await importToolFile(db, hcp, { ...input(longer), choices: { columns: { ...(guess.ok ? guess.mapping : {}), id: [] } } }, true);
     check("the same file with another number column picked is refused, not booked twice", !byDay.ok && /another date or number column/.test(byDay.error) && (await db.journalEntry.count()) === 5, byDay);
+
+    const paidOn = (date: string) => csv(PAYMENTS.split("\r\n")[0], "07/10/2026,2001,Eve Ruiz,Credit Card,Paid,10.00,0.00,0.80,0.00,-0.50,10.30", `${date},2002,Flo Diaz,Credit Card,Paid,90.00,0.00,7.20,0.00,-3.00,94.20`, "07/20/2026,2003,Gil Moss,Credit Card,Paid,11.00,0.00,0.88,0.00,-0.50,11.38");
+    const asPaid = await importToolFile(ddb, hcp, input(paidOn("07/12/2026")), true);
+    const redated = await importToolFile(ddb, hcp, input(paidOn("07/14/2026")), true);
+    check("an invoice whose paid date was corrected is refused, not booked on both days, and the day to remove is the old one", asPaid.ok && asPaid.entries === 3 && !redated.ok && /\(2026-07-14\)/.test(redated.error) && /from 2026-07-12 to 2026-07-12/.test(redated.error) && (await ddb.journalEntry.count()) === 3, redated);
+    const kept = await createManualEntry(ddb, { date: day("2026-07-12"), memo: "By hand", clientReference: "tool:housecall:mine", lines: [] });
+    check("a reference like an import's can't be given to an entry by hand: removing the import would delete it", !kept.ok && /reserved/.test(kept.error), kept);
 
     console.log("\n— database: taking it back —");
     const first = await db.journalEntry.findFirstOrThrow({ where: { memo: { contains: "Ada Park" }, date: day("2026-07-01") } });
@@ -633,6 +656,10 @@ async function withDatabase() {
     const shut = await toolBank(sdb, square);
     check("in a closed month what is counted twice is still shown, and can't be moved", shut?.rows.length === 2 && shut.rows.every((r) => r.stuck === "closed") && !(await moveToClearing(sdb, square, shut.rows.map((r) => r.lineId))).ok, shut);
 
+    const wrongly = shut!.rows[0];
+    const fixedLater = await reclassifyLine(sdb, wrongly.lineId, shut!.clearing.id);
+    const put = await toolBank(sdb, square);
+    check("one put right by a correcting entry is no longer counted twice", fixedLater.ok && put?.rows.length === 1 && put.rows[0].lineId !== wrongly.lineId, [fixedLater, put]);
     await setBooksLock(sdb, null);
     const gone2 = await removeToolEntries(sdb, square, day("2026-07-01"), day("2026-07-31"));
     check("with the last of a tool's entries gone, its deposits are sales again", gone2.ok && gone2.forgot === 1 && (await toolBank(sdb, square)) === null, gone2);
@@ -687,6 +714,9 @@ async function withDatabase() {
     const slotOf = (r: Awaited<ReturnType<typeof importToolFile>>, slot: Slot) => (r.ok ? r.accounts.find((a) => a.slot === slot)?.code : null);
     const renumbered = await importToolFile(cdb, pay, input(JOURNAL), true);
     check("wages go to the account named Payroll, not to whatever is at 5200", slotOf(renumbered, "wages") === "5150", renumbered);
+    await cdb.account.update({ where: { workspaceId_code: { workspaceId: chart.id, code: "1080" } }, data: { name: "Chase Checking" } });
+    const till = await importToolFile(cdb, square, input(KNOWN[0].file), false);
+    check("cash sales don't go into a bank account that is at 1080", till.ok && slotOf(till, "cash") === "1081" && till.accounts.some((a) => a.slot === "cash" && a.isNew && a.name === "Cash on Hand"), till);
     await cdb.account.update({ where: { id: wagesAt.id }, data: { name: "Shop staff" } });
     await cdb.account.create({ data: { code: "2205", name: "State Payroll Taxes Payable", type: "LIABILITY", normalBalance: "CREDIT" } });
     const after2 = await importToolFile(cdb, pay, input(JOURNAL.replace("07/02/2026", "07/16/2026").replace("07/09/2026", "07/23/2026")), false);

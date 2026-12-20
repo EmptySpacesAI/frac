@@ -115,6 +115,16 @@ function pure() {
   check("a part that unpacks past its ceiling is refused, deflated or stored", refused(bloated(true)) && refused(bloated(false)));
   // 2 MB of tags that never close, and a cell far past the last column: read in one pass, or not at all — never for minutes.
   const started = Date.now();
+  const farRight = (rows: number) => zip({ "xl/worksheets/sheet1.xml": `<worksheet><sheetData>${'<row><c r="XFD1"><v>1</v></c></row>'.repeat(rows)}</sheetData></worksheet>` }, true);
+  const before = process.memoryUsage().heapUsed;
+  let wide = "read it";
+  try {
+    readXlsx(farRight(20_000));
+  } catch (e) {
+    wide = e instanceof NotASpreadsheet ? "refused" : String(e);
+  }
+  check("a cell at the last column of thousands of rows is refused, not filled out to", wide === "refused" && process.memoryUsage().heapUsed - before < 400 * 1024 * 1024, wide);
+  check("…and one or two such rows are read", readXlsx(farRight(2))[1][16_383] === "1");
   const unclosed = readXlsx(zip({ "xl/sharedStrings.xml": `<sst>${"<si><t>".repeat(100_000)}</sst>`, "xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1"><c r="ZZZZZZZ1"><v>9</v></c><c r="B1"><v>1</v></c></row>${"<row><c><v>".repeat(200_000)}</sheetData></worksheet>` }, true));
   check("tags left open and a column past the sheet's last don't hold the server", JSON.stringify(unclosed) === JSON.stringify([["", "1"]]) && Date.now() - started < 5_000, `${Date.now() - started} ms ${JSON.stringify(unclosed).slice(0, 80)}`);
   check("a spreadsheet's serial day is its date; other numbers aren't dates", excelSerialDay("45475")?.toISOString().slice(0, 10) === "2024-07-02" && excelSerialDay("45475.5")?.toISOString().slice(0, 10) === "2024-07-02" && excelSerialDay("459") === null && excelSerialDay("1021") === null && excelSerialDay("07/02/2024") === null);

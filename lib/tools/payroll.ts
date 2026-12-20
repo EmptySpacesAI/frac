@@ -117,13 +117,14 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
       TOTAL.test(named) ||
       (labelled ? TOTAL.test(start) : /\btotals?:?$/i.test(start)) ||
       (sumOf(1) && (/\btotal/i.test(named) || (!starts.has(start) && (labelled ? /\btotal/i : TOTAL).test(start))));
-    if (!nothing && !bad && (label || (isSum && !named && !again))) {
+    if (!nothing && !bad && (label || (isSum && nameless))) {
       since = { rows: 0, gross: 0, net: 0 };
       return void totals.push(money.net);
     }
     if (label) return;
     // A day of its own says a payday, its figures a total: the person has to say.
-    if ((nameless || (again && sumOf(2))) && !nothing && !bad) return void unnamed.push(where);
+    // So too with no Employee column picked: somebody may well earn what two others do.
+    if ((nameless || (!mapping.employee && isSum) || (again && sumOf(2))) && !nothing && !bad) return void unnamed.push(where);
     if (!nothing && (isSum || (again && sumOf(1)))) same.push(where);
     // A heading between people ("Department 100"), or one who wasn't paid.
     if (nothing) {

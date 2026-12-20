@@ -160,7 +160,8 @@ Files can overlap. An entry's `clientReference` is
 a row already there is skipped. A file read by another date or number column
 than the one those days were imported with is refused. A row
 that was imported with other figures (a tip added later, a refund written onto
-the sale) is refused rather than booked twice. Remove the days it names under
+the sale), or with the same ones on a day up to a month away (a paid date
+corrected), is refused rather than booked twice. Remove the days it names under
 "Imported so far", then import the file again. Removing deletes only what an
 import made, only outside the closed period, and leaves an entry that has been
 reversed.

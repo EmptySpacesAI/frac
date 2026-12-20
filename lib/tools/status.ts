@@ -1,6 +1,6 @@
 import type { TenantDb } from "@/lib/db";
 import { toolOf, type ToolDef } from "@/lib/tools/formats";
-import { TOOL_REFERENCE_PREFIX } from "@/lib/tools/read";
+import { TOOL_REFERENCE_PREFIX } from "@/lib/ownEntries";
 
 export type ImportedTool = { tool: ToolDef; entries: number; from: Date; to: Date; lastAt: Date };
 

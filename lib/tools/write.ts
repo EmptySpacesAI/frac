@@ -10,8 +10,9 @@ import { withSyncLock } from "@/lib/syncWorkspace";
 import { accountsFor, clearingAccountOf, LINE, type SlotAccount } from "@/lib/tools/accounts";
 import type { ToolDef } from "@/lib/tools/formats";
 import { readPayrollFile } from "@/lib/tools/payroll";
-import { findHeadings, MAX_COLUMNS, MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
-import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
+import { MAX_COLUMNS } from "@/lib/tools/payrollJournal";
+import { findHeadings, MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
+import { looksLikeXlsx, NotASpreadsheet, readXlsx, zipEntries } from "@/lib/xlsx";
 
 // Books a tool's export as journal entries, one a sale (lib/tools/read.ts) or
 // one a payroll (lib/tools/payroll.ts), against the tool's own clearing account. They are entries, not bank
@@ -69,7 +70,7 @@ function rowsOf(tool: ToolDef, file: { name: string; bytes: Uint8Array }): strin
   // around a tab. Told by the tabs alone, as their amounts and dates have commas.
   const top = text.slice(0, 20_000).split(/\r\n|\r|\n/).filter((l) => l.trim() !== "").slice(0, 40);
   if (top.filter((l) => l.includes("\t")).length > top.length / 2) {
-    return text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).slice(0, READ_ROWS + 1).map((l) => l.split("\t", READ_COLUMNS)).filter((r) => r.some((c) => c.trim() !== ""));
+    return text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).filter((l) => l.trim() !== "").slice(0, READ_ROWS + 1).map((l) => l.split("\t", READ_COLUMNS));
   }
   return parseCsv(text, READ_ROWS, READ_COLUMNS);
 }
@@ -96,6 +97,9 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
   const first = days.length ? new Date(days.reduce((a, b) => Math.min(a, b))) : null;
   const last = days.length ? new Date(days.reduce((a, b) => Math.max(a, b))) : null;
   const problems = [...file.problems];
+  if (looksLikeXlsx(input.bytes) && [...zipEntries(input.bytes).keys()].filter((n) => /^xl\/worksheets\/[^/]+\.xml$/i.test(n)).length > 1) {
+    shown.notes = [...shown.notes, "This workbook has more than one sheet, and only the first is read. If the others have rows too, save each as a file of its own and import them all."];
+  }
   for (const d of [first, last]) {
     const wrong = d && manualDateError(d);
     if (wrong && d) problems.push(`The file runs to ${isoDay(d)}. ${wrong}`);
@@ -117,7 +121,7 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
     problems.push(
       payroll
         ? `A payroll was imported before with other figures (${named}): it was corrected since, or this is a second one for the same day. Importing it again would count it twice. Remove what was imported ${range} below, then import one file with every payroll of those days in it.`
-        : `${changed.length === 1 ? "One sale was" : `${changed.length.toLocaleString("en-US")} sales were`} imported before with other figures (${named}): a tip, a refund or a fee has changed since, another choice was made on this screen, or this file leaves some of that day's rows out. Importing them again would count them twice. Remove what was imported ${range} below, then import this file.`
+        : `${changed.length === 1 ? "One sale was" : `${changed.length.toLocaleString("en-US")} sales were`} imported before with other figures (${named}): a tip, a refund, a fee or the date has changed since, another choice was made on this screen, or this file leaves some of that day's rows out. Importing them again would count them twice. Remove what was imported ${range} below, then import this file.`
     );
   }
   const firstFresh = fresh.reduce<Date | null>((d, e) => (d && d <= e.date ? d : e.date), null);
@@ -155,6 +159,10 @@ const ORDER: Slot[] = [
   "wages", "tipsPaid", "reimbursed", "employerTaxes", "benefits", "taxesOwed", "deductionsOwed",
   "clearing",
 ];
+const DAY = 86_400_000;
+/** How far from its old day a row with the same number and figures is still taken for the same one. */
+const MOVED_DAYS = 31;
+
 /**
  * Which planned entries are new, which are in the books already, which are
  * there with other figures, and the days that were imported from a file read
@@ -184,13 +192,34 @@ async function sortOut(db: WorkspaceDb, tool: ToolDef, planned: PlannedEntry[], 
     stale.set(key, [...(stale.get(key) ?? []), e.date]);
   }
   const absent = planned.filter((e) => !there.has(e.reference));
-  const changed = absent.filter((e) => stale.has(e.rowKey));
+  // The same number and the same figures, within a month of where this file has
+  // it and gone from there: an invoice whose paid date was corrected, or sales
+  // exported in another time zone. Told by figures too, as a sale and its refund
+  // share a number.
+  const moved = new Map<string, Date>();
+  for (const e of standing) {
+    const ref = e.clientReference!;
+    if (!inFile.has(ref)) moved.set(`${start(ref, 4)}:${ref.split(":")[4]}`, e.date);
+  }
+  const days = new Set([...moved.values()].map((d) => d.getTime()));
+  const staleKey = (e: PlannedEntry): string | undefined => {
+    if (stale.has(e.rowKey)) return e.rowKey;
+    for (let n = -MOVED_DAYS; e.keyOn && n <= MOVED_DAYS; n++) {
+      const day = new Date(e.date.getTime() + n * DAY);
+      if (!days.has(day.getTime())) continue;
+      const key = e.keyOn(day);
+      if (moved.has(`${key}:${e.reference.split(":")[4]}`)) return key;
+    }
+    return undefined;
+  };
+  const was = new Map(absent.map((e) => [e, staleKey(e)]));
+  const changed = absent.filter((e) => was.get(e));
   return {
     alreadyThere: planned.length - absent.length,
     changed,
     /** The days those are booked on now. */
-    booked: [...new Set(changed.map((e) => e.rowKey))].flatMap((k) => stale.get(k)!),
-    fresh: absent.filter((e) => !stale.has(e.rowKey)),
+    booked: [...new Set(changed.map((e) => was.get(e)!))].flatMap((k) => stale.get(k)!),
+    fresh: absent.filter((e) => !was.get(e)),
     otherwise,
   };
 }

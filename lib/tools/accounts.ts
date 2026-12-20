@@ -71,7 +71,8 @@ function wanted(tool: ToolDef): Record<Slot, Wanted> {
     },
     cash: {
       type: "ASSET",
-      is: coded(CASH_ON_HAND_CODE, "Cash on Hand"),
+      // Not by the code alone: it isn't reserved, and a company's own bank account can be at it.
+      is: (a) => a.name.toLowerCase() === "cash on hand" || (a.code === CASH_ON_HAND_CODE && /\b(cash|till|drawer|register|safe)\b/i.test(a.name)),
       name: "Cash on Hand",
       description: "Notes and coins: the till and petty cash.",
       code: Number(CASH_ON_HAND_CODE),

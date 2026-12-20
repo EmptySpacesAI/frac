@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { parseStatementDate, statementDateOrder, type DateOrder } from "@/lib/csvImport";
 import { excelSerialDay } from "@/lib/xlsx";
 import { formatUSD } from "@/lib/money";
+import { TOOL_REFERENCE_PREFIX } from "@/lib/ownEntries";
 import {
   COMES_BACK,
   GIVES_BACK,
@@ -20,7 +21,7 @@ import {
   type ToolDef,
   type Treatment,
 } from "@/lib/tools/formats";
-import { payrollJournalTable } from "@/lib/tools/payrollJournal";
+import { MAX_COLUMNS, payrollJournalTable } from "@/lib/tools/payrollJournal";
 import type { Preset, Reading } from "@/lib/tools/presets";
 
 // Reads a sales tool's export — Square, Stripe, Shopify and the rest — into
@@ -45,6 +46,8 @@ export type PlannedEntry = {
   /** What says this row was imported already, and which row it is when its figures have changed since. */
   reference: string;
   rowKey: string;
+  /** The row's key had it been on another day, for one with a number of its own: an invoice's paid date can be corrected. */
+  keyOn?: (day: Date) => string;
 };
 
 /** What the person chose on the screen, over what the file's headings say. */
@@ -85,7 +88,6 @@ export type ToolFileResult = ToolFile | { ok: false; error: string };
 export const MAX_TOOL_ROWS = 20_000;
 /** How far down the headings may start: some exports open with a title and a glossary. */
 const HEADING_ROWS = 40;
-export const MAX_COLUMNS = 300;
 /** Rows named in one refusal. */
 const NAMED = 6;
 
@@ -265,8 +267,7 @@ function amountsOf(r: Row, how: Reading): PlannedEntry["amounts"] | null {
 
 export const hash = (...said: unknown[]) => createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 20);
 
-/** What marks an entry as imported from a tool: its clientReference starts with this. */
-export const TOOL_REFERENCE_PREFIX = "tool:";
+/** What marks an entry as imported from this tool: its clientReference starts with this. */
 export const toolPrefix = (toolId: string) => `${TOOL_REFERENCE_PREFIX}${toolId}:`;
 
 /**
@@ -281,14 +282,16 @@ export const toolPrefix = (toolId: string) => `${TOOL_REFERENCE_PREFIX}${toolId}
  * is stopped at too. Rows exactly alike are counted: two $5 sales on a day are
  * two, in this file and in the next.
  */
-function referencesFor(toolId: string, readBy: string, rows: Array<{ r: Row; amounts: PlannedEntry["amounts"] }>): Array<{ rowKey: string; reference: string }> {
+function referencesFor(toolId: string, readBy: string, rows: Array<{ r: Row; amounts: PlannedEntry["amounts"] }>): Array<Pick<PlannedEntry, "rowKey" | "reference" | "keyOn">> {
   const seen = new Map<string, number>();
+  const start = `${toolPrefix(toolId)}${readBy}:`;
   return rows.map(({ r, amounts }) => {
-    const rowKey = `${toolPrefix(toolId)}${readBy}:${r.refundOf ? hash("refund", r.refundOf) : hash(r.id, r.day.toISOString().slice(0, 10))}`;
+    const keyOn = (day: Date) => start + hash(r.id, day.toISOString().slice(0, 10));
+    const rowKey = r.refundOf ? start + hash("refund", r.refundOf) : keyOn(r.day);
     const base = `${rowKey}:${hash(Object.entries(amounts).sort(([a], [b]) => (a < b ? -1 : 1)))}`;
     const n = seen.get(base) ?? 0;
     seen.set(base, n + 1);
-    return { rowKey, reference: n ? `${base}:${n}` : base };
+    return { rowKey, reference: n ? `${base}:${n}` : base, ...(r.id && !r.refundOf ? { keyOn } : {}) };
   });
 }
 
@@ -489,15 +492,20 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     if (preset?.total) {
       const written = other(r, preset.total);
       const total = written ? toolCents(written) : null;
+      if (written && total === null) return void unread.push(`${where}: ${preset.total} is “${written.slice(0, 30)}”`);
       if (total !== null && total !== money.gross + money.tips) unequal.push({ where, got: money.gross + money.tips, total });
     }
     if (preset?.refund) {
       const { date, gross, tips } = preset.refund;
-      const back = [toolCents(other(r, gross)), toolCents(other(r, tips))].map((c) => -Math.abs(c ?? 0));
+      const wrong = [gross, tips].find((h) => toolCents(other(r, h)) === null);
+      if (wrong) return void unread.push(`${where}: ${wrong} is “${other(r, wrong).slice(0, 30)}”`);
+      const back = [gross, tips].map((h) => -Math.abs(toolCents(other(r, h))!));
       const none = {} as Row["money"];
       for (const k of MONEY as Money[]) none[k] = 0;
       if (back[0] || back[1]) {
-        read.push({ n: i + 1, day: toolDay(other(r, date), order) ?? day, id, refundOf: id, type: "Refund", text, is: is ?? "sale", money: { ...none, gross: back[0] || 0, tips: back[1] || 0 } });
+        const given = other(r, date) ? toolDay(other(r, date), order) : day;
+        if (!given) return void undated.push(`${where}, ${date}`);
+        read.push({ n: i + 1, day: given, id, refundOf: id, type: "Refund", text, is: is ?? "sale", money: { ...none, gross: back[0] || 0, tips: back[1] || 0 } });
       }
     }
     // An unanswered type or status is asked about below; until then its rows read as sales.

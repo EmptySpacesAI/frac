@@ -141,6 +141,9 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
       ? ({ label: "Wages go to", accounts: expenses, code: "5200", type: "EXPENSE" } as const)
       : ({ label: "Sales go to", accounts: income, code: "4000", type: "INCOME" } as const);
 
+  // The account the import will use: the one the last import did, or the one by that name, before the usual code.
+  const intoCode = preview?.accounts.find((a) => a.slot === (tool?.kind === "payroll" ? "wages" : "sales") && !a.isNew)?.code ?? into.code;
+
   function change(next: Partial<Picked>) {
     if (!file || !tool || !preview || busy === "write") return;
     const merged = { ...picked, ...next };
@@ -401,7 +404,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
               <AccountCombobox
                 id={`${id}-into`}
                 accounts={into.accounts}
-                value={picked.intoId ?? into.accounts.find((a) => a.code === into.code)?.id ?? ""}
+                value={picked.intoId ?? into.accounts.find((a) => a.code === intoCode)?.id ?? ""}
                 onChange={(intoId) => change({ intoId })}
                 groups={[{ type: into.type }]}
                 aria-label={into.label}
