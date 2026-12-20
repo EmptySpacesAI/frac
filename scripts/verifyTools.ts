@@ -455,7 +455,7 @@ async function withDatabase() {
   const { importedTools } = await import("@/lib/tools/status");
   const { profitAndLoss, trialBalance } = await import("@/lib/reports");
   const { closeBooks, setBooksLock } = await import("@/lib/lock");
-  const { reverseEntry } = await import("@/lib/journalEdits");
+  const { reverseEntry, splitTransaction } = await import("@/lib/journalEdits");
   const { withSyncLock } = await import("@/lib/syncWorkspace");
   const { endOfDay } = await import("@/lib/period");
 
@@ -680,12 +680,34 @@ async function withDatabase() {
     const held = await moveToClearing(rdb, onpay, (await toolBank(rdb, onpay))!.rows.map((r) => r.lineId));
     check("benefits filed as a cost before the first import don't stop the rule", held.ok && held.moved === 1 && held.taught, held);
 
+    const chart = await createWorkspace({ slug: `${SLUG}-chart`, name: "Verify Tools Chart", ownerEmail: OWNER, profile: { entityType: "LLC_SINGLE", industry: "RETAIL" } });
+    const cdb = workspaceDb(chart.id);
+    await cdb.account.update({ where: { workspaceId_code: { workspaceId: chart.id, code: "5200" } }, data: { name: "Subcontractors" } });
+    const wagesAt = await cdb.account.create({ data: { code: "5150", name: "Payroll", type: "EXPENSE", normalBalance: "DEBIT" } });
+    const slotOf = (r: Awaited<ReturnType<typeof importToolFile>>, slot: Slot) => (r.ok ? r.accounts.find((a) => a.slot === slot)?.code : null);
+    const renumbered = await importToolFile(cdb, pay, input(JOURNAL), true);
+    check("wages go to the account named Payroll, not to whatever is at 5200", slotOf(renumbered, "wages") === "5150", renumbered);
+    await cdb.account.update({ where: { id: wagesAt.id }, data: { name: "Shop staff" } });
+    await cdb.account.create({ data: { code: "2205", name: "State Payroll Taxes Payable", type: "LIABILITY", normalBalance: "CREDIT" } });
+    const after2 = await importToolFile(cdb, pay, input(JOURNAL.replace("07/02/2026", "07/16/2026").replace("07/09/2026", "07/23/2026")), false);
+    check("the next payroll books to the accounts the last one did", slotOf(after2, "wages") === "5150" && slotOf(after2, "taxesOwed") === slotOf(renumbered, "taxesOwed"), after2);
+
     await row2("2025-12-10", "SQUARE INC DES:SQ1210", 1000, "4990");
     await setBooksLock(rdb, day("2025-12-31"));
     await importToolFile(rdb, square, input(KNOWN[0].file), true);
     await row2("2026-07-02", "SQUARE INC DES:SQ0702", 2289, "4000");
+    const splitRow = async (date: string, description: string, parts: Array<[string, number]>) => {
+      await row2(date, description, parts.reduce((n, [, c]) => n + c, 0), parts[0][0]);
+      const t = await rdb.transaction.findFirstOrThrow({ where: { description } });
+      const r = await splitTransaction(rdb, t.id, await Promise.all(parts.map(async ([code, c]) => ({ accountId: (await rdb.account.findUniqueOrThrow({ where: { workspaceId_code: { workspaceId: two.id, code } } })).id, amountCents: c }))));
+      if (!r.ok) throw new Error(r.error);
+    };
+    await splitRow("2026-03-02", "SQUARE INC DES:SQ0302", [["4000", 900], ["2100", 100]]);
+    await splitRow("2026-03-03", "SQ SETTLE 0303", [["4000", 900], ["2600", 5000]]);
+    await row2("2026-07-02", "SQ SETTLE 0702", 520, "4000");
     const shutOld = await moveToClearing(rdb, square, (await toolBank(rdb, square))!.rows.filter((r) => !r.outside).map((r) => r.lineId));
-    check("an uncategorized deposit in a closed year doesn't stop the rule: no rule touches it", shutOld.ok && shutOld.taught, shutOld);
+    const onSquare = (await rdb.categoryRule.findMany({ where: { account: { name: "Square Clearing" } } })).map((r) => r.matchKey);
+    check("neither an uncategorized deposit in a closed year nor one split with sales tax stops the rule; one split with a loan does", shutOld.ok && shutOld.moved === 2 && onSquare.length === 1 && /^square inc/.test(onSquare[0]), [shutOld, onSquare]);
     const one = await rdb.journalEntry.findFirstOrThrow({ where: { clientReference: { startsWith: "tool:square:" } } });
     await reverseEntry(rdb, one.id);
     const off = await removeToolEntries(rdb, square, day("2026-07-01"), day("2026-07-31"));

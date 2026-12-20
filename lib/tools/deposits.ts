@@ -186,13 +186,19 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
   // A bank that writes net pay and taxes the same way: one rule can't send each to its own account.
   const goes = new Map<string, Set<string>>();
   for (const r of rows) goes.set(r.key, (goes.get(r.key) ?? new Set()).add(r.to.id));
-  /** Whether a rule sending this bank line to `to` would be right, going by its words and, unless it was split, by where it is filed. */
-  const agrees = (text: string, at: { id: string; code: string; type: string } | null, to: Account): boolean => {
-    if (byWords(text)?.id !== to.id) return false;
-    if (!at || at.id === to.id) return true;
-    if (sales) return at.type === "INCOME";
-    return to === taxes ? at.type === "EXPENSE" : (to === deductions ? benefitCodes : wageCodes).has(at.code);
-  };
+  /**
+   * Whether a rule sending this bank line to `to` would be right, going by its
+   * words and by what it is filed to. A deposit split into sales, fees, tax and
+   * tips is a payout all the same; one with a loan in it isn't, nor is a
+   * withdrawal split between pay and taxes one or the other.
+   */
+  const agrees = (text: string, filed: Array<{ id: string; code: string; name: string; type: string }>, to: Account): boolean =>
+    byWords(text)?.id === to.id &&
+    filed.every((a) => {
+      if (a.id === to.id) return true;
+      if (sales) return a.type === "INCOME" || (filed.length > 1 && (a.type === "EXPENSE" || (a.type === "LIABILITY" && /\b(sales tax|tips|gift)\b/i.test(a.name))));
+      return to === taxes ? a.type === "EXPENSE" : (to === deductions ? benefitCodes : wageCodes).has(a.code);
+    });
   return { clearing, phrases, agrees, rows: rows.map((r) => ({ ...r, learn: r.learn && goes.get(r.key)!.size === 1 })) };
 }
 
@@ -265,12 +271,10 @@ export async function moveToClearing(
     const bank = pickBankLine(t.source, parts, Number(t.amountCents));
     const text = searchText(t.description);
     const side = parts.filter((l) => l !== bank);
-    // A split is nothing a rule rewrites or repeats.
-    const at = parts.length === 2 ? side[0] : null;
     if (side.some((l) => moving.has(l.id))) continue;
     // Nor does one touch a closed period.
     const open = side.some((l) => UNCATEGORIZED_CODES.has(l.account.code)) && !isLocked(t.date, lockedThrough);
-    const fits = found.agrees(text, at && at.account, to) && !open;
+    const fits = found.agrees(text, side.map((l) => l.account), to) && !open;
     if (!fits) teaches.set(key, false);
   }
   let moved = 0;

@@ -201,6 +201,26 @@ export async function accountsFor(
   const use = (slot: Slot, a: Existing, taxLine: string | null = null) =>
     out.set(slot, { slot, id: a.id, code: a.code, name: a.name, type: a.type as AccountType, description: "", taxLine });
 
+  // The accounts this tool's entries used before, so that a second import doesn't
+  // split what is owed or paid over two. Told by what their lines say.
+  const memos = tool.kind === "payroll" ? Object.entries(LINE.payroll) : [];
+  const before = memos.length
+    ? await db.journalLine.findMany({
+        where: { memo: { in: memos.map(([, memo]) => memo) }, journalEntry: { clientReference: { startsWith: toolPrefix(tool.id) }, reversedBy: { is: null } } },
+        select: { memo: true, accountId: true },
+        distinct: ["memo", "accountId"],
+      })
+    : [];
+  const likely = (slot: Slot, w: Wanted): Existing | undefined => {
+    const open = all.filter((a) => a.type === w.type && !a.isArchived);
+    const used = before.filter((l) => l.memo === LINE[tool.kind][slot]).map((l) => l.accountId);
+    const fits = open.filter((a) => w.is(a));
+    const same = fits.filter((a) => a.name.toLowerCase() === w.name.toLowerCase());
+    const usual = (from: Existing[]) => from.find((a) => a.code === String(w.code));
+    // By its name before its code: a chart renumbered can have anything at 5200.
+    return open.find((a) => used.includes(a.id)) ?? usual(same) ?? same[0] ?? usual(fits) ?? fits[0];
+  };
+
   let full: string | null = null;
   const find = (slot: Slot): void => {
     if (out.has(slot)) return;
@@ -208,9 +228,7 @@ export async function accountsFor(
     const own =
       (slot === "clearing" && clearing && all.find((a) => a.id === clearing.id)) ||
       (slot === main && intoId && all.find((a) => a.id === intoId)) ||
-      // The one at the usual code first: another can have its name.
-      all.find((a) => a.type === w.type && !a.isArchived && a.code === String(w.code) && w.is(a)) ||
-      all.find((a) => a.type === w.type && !a.isArchived && w.is(a)) ||
+      likely(slot, w) ||
       // Fees go to 5900, which every chart has, when no account is for them alone.
       (slot === "fees" && all.find((a) => a.code === "5900" && a.type === "EXPENSE" && !a.isArchived));
     if (own) return void use(slot, own);
