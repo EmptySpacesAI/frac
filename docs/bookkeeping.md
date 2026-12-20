@@ -377,6 +377,35 @@ can't carry one, so it is there, and the page says how much of the column that i
 reclassifies a closed transaction, go with the transaction they correct: a reversed sale
 comes off its own class. `pnpm run verify:classes` holds all of it.
 
+## Reconciling statements
+
+Reconcile (`app/(app)/reconcile`, `lib/statements.ts`) ticks a bank or card statement off
+against the books: its end date and balance, then every row that is on it, and it can be
+finished only when the balance it carries on from plus what is ticked comes to the
+statement's balance. It is not the books-against-the-bank check (`lib/reconcile.ts`,
+Integrations), which compares today's balance with the one a bank's feed reports and can't
+say which row is wrong.
+
+- **The opening balance** is the last finished statement's. An account's first starts from
+  zero and lists everything before it too, opening balance included, so "Tick everything
+  through" the day before covers the years already behind it.
+- **Amounts are in the account's own currency**, and on a card what is owed: a charge adds,
+  a payment takes off. A pending charge isn't listed, as no statement has it.
+- **A tick is on the transaction**, or on the journal entry when no transaction is behind
+  it: both outlive a rebuild. Each bank of a matched transfer has its own half, so matching
+  and unmatching keep ticks, and merging a hand-added row into the bank's moves them
+  (`moveTicks`).
+- **Something reconciled that is changed or removed later** is found by comparing each tick
+  with the amount and day it was finished with. The page names it, and so does the close
+  checklist, which also says when a reconciled account's statements stop short of the close
+  date. Nothing is refused: the fix is to put it back, or to undo the statement.
+- **Undo** opens the last finished statement again with its ticks; only the last, since the
+  next one's opening balance is its. Nothing here changes a booked amount, so it all works in
+  a closed period.
+
+`get_reconciliation` and `reconcile_statement` are the same for an assistant holding the
+statement. `pnpm run verify:statements` holds all of it.
+
 ## Paperwork
 
 Every transaction can carry its paperwork — the receipt for a card charge, the

@@ -9,6 +9,7 @@ import { formatUSD } from "@/lib/money";
 import { endOfDay, formatDate, startOfDay, toInputDate } from "@/lib/period";
 import { companyToday } from "@/lib/companyClock";
 import { reconciliation, OPENING_BALANCE_CODE } from "@/lib/reconcile";
+import { statementStandings } from "@/lib/statements";
 import { needsReview } from "@/lib/transactions";
 import { manualTwins } from "@/lib/duplicates";
 import { DUE_TO_FOUNDERS_CODE } from "@/lib/categorize/decide";
@@ -66,12 +67,13 @@ async function balancesAt(db: TenantDb, through: Date) {
 export async function closeChecks(db: TenantDb, from: Date, through: Date): Promise<CloseCheck[]> {
   const to = endOfDay(through);
   const range = `from=${toInputDate(from)}&to=${toInputDate(to)}`;
-  const [review, pending, recon, { accounts, usdOf, nativeOf }, twins] = await Promise.all([
+  const [review, pending, recon, { accounts, usdOf, nativeOf }, twins, statements] = await Promise.all([
     db.transaction.count({ where: { AND: [needsReview(null), { date: { gte: from, lte: to } }] } }),
     db.transaction.count({ where: { isPending: true, isIgnored: false, date: { gte: from, lte: to } } }),
     reconciliation(db),
     balancesAt(db, to),
     manualTwins(db),
+    statementStandings(db),
   ]);
   const checks: CloseCheck[] = [];
 
@@ -129,6 +131,27 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
           href: "/integrations",
         }
   );
+
+  // Only for a company that reconciles statements: the others are told by the
+  // check above, and nobody is sent to do paperwork they never started.
+  const reconciled = statements.filter((s) => s.finished.length > 0 && !s.account.isArchived);
+  const changed = reconciled.filter((s) => s.changed.length > 0);
+  const behind = reconciled.filter((s) => s.finished[0].endDate < startOfDay(through));
+  if (reconciled.length > 0) {
+    checks.push({
+      id: "statements",
+      label: "Statements reconciled",
+      status: changed.length + behind.length === 0 ? "ok" : "todo",
+      detail:
+        changed.length + behind.length === 0
+          ? `${reconciled.map((s) => s.account.name).join(", ")}: reconciled through ${formatDate(to)} or later.`
+          : [
+              ...changed.map((s) => `${s.account.name} has ${s.changed.length} ${s.changed.length === 1 ? "item" : "items"} changed after being reconciled.`),
+              ...behind.map((s) => `${s.account.name} is reconciled through ${formatDate(s.finished[0].endDate)} only.`),
+            ].join(" "),
+      href: "/reconcile",
+    });
+  }
 
   // Booked once a month is over, by a sync or an import; with neither since,
   // the period would close without it and the next one take it twice.

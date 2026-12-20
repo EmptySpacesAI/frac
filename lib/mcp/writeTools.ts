@@ -18,6 +18,8 @@ import { booksLockedThrough, closeBooks, setBooksLock } from "@/lib/lock";
 import { addTransaction, createManualEntry } from "@/lib/manual";
 import { toCents } from "@/lib/money";
 import { bookOpeningBalance } from "@/lib/reconcile";
+import { plainMoney, toMinorUnits } from "@/lib/currency";
+import { MAX_TICKS_AT_ONCE, editStatement, finishStatement, startStatement, statementStandings, statementWork, tickItems } from "@/lib/statements";
 import { bookResidual } from "@/lib/close";
 import { importStatement } from "@/lib/csvImport";
 import { Refused } from "@/lib/result";
@@ -36,6 +38,7 @@ import {
   accountByCode,
   accountsByCode,
   bankLineIds,
+  day,
   labelByName,
   labelsByName,
   parseDay,
@@ -897,6 +900,68 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         booked: usd(Math.abs(r.differenceCents)),
         balance: r.differenceCents > 0 ? "raised" : "lowered",
         entry_id: r.entryId,
+      };
+    }
+  );
+
+  tool(
+    "reconcile_statement",
+    {
+      title: "Reconcile a bank or card statement",
+      status: ["Reconciling the statement…", "Statement reconciled"],
+      description:
+        "Ticks off what is on a bank or card statement against the books, as on the Reconcile page, and finishes when the " +
+        "balance it carries on from plus what is ticked comes to the statement's balance. Changes no booked amount. Call it " +
+        "with the statement's end date and balance and, from get_reconciliation, either `on_statement` (the items that are on " +
+        "it) or `not_on_statement` (tick everything else through the end date). Each call replaces the ticks. While the " +
+        "difference isn't zero it stays under way, and the result says how far off it is: find the cause, a missing or " +
+        "doubled transaction, and tell the person. Never leave an item off just to make the difference zero.",
+      input: {
+        account_code: AccountCode.describe("The bank or card account, by code."),
+        end_date: Day().describe("The statement's last day."),
+        statement_balance: z
+          .number()
+          .max(1e10)
+          .min(-1e10)
+          .describe("The statement's closing balance in the account's own currency. On a card, what is owed, as a positive number."),
+        on_statement: z.array(z.string().min(3).max(60)).max(MAX_TICKS_AT_ONCE).optional().describe("Item ids that are on the statement."),
+        not_on_statement: z.array(z.string().min(3).max(60)).max(MAX_TICKS_AT_ONCE).optional().describe("Item ids that are not: everything else is ticked. [] ticks everything."),
+      },
+      kind: "write",
+      destructive: true,
+      idempotent: true,
+    },
+    async (args) => {
+      if ((args.on_statement === undefined) === (args.not_on_statement === undefined)) throw new Refused("Pass on_statement or not_on_statement, one of them.");
+      const { id: accountId } = await accountByCode(db, args.account_code);
+      const standing = (await statementStandings(db)).find((s) => s.account.id === accountId);
+      if (!standing) throw new Refused("Only a bank or card account has statements to reconcile.");
+      const { account, open } = standing;
+      const endDate = parseDay(args.end_date);
+      const endingCents = toMinorUnits(args.statement_balance, account.currency);
+      if (Math.abs(Number(plainMoney(endingCents, account.currency)) - args.statement_balance) > 1e-6) throw new Refused("The balance has more decimal places than its currency.");
+      let id: string;
+      if (open) {
+        if (day(open.endDate) !== args.end_date) throw new Refused(`The statement of ${day(open.endDate)} is under way on ${account.name}. Finish that one first, or the person can discard it on the Reconcile page.`);
+        id = open.id;
+        unwrap(await editStatement(db, id, { endDate, endingCents }));
+      } else {
+        id = unwrap(await startStatement(db, { accountId, endDate, endingCents })).id;
+      }
+      unwrap(await tickItems(db, id, { only: true, ...(args.on_statement ? { on: args.on_statement } : { through: endDate, except: args.not_on_statement }) }));
+      const work = (await statementWork(db, id))!;
+      const money = (cents: number) => Number(plainMoney(cents, account.currency));
+      const missing = (args.on_statement ?? []).filter((k) => !work.items.some((i) => i.key === k));
+      const done = work.differenceCents === 0 && missing.length === 0;
+      if (done) unwrap(await finishStatement(db, id));
+      return {
+        finished: done,
+        opening_balance: money(work.openingCents),
+        ticked: work.items.filter((i) => i.ticked).length,
+        ticked_total: money(work.tickedCents),
+        statement_balance: money(work.endingCents),
+        difference: money(work.differenceCents),
+        ...(missing.length ? { not_found: missing, note: "Those ids aren't on this account through the end date, or are on a finished statement. get_reconciliation has the current ones." } : {}),
       };
     }
   );

@@ -81,6 +81,7 @@ model Account {
   assetsAccumulated  FixedAsset[] @relation("AssetAccumulated")
   assetsDepreciation FixedAsset[] @relation("AssetDepreciation")
   aiSuggestions AiSuggestion[]
+  statements    StatementReconciliation[]
 
   @@unique([workspaceId, code])
   // Target of JournalLine's composite foreign key; `id` alone is the PK.
@@ -276,6 +277,51 @@ model TransactionTag {
   @@id([transactionId, labelId])
   @@index([workspaceId, transactionId])
   @@index([workspaceId, labelId])
+}
+
+// One bank or card statement, ticked off against the books (lib/statements.ts).
+// Under way until finishedAt, and at most one under way per account: a partial
+// unique index in the migration. Amounts are in the account's own currency, as
+// the statement prints them: what is in a bank, what is owed on a card.
+model StatementReconciliation {
+  id           String    @id @default(cuid())
+  workspaceId  String    @default(dbgenerated("current_workspace_id()"))
+  accountId    String
+  // The statement's last day.
+  endDate      DateTime
+  // The last finished statement's balance, or 0 for the account's first.
+  openingCents BigInt
+  endingCents  BigInt
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account         @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
+  lines     StatementLine[]
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, accountId, endDate])
+}
+
+// One thing ticked as on the statement, as it was then. itemKey names the
+// transaction ("t:<id>") or, where there is none, the journal entry
+// ("e:<id>"), and is no foreign key: a rebuild replaces a transaction's entry,
+// and one that is removed must leave this behind to say so.
+model StatementLine {
+  workspaceId      String   @default(dbgenerated("current_workspace_id()"))
+  reconciliationId String
+  accountId        String
+  itemKey          String
+  date             DateTime
+  description      String
+  // Signed as the statement's balance moves: money into a bank, a charge on a card.
+  amountCents      BigInt
+
+  workspace      Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  reconciliation StatementReconciliation @relation(fields: [workspaceId, reconciliationId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@id([workspaceId, accountId, itemKey])
+  @@index([workspaceId, reconciliationId])
 }
 
 // The paperwork behind a transaction: a receipt, an invoice, a bill. On
@@ -616,6 +662,8 @@ model Workspace {
   documentContents DocumentContent[]
   labels           Label[]
   transactionTags  TransactionTag[]
+  statementReconciliations StatementReconciliation[]
+  statementLines   StatementLine[]
   customers        Customer[]
   invoices         Invoice[]
   invoiceLines     InvoiceLine[]

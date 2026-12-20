@@ -24,7 +24,7 @@ import { documentFile } from "@/lib/documents";
 import { booksLock, booksLockedThrough, isLocked } from "@/lib/lock";
 import { overviewFigures, transactionsToReview, uncategorizedBuckets } from "@/lib/overview";
 import { endOfDay, FAR_PAST, formatMonthYear, startOfDay, toInputDate } from "@/lib/period";
-import { companyNow } from "@/lib/companyClock";
+import { companyNow, companyToday } from "@/lib/companyClock";
 import {
   accountLedger,
   balanceSheet,
@@ -50,6 +50,7 @@ import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import { bankSyncState } from "@/lib/setup";
 import type { SyncTarget } from "@/lib/syncWorkspace";
 import { reconciliation } from "@/lib/reconcile";
+import { statementStandings, unreconciledItems } from "@/lib/statements";
 import { plainMoney } from "@/lib/currency";
 import { transferCandidatesFor } from "@/lib/transfers";
 import { TXN_SOURCES, sourceLabel } from "@/lib/types";
@@ -112,6 +113,9 @@ const asOfInput = {
 
 /** `now`: the company's wall clock, so "today" is the company's (R-M17). */
 const asOfDate = (value: string | undefined, now: Date): Date => endOfDay(value ? parseDay(value) : now);
+
+/** Unreconciled items in one answer: a busy month, and not a first statement's years. */
+const MAX_ITEMS = 300;
 
 // Model APIs cap an image at 5 MB of base64, which is a third bigger than the
 // file: about 3.7 MB of image. Measured on the base64, with some margin.
@@ -929,6 +933,62 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           action: r.action,
           detail: r.detail,
         })),
+      };
+    }
+  );
+
+  tool(
+    "get_reconciliation",
+    {
+      title: "Statement reconciliation",
+      status: ["Reading the statements…", "Statement reconciliation"],
+      description:
+        "Which bank and card accounts are reconciled against their statements, and through when; what was changed or removed " +
+        "after it was reconciled; and, with account_code, the items in the books that no finished statement has, whose ids " +
+        "reconcile_statement takes. Not the same as get_company_overview's books_vs_bank, which is today's balance against " +
+        "the one the bank's feed reports. Amounts are in the account's own currency: positive raises the statement's " +
+        "balance (money into a bank, a charge on a card), negative lowers it.",
+      input: {
+        account_code: AccountCode.optional().describe("One bank or card account, by code, with its items."),
+        through: Day().optional().describe("With account_code: items up to this day, the statement's last. Defaults to today."),
+      },
+      kind: "read",
+    },
+    async (args) => {
+      const standings = await statementStandings(db);
+      const wanted = args.account_code ? standings.filter((s) => s.account.code === args.account_code) : standings;
+      if (args.account_code && wanted.length === 0) throw new Refused("That isn't a bank or card account. get_reconciliation without a code lists them.");
+      const accounts = wanted.map(({ account: a, open, finished, changed }) => {
+        const money = (cents: number) => Number(plainMoney(cents, a.currency));
+        return {
+          code: a.code,
+          name: a.name,
+          currency: a.currency,
+          reconciled_through: finished[0] ? day(finished[0].endDate) : null,
+          ...(finished[0] ? { balance_then: money(finished[0].endingCents) } : {}),
+          ...(open ? { under_way: { end_date: day(open.endDate), statement_balance: money(open.endingCents) } } : {}),
+          ...(changed.length
+            ? {
+                changed_since: changed.slice(0, 50).map((c) => ({
+                  id: c.key,
+                  description: c.description,
+                  date: day(c.date),
+                  amount: money(c.amountCents),
+                  on_statement_of: day(c.statement),
+                  now: c.now ? { amount: money(c.now.amountCents), date: day(c.now.date) } : "removed from this account",
+                })),
+              }
+            : {}),
+        };
+      });
+      if (!args.account_code) return { accounts };
+      const { account } = wanted[0];
+      const items = await unreconciledItems(db, account, args.through ? parseDay(args.through) : await companyToday(db));
+      const shown = items.slice(0, MAX_ITEMS);
+      return {
+        ...accounts[0],
+        unreconciled: shown.map((i) => ({ id: i.key, date: day(i.date), description: i.description, amount: Number(plainMoney(i.amountCents, account.currency)), ...(i.ticked ? { ticked: true } : {}) })),
+        ...(items.length > shown.length ? { note: `The ${shown.length} oldest of ${items.length}. Ask for an earlier \`through\`, or use not_on_statement, which takes the rest as ticked.` } : {}),
       };
     }
   );

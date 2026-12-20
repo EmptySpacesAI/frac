@@ -127,6 +127,8 @@ export async function sourcesOf(db: TenantDb, tool: string, args: Args, out: Out
       return [{ label: "Rules", href: "/rules" }];
     case "list_labels":
       return [{ label: "Classes & tags", href: "/classes" }];
+    case "get_reconciliation":
+      return [{ label: "Reconcile", href: "/reconcile" }];
     case "list_invoices":
       return [{ label: "Invoices", href: "/invoices" }];
     case "list_bills":
