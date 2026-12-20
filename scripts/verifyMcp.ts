@@ -693,6 +693,18 @@ async function main() {
   const lists = await or.call("list_labels");
   check("clear takes the class off, and update_label renames and archives", lists.ok && JSON.stringify(lists.data.classes) === JSON.stringify([{ name: "Shops", transactions: 0, archived: true }]) && lists.data.locations[0].transactions === 1 && lists.data.tags[0].transactions === 0, lists);
 
+  console.log("\n— statements —");
+  const unreconciled = await or.call("get_reconciliation", { account_code: "1010", through: "2025-12-31" });
+  const onIt: Array<{ id: string; amount: number }> = unreconciled.ok ? unreconciled.data.unreconciled : [];
+  const statementTotal = Math.round(onIt.reduce((s, i) => s + i.amount, 0) * 100) / 100;
+  check("get_reconciliation lists what no statement has, with ids", onIt.length > 1 && unreconciled.ok && unreconciled.data.reconciled_through === null && onIt.every((i) => /^[te]:/.test(i.id)), unreconciled);
+  const isOff = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, not_on_statement: [onIt[0].id] });
+  check("reconcile_statement says how far off it is, and leaves it under way", isOff.ok && isOff.data.finished === false && Math.abs(isOff.data.difference - onIt[0].amount) < 0.005 && isOff.data.ticked === onIt.length - 1, isOff);
+  const isDone = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, on_statement: onIt.map((i) => i.id) });
+  const reconciledNow = await or.call("get_reconciliation");
+  check("…and finishes once it adds up", isDone.ok && isDone.data.finished === true && reconciledNow.ok && reconciledNow.data.accounts.find((a: { code: string }) => a.code === "1010").reconciled_through === "2025-12-31", [isDone, reconciledNow]);
+  check("a read-only connection can't reconcile", !(await or.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: 0, not_on_statement: [] })).ok);
+
   console.log("\n— paperwork —");
   const pdfBytes = Buffer.from("%PDF-1.4\n% invoice ACME-1\n");
   const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("receipt")]);
