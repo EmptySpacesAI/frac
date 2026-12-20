@@ -7,7 +7,7 @@ import ReportIntro from "@/components/ReportIntro";
 import AsOfPicker from "@/components/AsOfPicker";
 import StatCard from "@/components/StatCard";
 import ReportSection from "@/components/ReportSection";
-import ExportButton from "@/components/ExportButton";
+import ExportButton, { PdfButton } from "@/components/ExportButton";
 import { balanceSheet, RETAINED_EARNINGS_CODE } from "@/lib/reports";
 import { resolveAsOf, toInputDate } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
@@ -59,6 +59,7 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
           <div className="flex flex-wrap items-center justify-end gap-2">
             <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} fiscalStart={fiscalStart} />
             <ExportButton report="balance-sheet" workspaceId={workspace.id} asOf={period.date} />
+            <PdfButton statement="balance-sheet" workspaceId={workspace.id} asOf={period.date} />
           </div>
         }
       />

@@ -16,22 +16,34 @@ export type Actor = {
   client?: string | null;
 };
 
+async function writeActivity(db: TenantDb, actor: Actor, action: string, detail: string): Promise<void> {
+  await db.activityEvent.create({
+    data: {
+      userId: actor.userId,
+      who: actor.who.slice(0, 200),
+      via: actor.via,
+      client: actor.client?.slice(0, 100) ?? null,
+      action: action.slice(0, 100),
+      detail: detail.replace(/\s+/g, " ").trim().slice(0, 500),
+    },
+    select: { id: true },
+  });
+}
+
 export async function recordActivity(db: TenantDb, actor: Actor, action: string, detail: string): Promise<void> {
   try {
-    await db.activityEvent.create({
-      data: {
-        userId: actor.userId,
-        who: actor.who.slice(0, 200),
-        via: actor.via,
-        client: actor.client?.slice(0, 100) ?? null,
-        action: action.slice(0, 100),
-        detail: detail.replace(/\s+/g, " ").trim().slice(0, 500),
-      },
-      select: { id: true },
-    });
+    await writeActivity(db, actor, action, detail);
   } catch (e) {
     console.error("[activity] not recorded:", action, e);
   }
+}
+
+/**
+ * For the few things that must not happen unrecorded: it throws when the row
+ * can't be written, so the caller can refuse. Call it before handing anything over.
+ */
+export async function noteWebOrFail(ctx: Parameters<typeof noteWeb>[0], action: string, detail: string): Promise<void> {
+  await writeActivity(ctx.db, webActor(ctx), action, detail);
 }
 
 /** The person behind a page's server action. */

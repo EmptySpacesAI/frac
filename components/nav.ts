@@ -5,6 +5,7 @@ import {
   Bot,
   CalendarCheck,
   Hourglass,
+  IdCard,
   LayoutDashboard,
   ListTree,
   MessageCircleQuestion,
@@ -16,9 +17,14 @@ import {
   Users,
   Waves,
   Rows3,
+  Landmark,
+  Target,
   type LucideIcon,
   History,
   FileDown,
+  Truck,
+  Car,
+  House,
 } from "lucide-react";
 
 // `keywords` are the other words someone types for a page in the ⌘K palette
@@ -54,6 +60,37 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
     ],
   },
   {
+    // What the company owes, owns and can deduct: registers a person keeps,
+    // which book to the ledger or work out a figure for the tax return.
+    label: "Loans & deductions",
+    items: [
+      {
+        href: "/loans",
+        label: "Loans",
+        icon: Landmark,
+        keywords: ["loan", "mortgage", "principal", "interest", "amortization", "debt", "lender"],
+      },
+      {
+        href: "/assets",
+        label: "Assets",
+        icon: Truck,
+        keywords: ["equipment", "vehicle", "depreciation", "fixed assets", "van", "computer", "sold", "disposal"],
+      },
+      {
+        href: "/mileage",
+        label: "Mileage",
+        icon: Car,
+        keywords: ["miles", "car", "driving", "trips", "standard rate", "vehicle"],
+      },
+      {
+        href: "/home-office",
+        label: "Home office",
+        icon: House,
+        keywords: ["deduction", "8829", "square feet", "rent", "working from home", "schedule c"],
+      },
+    ],
+  },
+  {
     // The statements first, then the two views underneath them, then the
     // handoff to whoever files the return.
     label: "Reports",
@@ -71,9 +108,27 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["assets", "liabilities", "equity"],
       },
       { href: "/reports/cash-flow", label: "Cash flow", icon: Waves, keywords: ["cash"] },
+      {
+        href: "/reports/budget",
+        label: "Budget",
+        icon: Target,
+        keywords: ["plan", "budget vs actual", "forecast", "spending limit", "variance"],
+      },
       { href: "/reports/runway", label: "Runway", icon: Hourglass, keywords: ["burn", "months left"] },
       { href: "/reports/trial-balance", label: "Trial balance", icon: Sigma, keywords: ["tb"] },
       { href: "/reports/general-ledger", label: "General ledger", icon: Rows3, keywords: ["gl", "ledger"] },
+      {
+        href: "/reports/tax",
+        label: "Tax report",
+        icon: Landmark,
+        keywords: ["schedule c", "1120", "1065", "irs", "deductions", "tax form", "return"],
+      },
+      {
+        href: "/reports/1099",
+        label: "1099s",
+        icon: IdCard,
+        keywords: ["contractors", "1099-nec", "w-9", "freelancers", "subcontractors", "iris"],
+      },
       {
         href: "/reports/year-end",
         label: "Year-end",

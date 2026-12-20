@@ -5,7 +5,7 @@ import { lockError } from "@/lib/lock";
 import { isCashAccount, RAMP_CARD_CODE } from "@/lib/accounts";
 import { Refused, fail } from "@/lib/result";
 import { FAR_PAST } from "@/lib/period";
-import { RECLASS_PREFIX } from "@/lib/reclassify";
+import { reservedPrefix } from "@/lib/ownEntries";
 import { otherSideProblem } from "@/lib/journalEdits";
 
 // What the bank feeds cannot carry, written by hand. See docs/bookkeeping.md → "The books,
@@ -27,10 +27,11 @@ async function alreadyBooked(db: WorkspaceDb, clientReference: string | undefine
   });
 }
 
-// "reclass:" names a reclassification's correcting entry (lib/reclassify.ts);
-// a caller's own reference using it would be read as one.
+// The app's own entries are found by theirs (lib/ownEntries.ts): a caller's
+// reference like one would be read as it.
 function referenceError(clientReference: string | undefined): string | null {
-  return clientReference?.startsWith(RECLASS_PREFIX) ? `References starting with "${RECLASS_PREFIX}" are reserved — pick another.` : null;
+  const prefix = reservedPrefix(clientReference);
+  return prefix ? `References starting with "${prefix}" are reserved — pick another.` : null;
 }
 
 function isReferenceClash(e: unknown): boolean {
