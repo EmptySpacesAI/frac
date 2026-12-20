@@ -820,6 +820,26 @@ async function main() {
   const mileageList = await ow.call("list_mileage", { year: 2025 });
   check("list_mileage has the year and each trip", mileageList.ok && mileageList.data.miles === 110.5 && mileageList.data.booked === 77.35 && mileageList.data.trips.length === 2, mileageList);
 
+  console.log("\n— recurring —");
+  const [dues, dueTo] = await Promise.all(["5000", "5900"].map((code) => db.account.findFirstOrThrow({ where: { code }, select: { id: true } })));
+  const { saveRecurring } = await import("@/lib/recurring");
+  const standingEntry = await saveRecurring(db, {
+    name: "Yearly dues",
+    direction: null,
+    lines: [{ accountId: dues.id, debitCents: 12_050, creditCents: 0 }, { accountId: dueTo.id, debitCents: 0, creditCents: 12_050 }],
+    frequency: "YEARLY",
+    firstOn: new Date("2024-05-31T00:00:00Z"),
+    lastOn: new Date("2025-12-31T00:00:00Z"),
+    monthEnd: false,
+    auto: false,
+  });
+  const recurringId = standingEntry.ok ? standingEntry.id : "";
+  const recurringList = await ow.call("list_recurring");
+  check("list_recurring has what is due, in dollars", recurringList.ok && recurringList.data.recurring[0].amount === 120.5 && recurringList.data.recurring[0].due.map((d: { date: string }) => d.date).join() === "2024-05-31,2025-05-31" && recurringList.data.recurring[0].books_by_itself === false, [standingEntry, recurringList]);
+  const settled = [await ow.call("book_recurring", { recurring_id: recurringId, due_on: "2025-05-31" }), await ow.call("book_recurring", { recurring_id: recurringId, due_on: "2024-05-31", skip: true })];
+  const resettled = await ow.call("book_recurring", { recurring_id: recurringId, due_on: "2025-05-31" });
+  check("book_recurring books one and skips one, once each", settled[0].ok && settled[0].data.still_due.join() === "2024-05-31" && settled[1].ok && settled[1].data.skipped === "2024-05-31" && !resettled.ok && (await db.journalEntry.count({ where: { clientReference: { startsWith: `recur:${recurringId}:` } } })) === 1, [settled, resettled]);
+
   console.log("\n— home office —");
   const noType = await ow.call("set_home_office", { year: 2025, method: "SIMPLIFIED", office_square_feet: 200 });
   check("set_home_office needs to know the kind of business", !noType.ok && /business type/.test(noType.error), noType);

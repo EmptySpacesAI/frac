@@ -349,6 +349,36 @@ rebuild, the lock, the edits' refusals, the reports and the exports; run it afte
 touching `lib/rebuild.ts`, `lib/journalEdits.ts`, `lib/lock.ts`, `lib/reports.ts`,
 `lib/exports.ts` or `lib/transfers.ts`.
 
+### Recurring entries
+
+What the books need again and again and no bank brings in: rent paid from a bank that
+isn't connected, a month-end entry (`app/(app)/recurring`, `lib/recurring.ts`,
+`lib/recurrence.ts`). A person writes it once, from scratch or with "Make it recurring" on
+the menu of an entry they wrote by hand, and says how often, from when, until when, and
+whether it books by itself or waits on the page for them to press Book.
+
+- **What it books is ordinary.** Money out or in is a hand-added transaction and the rest a
+  journal entry, by the same rules as one typed in (`lib/manual.ts`), dated the day it was
+  due. From then on it can be edited, reversed or deleted like any other.
+- **When.** Each sync books what has fallen due since the last one, under the sync's lease
+  (`lib/syncWorkspace.ts → finishSync`); a company with no bank connected gets the same pass
+  on the schedule. Nothing is dated after the company's today.
+- **The day.** Counted from the first date each time, so one on the 31st is Feb 28 and then
+  Mar 31. One that starts on a shorter month's last day can be told to stay on the last day.
+- **Once.** The recurring entry itself remembers the last day booked or skipped and the
+  earlier ones that still wait (`handledThrough`, `waiting`), moved in the same transaction
+  as the entry, whose reference is `recur:<id>:<yyyy-mm-dd>`. So a deleted one never comes back.
+- **Closed books are not written to.** A day the close overtook waits on the page until the
+  books are reopened or it is skipped, and the open days after it are booked. One that would
+  start in closed months is refused, and the close checklist names what is due before it.
+- **A connected bank or card sends its own payments**, so an account one feeds is refused
+  on any line, and one connected later stops what was set up before it. The page says so. A
+  bank whose statements are imported can still bring the same payment: the Transactions page
+  then offers to merge the two, as for any hand-added one.
+- **A change is to what is still to come.** An account used here can't be archived or removed.
+
+`pnpm run verify:recurring` holds all of it.
+
 ## Paperwork
 
 Every transaction can carry its paperwork — the receipt for a card charge, the
