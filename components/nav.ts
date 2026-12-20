@@ -24,6 +24,7 @@ import {
   Target,
   type LucideIcon,
   History,
+  FileDown,
   Truck,
   Car,
   House,
@@ -53,6 +54,12 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["entries", "journal entry", "debits", "credits"],
       },
       { href: "/accounts", label: "Chart of accounts", icon: ListTree, keywords: ["coa", "accounts"] },
+      {
+        href: "/imports",
+        label: "Imports",
+        icon: FileDown,
+        keywords: ["square", "stripe", "shopify", "paypal", "clover", "toast", "etsy", "amazon", "venmo", "gusto", "adp", "paychex", "payroll", "sales", "csv", "upload"],
+      },
     ],
   },
   {

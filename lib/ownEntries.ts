@@ -14,6 +14,9 @@ export const DISPOSAL_PREFIX = "disposal:";
 /** "mileage:<id of its first trip>" — a month's trips (lib/mileage.ts). */
 export const MILEAGE_PREFIX = "mileage:";
 
+/** "tool:<tool>:…" — a sale or a payroll imported from another tool's file (lib/tools/read.ts). Removing the import deletes every entry that starts so. */
+export const TOOL_REFERENCE_PREFIX = "tool:";
+
 /** "stock:<movement id>" — what goods that moved cost, and the taking back of it (lib/inventory.ts). */
 export const STOCK_PREFIX = "stock:";
 
@@ -21,7 +24,7 @@ export const STOCK_PREFIX = "stock:";
 export const INVOICE_PAYMENT_PREFIX = "invpay:";
 export const BILL_PAYMENT_PREFIX = "billpay:";
 
-const RESERVED = [RECLASS_PREFIX, DEPRECIATION_PREFIX, DISPOSAL_PREFIX, MILEAGE_PREFIX, STOCK_PREFIX, INVOICE_PAYMENT_PREFIX, BILL_PAYMENT_PREFIX];
+const RESERVED = [RECLASS_PREFIX, DEPRECIATION_PREFIX, DISPOSAL_PREFIX, MILEAGE_PREFIX, STOCK_PREFIX, INVOICE_PAYMENT_PREFIX, BILL_PAYMENT_PREFIX, TOOL_REFERENCE_PREFIX];
 
 /** The prefix a caller's own reference may not use, or null. */
 export function reservedPrefix(clientReference: string | null | undefined): string | null {

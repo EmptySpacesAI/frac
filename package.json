@@ -23,6 +23,7 @@
     "verify:accrual": "TZ=UTC tsx scripts/verifyAccrual.ts",
     "verify:bills": "TZ=UTC tsx scripts/verifyBills.ts",
     "verify:movein": "TZ=UTC tsx scripts/verifyMoveIn.ts",
+    "verify:tools": "TZ=UTC tsx scripts/verifyTools.ts",
     "verify:reports": "TZ=UTC tsx scripts/verifyReports.ts",
     "verify:loans": "TZ=UTC tsx scripts/verifyLoans.ts",
     "verify:assets": "TZ=UTC tsx scripts/verifyAssets.ts",
