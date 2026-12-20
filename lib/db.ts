@@ -100,6 +100,10 @@ function makeClient() {
           compute: (a) => (a.proceedsCents === null ? null : Number(a.proceedsCents)),
         },
       },
+      recurringLine: {
+        debitCents: { needs: { debitCents: true }, compute: (l) => Number(l.debitCents) },
+        creditCents: { needs: { creditCents: true }, compute: (l) => Number(l.creditCents) },
+      },
       loanPayment: {
         interestCents: { needs: { interestCents: true }, compute: (p) => Number(p.interestCents) },
       },
@@ -195,6 +199,8 @@ const TENANT_TABLES = [
   "LoanPayment",
   "FixedAsset",
   "MileageTrip",
+  "RecurringEntry",
+  "RecurringLine",
   "HomeOffice",
   "AiSuggestion",
   "AiUsage",
@@ -251,6 +257,8 @@ export type TenantDb = Pick<
   | "loanPayment"
   | "fixedAsset"
   | "mileageTrip"
+  | "recurringEntry"
+  | "recurringLine"
   | "homeOffice"
   | "aiSuggestion"
   | "aiUsage"

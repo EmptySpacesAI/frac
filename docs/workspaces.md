@@ -4,7 +4,7 @@ A **workspace** is one company's books. `Workspace`, `Membership` (user ↔ work
 role `OWNER` | `ACCOUNTANT` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
 `Account`, `JournalEntry`, `JournalLine`, `Transaction`, `CategoryRule`, `Document`,
 `DocumentContent`, `TransactionNote`, `ActivityEvent`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`,
-`FixedAsset`, `MileageTrip`, `HomeOffice`, `AiSuggestion`, `AiUsage`, `WorkspaceSettings` (the
+`FixedAsset`, `MileageTrip`, `RecurringEntry`, `RecurringLine`, `HomeOffice`, `AiSuggestion`, `AiUsage`, `WorkspaceSettings` (the
 bank tokens) — has a `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
 
 Roles are defined in `lib/roles.ts` and enforced in `lib/auth/workspace.ts` —
@@ -32,7 +32,7 @@ How a request gets its books:
    `$transaction`, on purpose.
 3. Each ledger table's policy (`prisma/migrations/20260929180000_workspaces`, and
    each later table's own migration — `CategoryRule`, `Document`, `DocumentContent`,
-   `ActivityEvent`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`, `FixedAsset`, `MileageTrip`, `HomeOffice`,
+   `ActivityEvent`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`, `FixedAsset`, `MileageTrip`, `RecurringEntry`, `RecurringLine`, `HomeOffice`,
    `AiSuggestion`, `AiUsage`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
    when `workspaceId = current_workspace_id()`. `workspaceId` defaults to the same
    function, so inserts never name a workspace.

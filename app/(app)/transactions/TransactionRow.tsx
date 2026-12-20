@@ -65,6 +65,8 @@ export type Txn = {
   documents: DocumentItem[];
   /** Oldest first. */
   notes: NoteItem[];
+  /** Added by hand, so "Make it recurring" is offered (lib/recurring.ts). */
+  canRecur: boolean;
 };
 
 type CategoryOption = { id: string; code: string; name: string; type: AccountType };
@@ -389,6 +391,7 @@ export default function TransactionRow({
                     isReversal={txn.journalEntry.reversesId !== null}
                     isTransfer={isTransfer}
                     notes={txn.notes.length}
+                    canRecur={txn.canRecur}
                     label={rowLabel}
                   />
                 )}
