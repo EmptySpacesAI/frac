@@ -1,20 +1,15 @@
 import { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
-import { isCashAccount, isFeedBank, NORMAL_BALANCE, UNCATEGORIZED_INCOME_CODE } from "@/lib/accounts";
+import { NORMAL_BALANCE } from "@/lib/accounts";
 import { companyToday } from "@/lib/companyClock";
-import {
-  apportion, invoiceTotals, MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI, stateOf, type DocumentState, type Share,
-} from "@/lib/documentMath";
-import { MONEY_OUT } from "@/lib/feedSigns";
-import { deleteEntry, otherSideProblem, splitTransactionIn } from "@/lib/journalEdits";
-import { lockForEdit } from "@/lib/journal";
+import { ageing, invoiceTotals, MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI, stateOf, type Aged, type DocumentState, type Share } from "@/lib/documentMath";
+import * as payments from "@/lib/documentPayments";
+import { paidOn, refuseArchived, type DocumentKind } from "@/lib/documentPayments";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
-import { addTransactionIn, manualDateError } from "@/lib/manual";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
-import { likeText } from "@/lib/search";
+import { manualDateError } from "@/lib/manual";
+import { formatUSD } from "@/lib/money";
 import { Refused, fail, type Result } from "@/lib/result";
-import { invoiceSettlements, paidByDocument, payableLines, PAYING_TRANSACTION, type Settlement } from "@/lib/settlements";
-import { simplefinFeeds } from "@/lib/syncSimplefin";
+import { invoiceSettlements, paidByDocument } from "@/lib/settlements";
 
 // Customers and invoices. Nothing here writes to the books but a payment
 // typed in by hand (a cash sale's money, which no bank will report): an
@@ -23,8 +18,6 @@ import { simplefinFeeds } from "@/lib/syncSimplefin";
 
 export const MAX_LINES = 50;
 export const PREFIX_PATTERN = /^[A-Za-z0-9#/_-]{0,10}$/;
-/** A payment recorded on an invoice names its own entry with this, so taking it back takes the money with it. */
-const RECORDED_PREFIX = "invpay:";
 
 // ── Customers ───────────────────────────────────────────────────────────────
 
@@ -288,21 +281,41 @@ export function invoiceShares(i: { taxCents: number; taxAccountId: string | null
   return [...i.lines, ...(i.taxCents > 0 && i.taxAccountId ? [{ accountId: i.taxAccountId, amountCents: i.taxCents }] : [])];
 }
 
-async function paidOn(tx: TenantDb, invoiceId: string): Promise<number> {
-  return paidByDocument(await invoiceSettlements(tx, [invoiceId])).get(invoiceId) ?? 0;
-}
-
-/** An account the invoice is booked to may have been archived since: nothing more can be filed there, and this says which one to bring back. */
-async function refuseArchived(tx: TenantDb, shares: Share[]): Promise<void> {
-  const a = await tx.account.findFirst({ where: { id: { in: shares.map((s) => s.accountId) }, isArchived: true }, select: { code: true, name: true } });
-  if (a) throw new Refused(`${a.code} ${a.name}, which this invoice is booked to, is archived. Restore it on the Chart of accounts first.`);
-}
+const INVOICE: DocumentKind = {
+  way: "IN",
+  noun: "invoice",
+  money: "deposit",
+  recorded: "invpay:",
+  async lock(tx, id) {
+    const i = await lockInvoice(tx, id);
+    return { id, status: i.status, totalCents: i.totalCents, shares: invoiceShares(i), label: `${i.customer.name}, ${i.number}` };
+  },
+  async read(db, id) {
+    const i = await db.invoice.findUnique({
+      where: { id },
+      select: { date: true, totalCents: true, taxCents: true, taxAccountId: true, lines: { select: { accountId: true, amountCents: true } } },
+    });
+    return i && { date: i.date, totalCents: i.totalCents, shares: invoiceShares(i), taxAccountId: i.taxCents > 0 ? i.taxAccountId : null };
+  },
+  settlements: invoiceSettlements,
+  async paidBy(db, transactionIds) {
+    const rows = await db.invoicePayment.findMany({ where: { transactionId: { in: transactionIds } }, select: { invoiceId: true } });
+    return [...new Set(rows.map((r) => r.invoiceId))];
+  },
+  notPaying: (id) => ({ invoicePayments: { none: { invoiceId: id } } }),
+  add: async (tx, invoiceId, transactionId, amountCents) =>
+    (await tx.invoicePayment.create({ data: { invoiceId, transactionId, amountCents }, select: { id: true } })).id,
+  transactionOf: async (db, id) => (await db.invoicePayment.findUnique({ where: { id }, select: { transactionId: true } }))?.transactionId ?? null,
+  async remove(tx, id) {
+    await tx.invoicePayment.deleteMany({ where: { id } });
+  },
+};
 
 /** Gives a draft its number and the words it was issued with. Its day must be open. */
 async function issueLocked(tx: TenantDb, invoice: LockedInvoice): Promise<string> {
   const locked = await lockError(tx, invoice.date);
   if (locked) throw new Refused(locked);
-  await refuseArchived(tx, invoiceShares(invoice));
+  await refuseArchived(INVOICE, tx, invoiceShares(invoice));
   const number = await takeNumber(tx);
   await tx.invoice.update({
     where: { id: invoice.id },
@@ -347,7 +360,7 @@ export async function saveInvoice(db: WorkspaceDb, input: InvoiceInput, opts: { 
       if (old?.status === "ISSUED") {
         const locked = await lockError(tx, old.date, input.date);
         if (locked) throw new Refused(locked);
-        const paid = await paidOn(tx, old.id);
+        const paid = await paidOn(INVOICE, tx, old.id);
         if (p.data.totalCents < paid) throw new Refused(`${formatUSD(paid)} of it is already paid, so it can't come to less than that. Take a payment off first.`);
       }
       const id =
@@ -409,7 +422,7 @@ export async function voidInvoice(db: WorkspaceDb, id: string): Promise<Result> 
       const invoice = await lockInvoice(tx, id);
       if (invoice.status === "DRAFT") throw new Refused("It's a draft. Delete it instead.");
       if (invoice.status === "VOID") throw new Refused("It's already void.");
-      if ((await paidOn(tx, id)) > 0) throw new Refused("It has payments on it. Take them off first, or leave it as it is.");
+      if ((await paidOn(INVOICE, tx, id)) > 0) throw new Refused("It has payments on it. Take them off first, or leave it as it is.");
       // Ones worth nothing (the check bounced) go: nothing may come back to life on a void invoice.
       await tx.invoicePayment.deleteMany({ where: { invoiceId: id } });
       const closed = isLocked(invoice.date, await booksLockedThrough(tx));
@@ -422,227 +435,21 @@ export async function voidInvoice(db: WorkspaceDb, id: string): Promise<Result> 
 }
 
 // ── Getting paid ────────────────────────────────────────────────────────────
+// The rules are lib/documentPayments.ts, the same ones a bill is paid by.
 
-/** Files what a deposit brought by what the invoice sold, sales tax apart, leaving any of it that paid something else where it was. */
-async function refile(tx: TenantDb, transactionId: string, takes: Settlement["takes"], parts: Share[]): Promise<void> {
-  const t = await tx.transaction.findUniqueOrThrow({ where: { id: transactionId }, select: PAYING_TRANSACTION });
-  const taken = new Map(takes.map((x) => [x.lineId, x.amountCents]));
-  const rest = payableLines(t, "IN").map((l) => ({ accountId: l.accountId, amountCents: l.amountCents - (taken.get(l.id) ?? 0) }));
-  await splitTransactionIn(tx, transactionId, [...rest.filter((r) => r.amountCents > 0), ...parts]);
-}
+export const matchPayment = (db: WorkspaceDb, { invoiceId, ...input }: { invoiceId: string; transactionId: string; amountCents?: number; refile?: boolean }) =>
+  payments.matchPayment(INVOICE, db, { documentId: invoiceId, ...input });
 
-/**
- * Says a deposit in the books paid an invoice, or `amountCents` of it. Books
- * nothing: the deposit was income (or whatever it was filed to) when the bank
- * sent it, and stays the one record of the money. `refile` also moves it to
- * the accounts the invoice was sold under, for a deposit nobody had
- * categorised or one that holds sales tax.
- */
-export async function matchPayment(
+export const recordPayment = (
   db: WorkspaceDb,
-  input: { invoiceId: string; transactionId: string; amountCents?: number; refile?: boolean }
-): Promise<{ ok: true; amountCents: number; openCents: number } | { ok: false; error: string }> {
-  try {
-    return await db.$tx(async (tx) => {
-      // The transaction first, as every edit of one takes it; the invoice after.
-      await lockForEdit(tx, { transactionIds: [input.transactionId] });
-      const invoice = await lockInvoice(tx, input.invoiceId);
-      if (invoice.status !== "ISSUED") throw new Refused(invoice.status === "VOID" ? "It's void, so it can't be paid." : "Issue it before matching a payment to it.");
-      const t = await tx.transaction.findUnique({ where: { id: input.transactionId }, select: PAYING_TRANSACTION });
-      if (!t) throw new Refused("Deposit not found.");
-      const lines = payableLines(t, "IN");
-      if (lines.length === 0) throw new Refused("That isn't a deposit that can pay an invoice: it was money out, a transfer, still pending, or reversed.");
-      const locked = await lockError(tx, t.journalEntry!.date);
-      if (locked) throw new Refused(locked);
-      const others = await tx.invoicePayment.findMany({ where: { transactionId: t.id }, select: { invoiceId: true } });
-      if (others.some((p) => p.invoiceId === invoice.id)) throw new Refused("That deposit is already matched to this invoice. Take it off to change the amount.");
-      const settled = await invoiceSettlements(tx, [invoice.id, ...others.map((p) => p.invoiceId)]);
-      const open = invoice.totalCents - (paidByDocument(settled).get(invoice.id) ?? 0);
-      if (open <= 0) throw new Refused("It's already paid in full.");
-      const available = lines.reduce((s, l) => s + l.amountCents, 0) - settled.filter((s) => s.transaction.id === t.id).reduce((n, s) => n + s.amountCents, 0);
-      if (available <= 0) throw new Refused("All of that deposit is already matched to other invoices.");
-      const amountCents = input.amountCents ?? Math.min(open, available);
-      if (!Number.isInteger(amountCents) || amountCents <= 0) throw new Refused("Enter an amount above zero.");
-      if (amountCents > open) throw new Refused(`Only ${formatUSD(open)} of it is still owed.`);
-      if (amountCents > available) throw new Refused(`Only ${formatUSD(available)} of that deposit is left to match.`);
-      if (input.refile) await refuseArchived(tx, invoiceShares(invoice));
-      const made = await tx.invoicePayment.create({ data: { invoiceId: invoice.id, transactionId: t.id, amountCents }, select: { id: true } });
-      if (input.refile) {
-        const mine = (await invoiceSettlements(tx, [invoice.id])).find((s) => s.paymentId === made.id)!;
-        await refile(tx, t.id, mine.takes, apportion(invoiceShares(invoice), invoice.totalCents - open, amountCents));
-      }
-      return { ok: true as const, amountCents, openCents: open - amountCents };
-    });
-  } catch (e) {
-    return fail(e);
-  }
-}
+  { invoiceId, ...input }: { invoiceId: string; date: Date; amountCents: number; fundsAccountId: string; clientReference: string }
+) => payments.recordPayment(INVOICE, db, { documentId: invoiceId, ...input });
 
-/**
- * Records money no bank will report: cash, a check that went to an account
- * Frac doesn't see, an owner paid personally. This one does write to the
- * books, the only thing on an invoice that does, because nothing else will:
- * a transaction for the money, filed to what the invoice sold. Refused into a
- * bank that is connected, whose own deposit will arrive and be matched.
- */
-export async function recordPayment(
-  db: WorkspaceDb,
-  input: { invoiceId: string; date: Date; amountCents: number; fundsAccountId: string; clientReference: string }
-): Promise<{ ok: true; openCents: number } | { ok: false; error: string }> {
-  const clientReference = `${RECORDED_PREFIX}${input.clientReference}`;
-  try {
-    return await db.$tx(async (tx) => {
-      const invoice = await lockInvoice(tx, input.invoiceId);
-      // Read under the invoice's lock, so a second press waits for the first and finds it.
-      const before = await tx.invoicePayment.count({ where: { invoiceId: invoice.id, transaction: { journalEntry: { clientReference } } } });
-      if (before > 0) return { ok: true as const, openCents: invoice.totalCents - (await paidOn(tx, invoice.id)) };
-      if (invoice.status !== "ISSUED") throw new Refused(invoice.status === "VOID" ? "It's void, so it can't be paid." : "Issue it before recording a payment on it.");
-      const paid = await paidOn(tx, invoice.id);
-      const open = invoice.totalCents - paid;
-      if (open <= 0) throw new Refused("It's already paid in full.");
-      if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) throw new Refused("Enter an amount above zero.");
-      if (input.amountCents > open) throw new Refused(`Only ${formatUSD(open)} of it is still owed.`);
-      await refuseFedBank(tx, input.fundsAccountId);
-      await refuseArchived(tx, invoiceShares(invoice));
-      const transactionId = await addTransactionIn(tx, {
-        direction: "IN",
-        date: input.date,
-        description: `${invoice.customer.name}, ${invoice.number}`.slice(0, 200),
-        fundsAccountId: input.fundsAccountId,
-        parts: apportion(invoiceShares(invoice), paid, input.amountCents),
-        clientReference,
-      });
-      await tx.invoicePayment.create({ data: { invoiceId: invoice.id, transactionId, amountCents: input.amountCents }, select: { id: true } });
-      return { ok: true as const, openCents: open - input.amountCents };
-    });
-  } catch (e) {
-    return fail(e);
-  }
-}
+export const removePayment = (db: WorkspaceDb, paymentId: string) => payments.removePayment(INVOICE, db, paymentId);
 
-/** A bank whose own feed will bring this money in: typing it in as well books it twice. */
-export async function refuseFedBank(tx: TenantDb, accountId: string): Promise<void> {
-  const account = await tx.account.findUnique({ where: { id: accountId }, select: { id: true, code: true, name: true, type: true, isCash: true, isArchived: true } });
-  if (!account) throw new Refused("Pick where the money went.");
-  const fed =
-    (isFeedBank(account) && (await otherSideProblem(tx, account, undefined, "MANUAL")) !== null) ||
-    (isCashAccount(account) && (await simplefinFeeds(tx, account.id)));
-  if (fed && !account.isArchived) {
-    throw new Refused(`${account.name} is connected, so this will arrive by itself and would be counted twice. Match it once the bank sends it.`);
-  }
-}
+export const depositsFor = (db: TenantDb, invoiceId: string, search?: string) => payments.candidatesFor(INVOICE, db, invoiceId, search);
 
-/**
- * Takes a payment off an invoice. A deposit stays in the books as it is. A
- * payment that was recorded here goes altogether, its money with it: left
- * behind, it would count a second time when the right one is put in.
- */
-export async function removePayment(db: WorkspaceDb, paymentId: string): Promise<{ ok: true; deletedTransaction: boolean } | { ok: false; error: string }> {
-  try {
-    const p = await db.invoicePayment.findUnique({
-      where: { id: paymentId },
-      select: {
-        transactionId: true,
-        transaction: { select: { source: true, journalEntry: { select: { id: true, clientReference: true } }, _count: { select: { invoicePayments: true } } } },
-      },
-    });
-    if (!p) throw new Refused("Payment not found. It may have been taken off already.");
-    const entry = p.transaction.journalEntry;
-    if (p.transaction.source === "MANUAL" && entry?.clientReference?.startsWith(RECORDED_PREFIX) && p.transaction._count.invoicePayments === 1) {
-      const r = await deleteEntry(db, entry.id);
-      return r.ok ? { ok: true, deletedTransaction: true } : r;
-    }
-    await db.$tx(async (tx) => {
-      await lockForEdit(tx, { transactionIds: [p.transactionId] });
-      const t = await tx.transaction.findUnique({ where: { id: p.transactionId }, select: { date: true, journalEntry: { select: { date: true } } } });
-      const locked = t ? await lockError(tx, t.journalEntry?.date ?? t.date) : null;
-      if (locked) throw new Refused(locked);
-      await tx.invoicePayment.deleteMany({ where: { id: paymentId } });
-    });
-    return { ok: true, deletedTransaction: false };
-  } catch (e) {
-    return fail(e);
-  }
-}
-
-export type Deposit = {
-  id: string;
-  date: Date;
-  description: string;
-  /** What of it isn't matched to an invoice yet. */
-  availableCents: number;
-  accounts: string[];
-  /** Comes to exactly what is owed. */
-  exact: boolean;
-  /** Whether it can be filed by the invoice's own accounts, and whether that would change anything. */
-  refile: "no" | "offer" | "suggest";
-};
-
-const DEPOSITS_READ = 400;
-const DEPOSITS_SHOWN = 40;
-
-/**
- * Deposits that could have paid an invoice: the ones for exactly what is owed
- * first, however old, then the newest. `search`: words on the bank's line, or
- * an amount, for one further back than the list goes.
- */
-export async function depositsFor(db: TenantDb, invoiceId: string, search?: string): Promise<Deposit[]> {
-  const invoice = await db.invoice.findUnique({
-    where: { id: invoiceId },
-    select: { id: true, date: true, totalCents: true, taxCents: true, taxAccountId: true, lines: { select: { accountId: true } } },
-  });
-  if (!invoice) return [];
-  const [lockedThrough, paid] = await Promise.all([booksLockedThrough(db, { view: true }), paidOn(db, invoiceId)]);
-  const open = invoice.totalCents - paid;
-  const could: Prisma.TransactionWhereInput = {
-    NOT: MONEY_OUT,
-    isIgnored: false,
-    isPending: false,
-    transferPairId: null,
-    journalEntry: { reversedBy: { is: null }, ...(lockedThrough ? { date: { gt: lockedThrough } } : {}) },
-    // A customer may pay before the invoice is written; a quarter is early enough.
-    date: { gte: new Date(invoice.date.getTime() - 92 * 86_400_000) },
-    invoicePayments: { none: { invoiceId } },
-  };
-  const read = (where: Prisma.TransactionWhereInput, take: number) =>
-    db.transaction.findMany({ where: { AND: [could, where] }, orderBy: [{ date: "desc" }, { id: "desc" }], take, select: PAYING_TRANSACTION });
-  const words = search?.trim();
-  const amount = words ? parseMoneyInput(words) : null;
-  // The newest, and the exact ones on their own: a busy shop's February deposit is thousands of rows down by December.
-  const [exact, newest] = await Promise.all([
-    words ? [] : read({ amountCents: open }, DEPOSITS_SHOWN),
-    read(words ? { OR: [{ description: { contains: likeText(words), mode: "insensitive" } }, ...(amount ? [{ amountCents: amount }] : [])] } : {}, DEPOSITS_READ),
-  ]);
-  const rows = [...new Map([...exact, ...newest].map((t) => [t.id, t])).values()];
-  const ids = rows.map((t) => t.id);
-  const busy = await db.invoicePayment.findMany({ where: { transactionId: { in: ids } }, select: { invoiceId: true } });
-  const used = new Map<string, number>();
-  for (const s of await invoiceSettlements(db, [...new Set(busy.map((b) => b.invoiceId))])) {
-    used.set(s.transaction.id, (used.get(s.transaction.id) ?? 0) + s.amountCents);
-  }
-  const names = new Map((await db.account.findMany({ select: { id: true, code: true, name: true } })).map((a) => [a.id, a]));
-  const own = new Set(invoice.lines.map((l) => l.accountId));
-  const out: Deposit[] = [];
-  for (const t of rows) {
-    if (isLocked(t.journalEntry!.date, lockedThrough)) continue;
-    const lines = payableLines(t, "IN");
-    const availableCents = lines.reduce((s, l) => s + l.amountCents, 0) - (used.get(t.id) ?? 0);
-    if (availableCents <= 0) continue;
-    const bothSides = t.journalEntry!.lines.filter((l) => l.debitCents > 0).length > 1;
-    const filed = lines.every((l) => own.has(l.accountId)) && invoice.taxCents === 0;
-    const undecided = lines.some((l) => names.get(l.accountId)?.code === UNCATEGORIZED_INCOME_CODE);
-    out.push({
-      id: t.id,
-      date: t.date,
-      description: t.description,
-      availableCents,
-      accounts: [...new Set(lines.map((l) => `${names.get(l.accountId)?.code} ${names.get(l.accountId)?.name}`))],
-      exact: availableCents === open,
-      refile: bothSides || filed ? "no" : undecided || (invoice.taxCents > 0 && !lines.some((l) => l.accountId === invoice.taxAccountId)) ? "suggest" : "offer",
-    });
-  }
-  return out.sort((a, b) => Number(b.exact) - Number(a.exact)).slice(0, DEPOSITS_SHOWN);
-}
+export const invoicePayments = (db: TenantDb, id: string) => payments.paymentsOn(INVOICE, db, id);
 
 // ── Reading them ────────────────────────────────────────────────────────────
 
@@ -682,6 +489,15 @@ export async function listInvoices(db: TenantDb, where: Prisma.InvoiceWhereInput
   });
 }
 
+/** What is still unpaid, by customer and by how late: the Who owes you page, and list_invoices. */
+export async function invoicesOwed(db: TenantDb, where: Prisma.InvoiceWhereInput = {}): Promise<Aged> {
+  const [rows, today] = await Promise.all([listInvoices(db, { ...where, status: "ISSUED" }), companyToday(db)]);
+  return ageing(
+    rows.filter((r) => r.openCents > 0).map((r) => ({ party: r.customer, partyId: r.customerId, dueDate: r.dueDate, openCents: r.openCents })),
+    today
+  );
+}
+
 /** What an invoice says, on the page, the public link and the PDF: nothing of the books behind it. */
 export type InvoiceView = {
   number: string | null;
@@ -713,7 +529,7 @@ const VIEW = {
 export async function invoiceView(db: TenantDb, id: string, company: string): Promise<InvoiceView | null> {
   const i = await db.invoice.findUnique({ where: { id }, select: VIEW });
   if (!i) return null;
-  const [paidCents, today, defaults] = await Promise.all([paidOn(db, id), companyToday(db), i.status === "DRAFT" ? invoiceDefaults(db) : null]);
+  const [paidCents, today, defaults] = await Promise.all([paidOn(INVOICE, db, id), companyToday(db), i.status === "DRAFT" ? invoiceDefaults(db) : null]);
   const { status, customer, billToName, billToAddress, fromDetails, ...rest } = i;
   return {
     ...rest,
@@ -724,30 +540,4 @@ export async function invoiceView(db: TenantDb, id: string, company: string): Pr
     billToAddress: billToName ? billToAddress : customer.address,
     paidCents,
   };
-}
-
-export type InvoicePaymentRow = {
-  id: string;
-  transactionId: string;
-  date: Date;
-  description: string;
-  matchedCents: number;
-  /** Less than was matched when the deposit changed since; nothing when it no longer counts. */
-  amountCents: number;
-  recorded: boolean;
-  locked: boolean;
-};
-
-export async function invoicePayments(db: TenantDb, id: string): Promise<InvoicePaymentRow[]> {
-  const [settled, lockedThrough] = await Promise.all([invoiceSettlements(db, [id]), booksLockedThrough(db, { view: true })]);
-  const entries = settled.flatMap((s) => (s.transaction.journalEntry ? [s.transaction.journalEntry.id] : []));
-  const recorded = new Set(
-    (await db.journalEntry.findMany({ where: { id: { in: entries }, clientReference: { startsWith: RECORDED_PREFIX } }, select: { id: true } })).map((e) => e.id)
-  );
-  return settled.map((s) => ({
-    id: s.paymentId, transactionId: s.transaction.id, date: s.date, description: s.transaction.description,
-    matchedCents: s.matchedCents, amountCents: s.amountCents,
-    recorded: s.transaction.source === "MANUAL" && recorded.has(s.transaction.journalEntry?.id ?? ""),
-    locked: isLocked(s.date, lockedThrough),
-  }));
 }

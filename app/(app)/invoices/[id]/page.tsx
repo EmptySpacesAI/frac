@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { Download, Pencil } from "lucide-react";
 import InvoiceDocument from "@/components/invoices/InvoiceDocument";
+import DocumentPayments from "@/components/DocumentPayments";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -15,8 +16,8 @@ import { invoiceLinkToken, invoicePath } from "@/lib/invoiceLinks";
 import { depositsFor, invoicePayments, invoiceView } from "@/lib/invoices";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
 import { formatDateTime, toInputDate } from "@/lib/period";
+import { matchPayment, recordPayment, removePayment, searchDeposits } from "../actions";
 import InvoiceActions from "./InvoiceActions";
-import InvoicePayments from "./InvoicePayments";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Invoice" };
@@ -96,14 +97,16 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           <InvoiceDocument invoice={view} />
         </Card>
         {!draft && (
-          <InvoicePayments
-            invoiceId={id}
+          <DocumentPayments
+            kind="invoice"
+            documentId={id}
             openCents={view.state === "void" ? 0 : Math.max(0, view.totalCents - view.paidCents)}
             payments={payments}
-            deposits={deposits}
+            candidates={deposits}
             funds={funds.filter((a) => a.type !== "ASSET" || isCashAccount(a)).map(accountOption)}
             today={toInputDate(today)}
             canEdit={canEdit}
+            actions={{ search: searchDeposits, match: matchPayment, record: recordPayment, remove: removePayment }}
           />
         )}
       </div>

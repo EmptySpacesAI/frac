@@ -22,6 +22,11 @@ export default function SubNav({ label, items, current }: { label: string; items
   );
 }
 
+export const BILL_PAGES = [
+  { href: "/bills", label: "Bills" },
+  { href: "/bills/owed", label: "What you owe" },
+];
+
 export const INVOICE_PAGES = [
   { href: "/invoices", label: "Invoices" },
   { href: "/invoices/owed", label: "Who owes you" },

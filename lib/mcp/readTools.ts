@@ -23,7 +23,7 @@ import { documentFile } from "@/lib/documents";
 import { booksLock, booksLockedThrough, isLocked } from "@/lib/lock";
 import { overviewFigures, transactionsToReview, uncategorizedBuckets } from "@/lib/overview";
 import { endOfDay, FAR_PAST, formatMonthYear, startOfDay, toInputDate } from "@/lib/period";
-import { companyNow, companyToday } from "@/lib/companyClock";
+import { companyNow } from "@/lib/companyClock";
 import {
   accountLedger,
   balanceSheet,
@@ -50,8 +50,9 @@ import { TXN_SOURCES, sourceLabel } from "@/lib/types";
 import { loadKnowledge } from "@/lib/categorize";
 import { closeChecks } from "@/lib/close";
 import { listActivity } from "@/lib/activity";
-import { AGE_BUCKETS, ageing } from "@/lib/documentMath";
-import { listInvoices } from "@/lib/invoices";
+import { billsOwed, listBills } from "@/lib/bills";
+import { AGE_BUCKETS } from "@/lib/documentMath";
+import { invoicesOwed, listInvoices } from "@/lib/invoices";
 import {
   Day,
   Dollars,
@@ -1069,12 +1070,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       kind: "read",
     },
     async ({ status = "owed", customer, limit = 50, offset = 0 }) => {
-      const [all, today] = await Promise.all([
-        listInvoices(db, customer ? { customer: { name: { contains: likeText(customer), mode: "insensitive" } } } : {}),
-        companyToday(db),
-      ]);
+      const where = customer ? { customer: { name: { contains: likeText(customer), mode: "insensitive" as const } } } : {};
+      const [all, aged] = await Promise.all([listInvoices(db, where), invoicesOwed(db, where)]);
       const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
-      const aged = ageing(all.filter((r) => r.openCents > 0).map((r) => ({ party: r.customer, partyId: r.customerId, dueDate: r.dueDate, openCents: r.openCents })), today);
       return {
         total_owed: usd(aged.totalCents),
         owed_by_age: Object.fromEntries(AGE_BUCKETS.map((b, i) => [b, usd(aged.buckets[i])])),
@@ -1082,6 +1080,45 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         invoices: rows.slice(offset, offset + limit).map((r) => ({
           number: r.number,
           customer: r.customer,
+          date: day(r.date),
+          due: day(r.dueDate),
+          status: r.state,
+          total: usd(r.totalCents),
+          paid: usd(r.paidCents),
+          owed: usd(r.openCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
+      };
+    }
+  );
+
+  tool(
+    "list_bills",
+    {
+      title: "Bills and what the company owes",
+      status: ["Reading the bills…", "Bills"],
+      description:
+        "What vendors have billed the company: each bill's total, what has been paid and what is still owed, when it " +
+        "is due, and everything owed by how late it is. Bills sit beside the books: the cash reports count the cost " +
+        "when the payment leaves, not when the bill comes. Adding and paying bills is done in the app.",
+      input: {
+        status: z.enum(["owed", "overdue", "paid", "void", "all"]).optional().describe("Which ones. Default owed: not paid in full."),
+        vendor: z.string().max(120).optional().describe("Only vendors whose name contains this."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ status = "owed", vendor, limit = 50, offset = 0 }) => {
+      const where = vendor ? { vendorName: { contains: likeText(vendor), mode: "insensitive" as const } } : {};
+      const [all, aged] = await Promise.all([listBills(db, where), billsOwed(db, where)]);
+      const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
+      return {
+        total_owed: usd(aged.totalCents),
+        owed_by_age: Object.fromEntries(AGE_BUCKETS.map((b, i) => [b, usd(aged.buckets[i])])),
+        count: rows.length,
+        bills: rows.slice(offset, offset + limit).map((r) => ({
+          vendor: r.vendorName,
+          number: r.number,
           date: day(r.date),
           due: day(r.dueDate),
           status: r.state,

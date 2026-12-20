@@ -1,5 +1,6 @@
 import type { TenantDb } from "@/lib/db";
-import { categorySide, pickBankLine } from "@/lib/accounts";
+import { categorySide, DUE_TO_FOUNDERS_CODE, pickBankLine } from "@/lib/accounts";
+import { CARD_PAYMENT_CODES } from "@/lib/categorize/decide";
 import { moneyWentOut } from "@/lib/feedSigns";
 
 // Which bank money paid which invoice or bill, and how much of it counts.
@@ -70,15 +71,18 @@ export type Way = "IN" | "OUT";
  * card payout of $97 split into $100 of sales and a $3 fee pays $100 of
  * invoices. Empty when the transaction isn't one that pays anything: it is
  * hidden, pending, reversed, a transfer between the company's own banks, or
- * the money went the other way.
+ * the money went the other way. Nor does money out that pays off a card or
+ * an owner: the charge, or the owner's payment, was the spending, and is what
+ * paid the bill.
  */
 export function payableLines(t: PayingTransaction, way: Way): Array<{ id: string; accountId: string; amountCents: number }> {
   if (t.isIgnored || t.isPending || t.transferPairId || !t.journalEntry || t.journalEntry.reversedBy) return [];
   if (moneyWentOut(t.source, t.amountCents) !== (way === "OUT")) return [];
   const bank = pickBankLine(t.source, t.journalEntry.lines, t.amountCents);
+  const owedElsewhere = new Set(t.journalEntry.lines.filter((l) => CARD_PAYMENT_CODES.has(l.account.code) || l.account.code === DUE_TO_FOUNDERS_CODE).map((l) => l.id));
   return categorySide(t.journalEntry.lines, bank)
     .map((l) => ({ id: l.id, accountId: l.accountId, amountCents: way === "IN" ? l.creditCents : l.debitCents }))
-    .filter((l) => l.amountCents > 0)
+    .filter((l) => l.amountCents > 0 && !(way === "OUT" && owedElsewhere.has(l.id)))
     .sort((a, b) => b.amountCents - a.amountCents || a.id.localeCompare(b.id));
 }
 
@@ -161,6 +165,29 @@ export async function invoiceSettlements(db: TenantDb, invoiceIds?: string[]): P
   return invoiceIds ? all.filter((s) => invoiceIds.includes(s.documentId)) : all;
 }
 
+/** The same for bills, which money out pays. */
+export async function billSettlements(db: TenantDb, billIds?: string[]): Promise<Settlement[]> {
+  if (billIds && billIds.length === 0) return [];
+  const rows = await db.billPayment.findMany({
+    where: billIds ? { transaction: { billPayments: { some: { billId: { in: billIds } } } } } : {},
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      amountCents: true,
+      billId: true,
+      bill: { select: { lines: { select: { accountId: true } } } },
+      transaction: { select: PAYING_TRANSACTION },
+    },
+  });
+  const accounts = new Map(rows.map((r) => [r.billId, new Set(r.bill.lines.map((l) => l.accountId))]));
+  const all = settle(
+    rows.map((r) => ({ id: r.id, documentId: r.billId, amountCents: r.amountCents, transaction: r.transaction })),
+    "OUT",
+    (id) => accounts.get(id)
+  );
+  return billIds ? all.filter((s) => billIds.includes(s.documentId)) : all;
+}
+
 /** Paid so far, by document. */
 export function paidByDocument(settlements: Settlement[]): Map<string, number> {
   const paid = new Map<string, number>();
@@ -175,9 +202,9 @@ export function paidByDocument(settlements: Settlement[]): Map<string, number> {
  * dropped with the old row.
  */
 export async function movePayments(tx: TenantDb, fromTransactionId: string, toTransactionId: string): Promise<void> {
-  const already = await tx.invoicePayment.findMany({ where: { transactionId: toTransactionId }, select: { invoiceId: true } });
-  await tx.invoicePayment.updateMany({
-    where: { transactionId: fromTransactionId, invoiceId: { notIn: already.map((p) => p.invoiceId) } },
-    data: { transactionId: toTransactionId },
-  });
+  const data = { transactionId: toTransactionId };
+  const invoices = await tx.invoicePayment.findMany({ where: data, select: { invoiceId: true } });
+  await tx.invoicePayment.updateMany({ where: { transactionId: fromTransactionId, invoiceId: { notIn: invoices.map((p) => p.invoiceId) } }, data });
+  const bills = await tx.billPayment.findMany({ where: data, select: { billId: true } });
+  await tx.billPayment.updateMany({ where: { transactionId: fromTransactionId, billId: { notIn: bills.map((p) => p.billId) } }, data });
 }

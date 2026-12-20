@@ -19,6 +19,7 @@
     "verify:quickbooks": "TZ=UTC tsx scripts/verifyQuickbooks.ts",
     "verify:demo": "TZ=UTC tsx scripts/verifyDemo.ts",
     "verify:invoices": "TZ=UTC tsx scripts/verifyInvoices.ts",
+    "verify:bills": "TZ=UTC tsx scripts/verifyBills.ts",
     "verify:movein": "TZ=UTC tsx scripts/verifyMoveIn.ts",
     "verify:categorize": "TZ=UTC tsx scripts/verifyCategorize.ts",
     "verify:sync": "TZ=UTC tsx scripts/verifySync.ts",

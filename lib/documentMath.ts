@@ -136,12 +136,13 @@ export function ageBucket(due: Date, today: Date): number {
 }
 
 export type AgedRow = { party: string; partyId: string | null; buckets: number[]; totalCents: number };
+export type Aged = { rows: AgedRow[]; buckets: number[]; totalCents: number };
 
 /** What is still open, by who owes it (or is owed it), in age columns; the largest first. */
 export function ageing(
   open: Array<{ party: string; partyId: string | null; dueDate: Date; openCents: number }>,
   today: Date
-): { rows: AgedRow[]; buckets: number[]; totalCents: number } {
+): Aged {
   const rows = new Map<string, AgedRow>();
   const buckets = AGE_BUCKETS.map(() => 0);
   for (const d of open) {

@@ -16,36 +16,91 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
-import type { Deposit, InvoicePaymentRow } from "@/lib/invoices";
+import type { Candidate, PaymentRow } from "@/lib/documentPayments";
 import { formatUSD, parseMoneyInput } from "@/lib/money";
 import { formatDate } from "@/lib/period";
 import { runAction } from "@/lib/runAction";
 import { cn } from "@/lib/utils";
-import { matchPayment, recordPayment, removePayment, searchDeposits } from "../actions";
 
 const dollars = (cents: number) => (cents / 100).toFixed(2);
-const FUNDS = [
-  { type: "ASSET" as const, label: "Cash or a bank" },
-  { type: "LIABILITY" as const, label: "An owner took it" },
-];
 
-export default function InvoicePayments({
-  invoiceId,
+// The same panel pays an invoice and a bill; only the words differ.
+const WORDS = {
+  invoice: {
+    match: "Match a deposit",
+    which: "Which deposit paid it?",
+    already: "Matching books nothing: the deposit is already in your books.",
+    none: "No deposit to match yet. Once the bank sends it, it is listed here. Cash, or a check into an account that isn’t connected: record the payment instead.",
+    notFound: "No deposit like that is free to match. Empty the box to see the newest again.",
+    gone: "Its deposit was reversed, deleted or matched as a transfer, so it no longer counts.",
+    changed: "The deposit changed since",
+    stays: "The deposit stays in your books as it is. The invoice is owed again.",
+    part: "Less than the whole is a part payment; the rest of a larger deposit can pay another invoice.",
+    refile: "File the deposit by this invoice’s lines",
+    refileTo: "to what you sold, with any sales tax set apart as owed",
+    record: "For money no connected bank will show: cash, or a check into an account Frac doesn’t see. It is added to your books as income, so don’t use it for a deposit that will arrive by itself.",
+    funds: "Where the money went",
+    pickFunds: "Pick where the money went.",
+    pick: "Pick the deposit that paid it.",
+    groups: [
+      { type: "ASSET" as const, label: "Cash or a bank" },
+      { type: "LIABILITY" as const, label: "An owner took it" },
+    ],
+  },
+  bill: {
+    match: "Match a payment",
+    which: "Which payment paid it?",
+    already: "Matching books nothing: the payment is already in your books.",
+    none: "No payment to match yet. Once the bank or the card sends it, it is listed here. Paid in cash, or by an owner personally: record the payment instead.",
+    notFound: "No payment like that is free to match. Empty the box to see the newest again.",
+    gone: "Its payment was reversed, deleted or matched as a transfer, so it no longer counts.",
+    changed: "The payment changed since",
+    stays: "The payment stays in your books as it is. The bill is owed again.",
+    part: "Less than the whole is a part payment; the rest of a larger payment can pay another bill.",
+    refile: "File the payment by this bill’s lines",
+    refileTo: "to what the bill was for",
+    record: "For money no connected bank or card will show: cash, or an owner who paid personally. It is added to your books as spending, so don’t use it for a payment that will arrive by itself.",
+    funds: "Paid from",
+    pickFunds: "Pick what it was paid from.",
+    pick: "Pick the payment that paid it.",
+    groups: [
+      { type: "ASSET" as const, label: "Cash or a bank" },
+      { type: "LIABILITY" as const, label: "An owner paid it" },
+    ],
+  },
+};
+
+type Answer<T> = Promise<({ ok: true } & T) | { ok: false; error: string }>;
+/** The server actions of the page it is on. */
+export type PaymentActions = {
+  search: (raw: { documentId: string; search: string }) => Answer<{ candidates: Candidate[] }>;
+  match: (raw: { documentId: string; transactionId: string; amountCents: number; refile: boolean }) => Answer<{ amountCents: number; openCents: number }>;
+  record: (raw: { documentId: string; date: string; amountCents: number; fundsAccountId: string; clientReference: string }) => Answer<{ openCents: number }>;
+  remove: (paymentId: string) => Answer<{ deletedTransaction: boolean }>;
+};
+
+export default function DocumentPayments({
+  kind,
+  documentId,
   openCents,
   payments,
-  deposits,
+  candidates,
   funds,
   today,
   canEdit,
+  actions,
 }: {
-  invoiceId: string;
+  kind: "invoice" | "bill";
+  documentId: string;
   openCents: number;
-  payments: InvoicePaymentRow[];
-  deposits: Deposit[];
+  payments: PaymentRow[];
+  candidates: Candidate[];
   funds: AccountOption[];
   today: string;
   canEdit: boolean;
+  actions: PaymentActions;
 }) {
+  const words = WORDS[kind];
   return (
     <Card>
       <CardHeader>
@@ -66,8 +121,8 @@ export default function InvoicePayments({
                   {p.amountCents < p.matchedCents && (
                     <p className="text-xs text-warning">
                       {p.amountCents === 0
-                        ? "Its deposit was reversed, deleted or matched as a transfer, so it no longer counts."
-                        : `The deposit changed since: ${formatUSD(p.matchedCents)} was matched.`}
+                        ? words.gone
+                        : `${words.changed}: ${formatUSD(p.matchedCents)} was matched.`}
                     </p>
                   )}
                 </div>
@@ -80,11 +135,11 @@ export default function InvoicePayments({
                     description={
                       p.recorded
                         ? `You recorded it here, so its transaction for ${formatUSD(p.matchedCents)} is deleted from the books too.`
-                        : "The deposit stays in your books as it is. The invoice is owed again."
+                        : words.stays
                     }
                     confirm="Take it off"
                     done="Payment taken off."
-                    run={() => removePayment(p.id)}
+                    run={() => actions.remove(p.id)}
                   >
                     <X />
                   </ConfirmButton>
@@ -95,8 +150,8 @@ export default function InvoicePayments({
         )}
         {canEdit && openCents > 0 && (
           <div className="grid gap-2">
-            <MatchDeposit invoiceId={invoiceId} openCents={openCents} deposits={deposits} />
-            <RecordPayment invoiceId={invoiceId} openCents={openCents} funds={funds} today={today} />
+            <MatchPayment words={words} documentId={documentId} openCents={openCents} listed={candidates} actions={actions} />
+            <RecordPayment words={words} documentId={documentId} openCents={openCents} funds={funds} today={today} actions={actions} />
           </div>
         )}
       </CardContent>
@@ -117,7 +172,9 @@ function AmountField({ id, value, onChange, help }: { id: string; value: string;
   );
 }
 
-function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: string; openCents: number; deposits: Deposit[] }) {
+type Words = (typeof WORDS)["invoice" | "bill"];
+
+function MatchPayment({ words, documentId, openCents, listed, actions }: { words: Words; documentId: string; openCents: number; listed: Candidate[]; actions: PaymentActions }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
@@ -126,10 +183,10 @@ function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: s
   const [pending, start] = useTransition();
   const [search, setSearch] = useState("");
   // What a search found, in place of the page's own list.
-  const [found, setFound] = useState<Deposit[] | null>(null);
+  const [found, setFound] = useState<Candidate[] | null>(null);
   const [searching, startSearch] = useTransition();
-  const deposits = found ?? listed;
-  const deposit = deposits.find((d) => d.id === picked);
+  const shown = found ?? listed;
+  const chosen = shown.find((d) => d.id === picked);
 
   function look() {
     if (searching || pending) return;
@@ -137,13 +194,13 @@ function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: s
     setError(null);
     if (!search.trim()) return setFound(null);
     startSearch(async () => {
-      const r = await runAction(() => searchDeposits({ invoiceId, search }), { quiet: true });
-      if (r.ok) setFound(r.deposits);
+      const r = await runAction(() => actions.search({ documentId, search }), { quiet: true });
+      if (r.ok) setFound(r.candidates);
       else setError(r.error);
     });
   }
 
-  function pick(d: Deposit) {
+  function pick(d: Candidate) {
     setPicked(d.id);
     setAmount(dollars(Math.min(openCents, d.availableCents)));
     setRefile(d.refile === "suggest");
@@ -152,12 +209,12 @@ function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: s
 
   function submit() {
     if (pending) return;
-    if (!deposit) return setError("Pick the deposit that paid it.");
+    if (!chosen) return setError(words.pick);
     const amountCents = parseMoneyInput(amount);
     if (!amountCents) return setError("Enter an amount like 1,234.50.");
     setError(null);
     start(async () => {
-      const r = await runAction(() => matchPayment({ invoiceId, transactionId: deposit.id, amountCents, refile: refile && deposit.refile !== "no" }), { quiet: true });
+      const r = await runAction(() => actions.match({ documentId, transactionId: chosen.id, amountCents, refile: refile && chosen.refile !== "no" }), { quiet: true });
       if (!r.ok) return setError(r.error);
       setOpen(false);
       toast.success(r.openCents === 0 ? "Paid in full" : `${formatUSD(r.openCents)} still owed`);
@@ -181,36 +238,33 @@ function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: s
       <DialogTrigger asChild>
         <Button type="button">
           <Landmark />
-          Match a deposit
+          {words.match}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Which deposit paid it?</DialogTitle>
-          <DialogDescription>{formatUSD(openCents)} is owed. Matching books nothing: the deposit is already in your books.</DialogDescription>
+          <DialogTitle>{words.which}</DialogTitle>
+          <DialogDescription>{formatUSD(openCents)} is owed. {words.already}</DialogDescription>
         </DialogHeader>
-        {listed.length > 0 && (
-          <form
-            role="search"
-            className="flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              look();
-            }}
-          >
-            <Input type="search" aria-label="Find a deposit" placeholder="Find by name or amount" value={search} onChange={(e) => setSearch(e.target.value)} maxLength={200} />
-            <Button type="submit" variant="outline" aria-disabled={searching}>
-              {searching && <Spinner />}
-              Find
-            </Button>
-          </form>
-        )}
+        <form
+          role="search"
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            look();
+          }}
+        >
+          <Input type="search" aria-label="Find by name or amount" placeholder="Find by name or amount" value={search} onChange={(e) => setSearch(e.target.value)} maxLength={200} />
+          <Button type="submit" variant="outline" aria-disabled={searching}>
+            {searching && <Spinner />}
+            Find
+          </Button>
+        </form>
         {found?.length === 0 ? (
-          <p role="status" className="text-sm text-muted-foreground">No deposit like that is free to match. Empty the box to see the newest again.</p>
-        ) : deposits.length === 0 ? (
+          <p role="status" className="text-sm text-muted-foreground">{words.notFound}</p>
+        ) : shown.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No deposit to match yet. Once the bank sends it, it is listed here. Cash, or a check into an account that isn&rsquo;t
-            connected: record the payment instead.
+            {words.none}
           </p>
         ) : (
           <form
@@ -220,10 +274,10 @@ function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: s
               submit();
             }}
           >
-            <div role="radiogroup" aria-label="Deposits" className="max-h-72 divide-y overflow-y-auto border">
-              {deposits.map((d) => (
+            <div role="radiogroup" aria-label={words.which} className="max-h-72 divide-y overflow-y-auto border">
+              {shown.map((d) => (
                 <label key={d.id} className={cn("flex cursor-pointer items-start gap-3 px-3 py-2 text-sm hover:bg-muted/50", d.id === picked && "bg-muted")}>
-                  <input type="radio" name="deposit" checked={d.id === picked} onChange={() => pick(d)} className="mt-1 accent-foreground" />
+                  <input type="radio" name="paid-by" checked={d.id === picked} onChange={() => pick(d)} className="mt-1 accent-foreground" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{d.description}</span>
                     <span className="block text-xs text-muted-foreground">
@@ -235,16 +289,16 @@ function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: s
                 </label>
               ))}
             </div>
-            {deposit && (
+            {chosen && (
               <>
-                <AmountField id="match-amount" value={amount} onChange={setAmount} help="Less than the whole is a part payment; the rest of a larger deposit can pay another invoice." />
-                {deposit.refile !== "no" && (
+                <AmountField id="match-amount" value={amount} onChange={setAmount} help={words.part} />
+                {chosen.refile !== "no" && (
                   <label className="flex items-start gap-2 text-sm">
                     <input type="checkbox" checked={refile} onChange={(e) => setRefile(e.target.checked)} className="mt-1 accent-foreground" />
                     <span>
-                      File the deposit by this invoice&rsquo;s lines
+                      {words.refile}
                       <span className="block text-xs text-muted-foreground">
-                        Moves it from {deposit.accounts.join(", ")} to what you sold, with any sales tax set apart as owed.
+                        Moves it from {chosen.accounts.join(", ")} {words.refileTo}.
                       </span>
                     </span>
                   </label>
@@ -271,7 +325,21 @@ function MatchDeposit({ invoiceId, openCents, deposits: listed }: { invoiceId: s
   );
 }
 
-function RecordPayment({ invoiceId, openCents, funds, today }: { invoiceId: string; openCents: number; funds: AccountOption[]; today: string }) {
+function RecordPayment({
+  words,
+  documentId,
+  openCents,
+  funds,
+  today,
+  actions,
+}: {
+  words: Words;
+  documentId: string;
+  openCents: number;
+  funds: AccountOption[];
+  today: string;
+  actions: PaymentActions;
+}) {
   const cash = funds.find((a) => a.code === "1080")?.id ?? "";
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(today);
@@ -286,12 +354,12 @@ function RecordPayment({ invoiceId, openCents, funds, today }: { invoiceId: stri
     if (pending) return;
     const amountCents = parseMoneyInput(amount);
     if (!amountCents) return setError("Enter an amount like 1,234.50.");
-    if (!fundsAccountId) return setError("Pick where the money went.");
+    if (!fundsAccountId) return setError(words.pickFunds);
     setError(null);
     reference.current ??= crypto.randomUUID();
     const clientReference = reference.current;
     start(async () => {
-      const r = await runAction(() => recordPayment({ invoiceId, date, amountCents, fundsAccountId, clientReference }), { quiet: true });
+      const r = await runAction(() => actions.record({ documentId, date, amountCents, fundsAccountId, clientReference }), { quiet: true });
       if (!r.ok) return setError(r.error);
       setOpen(false);
       toast.success(r.openCents === 0 ? "Paid in full" : `${formatUSD(r.openCents)} still owed`);
@@ -323,8 +391,7 @@ function RecordPayment({ invoiceId, openCents, funds, today }: { invoiceId: stri
         <DialogHeader>
           <DialogTitle>Record a payment</DialogTitle>
           <DialogDescription>
-            For money no connected bank will show: cash, or a check into an account Frac doesn&rsquo;t see. It is added to your
-            books as income, so don&rsquo;t use it for a deposit that will arrive by itself.
+            {words.record}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -342,8 +409,8 @@ function RecordPayment({ invoiceId, openCents, funds, today }: { invoiceId: stri
             <AmountField id="record-amount" value={amount} onChange={setAmount} />
           </div>
           <Field>
-            <FieldLabel htmlFor="record-funds">Where the money went</FieldLabel>
-            <AccountCombobox id="record-funds" aria-label="Where the money went" accounts={funds} value={fundsAccountId} onChange={setFunds} groups={FUNDS} className="w-full" />
+            <FieldLabel htmlFor="record-funds">{words.funds}</FieldLabel>
+            <AccountCombobox id="record-funds" aria-label={words.funds} accounts={funds} value={fundsAccountId} onChange={setFunds} groups={words.groups} className="w-full" />
           </Field>
           {error && (
             <Alert variant="destructive">

@@ -56,6 +56,15 @@ function makeClient() {
       invoicePayment: {
         amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
       },
+      bill: {
+        totalCents: { needs: { totalCents: true }, compute: (b) => Number(b.totalCents) },
+      },
+      billLine: {
+        amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
+      },
+      billPayment: {
+        amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
+      },
     },
   });
 }
@@ -135,6 +144,10 @@ const TENANT_TABLES = [
   "Invoice",
   "InvoiceLine",
   "InvoicePayment",
+  "Bill",
+  "BillLine",
+  "BillPayment",
+  "BillFile",
 ] as const;
 
 // Global tables that carry a workspaceId anyway — who belongs where, and the
@@ -175,6 +188,10 @@ export type TenantDb = Pick<
   | "invoice"
   | "invoiceLine"
   | "invoicePayment"
+  | "bill"
+  | "billLine"
+  | "billPayment"
+  | "billFile"
   | "$queryRaw"
   | "$executeRaw"
 >;

@@ -71,6 +71,7 @@ model Account {
   rules     CategoryRule[]
   invoiceLines  InvoiceLine[]
   taxedInvoices Invoice[]
+  billLines     BillLine[]
 
   @@unique([workspaceId, code])
   // Target of JournalLine's composite foreign key; `id` alone is the PK.
@@ -203,6 +204,7 @@ model Transaction {
   workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   documents Document[]
   invoicePayments InvoicePayment[]
+  billPayments    BillPayment[]
 
   // Per workspace: two workspaces connecting the same bank account must not
   // collide on each other's transaction ids.
@@ -320,6 +322,10 @@ model Workspace {
   invoicePayments  InvoicePayment[]
   invoiceSettings  InvoiceSettings?
   invoiceLinks     InvoiceLink[]
+  bills            Bill[]
+  billLines        BillLine[]
+  billPayments     BillPayment[]
+  billFiles        BillFile[]
 }
 
 // Who can open which workspace. A user with no membership signs in and lands
@@ -837,4 +843,92 @@ model InvoiceLink {
   invoice   Invoice   @relation(fields: [workspaceId, invoiceId], references: [workspaceId, id], onDelete: Cascade)
 
   @@unique([workspaceId, invoiceId])
+}
+
+// What the company owes someone, as their bill says it: docs/bills.md. Like an
+// invoice it is beside the books: the bank payment that pays it is the one
+// record of the money.
+model Bill {
+  id              String    @id @default(cuid())
+  workspaceId     String    @default(dbgenerated("current_workspace_id()"))
+  // Who it is from, as typed. Not a list to keep: earlier names are offered.
+  vendorName      String
+  // Their number on it, if it has one.
+  number          String?
+  // ISSUED | VOID. Paid, part paid and overdue are worked out.
+  status          String    @default("ISSUED")
+  date            DateTime
+  dueDate         DateTime
+  // The day a void takes it off the accrual books, as on an invoice.
+  voidedOn        DateTime?
+  notes           String?
+  totalCents      BigInt
+  // The form's own name for it, so a lost response isn't a second one.
+  clientReference String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  workspace Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lines     BillLine[]
+  payments  BillPayment[]
+  file      BillFile?
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, date])
+}
+
+model BillLine {
+  id          String  @id @default(cuid())
+  workspaceId String  @default(dbgenerated("current_workspace_id()"))
+  billId      String
+  position    Int
+  description String?
+  amountCents BigInt
+  // What it was for: an expense account, or an asset it bought.
+  accountId   String
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bill      Bill      @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: Cascade)
+  account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: NoAction)
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, billId])
+  @@index([workspaceId, accountId])
+}
+
+// A bank or card payment that paid a bill, or part of one. Books nothing, as InvoicePayment.
+model BillPayment {
+  id            String   @id @default(cuid())
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  billId        String
+  transactionId String
+  amountCents   BigInt
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bill        Bill        @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, billId, transactionId])
+  @@index([workspaceId, transactionId])
+}
+
+// The bill itself, as a PDF or a photo: one per bill. Its bytes are here, so
+// every query but the one that serves it names its columns (lib/bills.ts).
+model BillFile {
+  billId           String   @id
+  workspaceId      String   @default(dbgenerated("current_workspace_id()"))
+  filename         String
+  // From the file's own first bytes (lib/documents.ts).
+  contentType      String
+  sizeBytes        Int
+  bytes            Bytes
+  uploadedByUserId String?
+  createdAt        DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bill      Bill      @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, billId])
 }

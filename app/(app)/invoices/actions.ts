@@ -7,6 +7,7 @@ import { originFromHeaders } from "@/lib/auth/constants";
 import { requireEditor, requireRenderedWorkspace } from "@/lib/auth/workspace";
 import { revalidateBooks } from "@/lib/cache";
 import type { TenantDb } from "@/lib/db";
+import type { Candidate } from "@/lib/documentPayments";
 import { MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI } from "@/lib/documentMath";
 import { emailInvoice } from "@/lib/invoiceEmail";
 import { invoicePath, makeInvoiceLink, revokeInvoiceLink } from "@/lib/invoiceLinks";
@@ -184,34 +185,35 @@ export async function voidInvoice(raw: unknown): Promise<{ ok: true } | Fail> {
   return r;
 }
 
-const Search = z.object({ invoiceId: Id, search: z.string().max(200) });
+const Search = z.object({ documentId: Id, search: z.string().max(200) });
 
 /** Looks only: a deposit further back than the Match dialog's own list. */
-export async function searchDeposits(raw: unknown): Promise<{ ok: true; deposits: invoices.Deposit[] } | Fail> {
+export async function searchDeposits(raw: unknown): Promise<{ ok: true; candidates: Candidate[] } | Fail> {
   const ws = await requireEditor();
   if (!ws.ok) return ws;
   const p = Search.safeParse(raw);
   if (!p.success) return firstProblem(p.error);
-  return { ok: true, deposits: await invoices.depositsFor(ws.ctx.db, p.data.invoiceId, p.data.search) };
+  return { ok: true, candidates: await invoices.depositsFor(ws.ctx.db, p.data.documentId, p.data.search) };
 }
 
-const Match = z.object({ invoiceId: Id, transactionId: Id, amountCents: Cents.positive().optional(), refile: z.boolean() });
+const Match = z.object({ documentId: Id, transactionId: Id, amountCents: Cents.positive().optional(), refile: z.boolean() });
 
 export async function matchPayment(raw: unknown): Promise<{ ok: true; amountCents: number; openCents: number } | Fail> {
   const ws = await requireEditor();
   if (!ws.ok) return ws;
   const p = Match.safeParse(raw);
   if (!p.success) return firstProblem(p.error);
-  const r = await invoices.matchPayment(ws.ctx.db, p.data);
+  const { documentId: invoiceId, ...input } = p.data;
+  const r = await invoices.matchPayment(ws.ctx.db, { invoiceId, ...input });
   if (r.ok) {
     revalidateBooks();
-    await noteWeb(ws.ctx, "Matched a payment", `${formatUSD(r.amountCents)} to ${await invoiceLabel(ws.ctx.db, p.data.invoiceId)}`);
+    await noteWeb(ws.ctx, "Matched a payment", `${formatUSD(r.amountCents)} to ${await invoiceLabel(ws.ctx.db, invoiceId)}`);
   }
   return r;
 }
 
 const Record = z.object({
-  invoiceId: Id,
+  documentId: Id,
   date: Day,
   amountCents: Cents.positive(),
   fundsAccountId: z.string().min(1, "Pick where the money went.").max(64),
@@ -223,10 +225,11 @@ export async function recordPayment(raw: unknown): Promise<{ ok: true; openCents
   if (!ws.ok) return ws;
   const p = Record.safeParse(raw);
   if (!p.success) return firstProblem(p.error);
-  const r = await invoices.recordPayment(ws.ctx.db, p.data);
+  const { documentId: invoiceId, ...input } = p.data;
+  const r = await invoices.recordPayment(ws.ctx.db, { invoiceId, ...input });
   if (r.ok) {
     revalidateBooks();
-    await noteWeb(ws.ctx, "Recorded a payment", `${formatUSD(p.data.amountCents)} on ${await invoiceLabel(ws.ctx.db, p.data.invoiceId)}`);
+    await noteWeb(ws.ctx, "Recorded a payment", `${formatUSD(p.data.amountCents)} on ${await invoiceLabel(ws.ctx.db, invoiceId)}`);
   }
   return r;
 }
