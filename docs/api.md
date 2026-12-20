@@ -108,7 +108,7 @@ Always this, whatever went wrong:
 | 413 | `too_large` | A body over 512 KB |
 | 422 | `invalid_request` | Something sent isn't right; `param` is which |
 | 422 | `refused` | A rule of the books said no; `message` is the rule |
-| 429 | `rate_limited` | Over 120 requests in a minute with one token. Wait `Retry-After` seconds |
+| 429 | `rate_limited` | Over 120 requests in a minute with one token, or over 30 unknown tokens in a minute from one address (MCP too). Wait `Retry-After` seconds |
 | 500 | `internal` | Ours. Nothing was saved |
 | 503 | `unavailable` | The books are busy or waking up. Nothing was saved; send it again |
 

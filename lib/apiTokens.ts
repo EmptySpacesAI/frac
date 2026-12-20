@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
 import type { Role } from "@/lib/roles";
 import { BRAND } from "@/lib/brand";
+import { slidingWindow } from "@/lib/slidingWindow";
 
 // Bearer tokens for the MCP endpoint — how a member's AI assistant gets into
 // one workspace's books without a browser session. See docs/mcp.md.
@@ -172,8 +173,28 @@ const TOUCH_EVERY_MS = 60_000;
  * "unknown" takes the secret itself.
  */
 export async function authenticateApiToken(
-  secret: string
-): Promise<{ ok: true; ctx: ApiTokenContext } | { ok: false; error: string }> {
+  secret: string,
+  /** The client's address (lib/oauthHttp.ts → clientIp): made-up tokens from it are counted. */
+  from: string | null = null
+): Promise<{ ok: true; ctx: ApiTokenContext } | { ok: false; error: string; limited?: true }> {
+  // Every guess costs a hash and a lookup, and the per-token limits start only
+  // once a token is known: so many unknown ones from one address, and the next
+  // minute is refused before the database is asked, a real token from there too.
+  if (from) {
+    // Is there room, counting nothing: only a token that fails is counted.
+    if (!wrongTokens.take(from)) return { ok: false, limited: true, error: "Too many unknown tokens from here. Wait a minute and try again." };
+    wrongTokens.refund(from);
+  }
+  const r = await lookUp(secret);
+  if (!r.ok && from) wrongTokens.take(from);
+  return r;
+}
+
+/** Unknown, expired or refused tokens an address may present in a minute. */
+export const WRONG_TOKENS_PER_MINUTE = 30;
+const wrongTokens = slidingWindow(WRONG_TOKENS_PER_MINUTE, 60_000);
+
+async function lookUp(secret: string): Promise<{ ok: true; ctx: ApiTokenContext } | { ok: false; error: string }> {
   if (!secret.startsWith(TOKEN_PREFIX)) return { ok: false, error: "Unknown token." };
   const now = new Date();
   const token = await systemDb.apiToken.findUnique({

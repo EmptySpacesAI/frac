@@ -398,6 +398,17 @@ async function withDatabase() {
     no("one more: 429", last, "rate_limited");
     check("…with how long to wait", last.headers.get("retry-after") === "60");
     check("another token still has its own", (await call(everything, "GET", "/company")).status === 200);
+    const { WRONG_TOKENS_PER_MINUTE } = await import("@/lib/apiTokens");
+    const fromHere = (secret: string, ip: string) =>
+      handleApiRequest(new Request(`${BASE}/company`, { headers: { authorization: `Bearer ${secret}`, "x-forwarded-for": `203.0.113.9, ${ip}` } }));
+    for (let i = 0; i < WRONG_TOKENS_PER_MINUTE; i++) await fromHere(`rbk_made_up_${i}`, "198.51.100.7");
+    const guessed = await fromHere("rbk_made_up_again", "198.51.100.7");
+    check(`${WRONG_TOKENS_PER_MINUTE} made-up tokens from one address, and the next is 429 before the database is asked`, guessed.status === 429 && guessed.headers.get("retry-after") === "60");
+    check("…a real one from there waits the minute too", (await fromHere(everything, "198.51.100.7")).status === 429);
+    check("…while another address is answered", (await fromHere(everything, "198.51.100.8")).status === 200);
+    const fresh = (await token(a.id, "READ")).secret;
+    const many = await Promise.all(Array.from({ length: WRONG_TOKENS_PER_MINUTE + 5 }, () => fromHere(fresh, "198.51.100.9")));
+    check("good tokens, all at once, aren't counted against their address", many.every((r) => r.status === 200) && (await fromHere("rbk_one_wrong", "198.51.100.9")).status === 401, many.map((r) => r.status));
 
     const unheard = OPERATIONS.filter((o) => !seen.has(o.id)).map((o) => o.id);
     check("every operation answered as the document says it does", unheard.length === 0, unheard);

@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api/errors";
 import { openApiDocument } from "@/lib/api/openapi";
 import { OPERATIONS, type Operation } from "@/lib/api/operations";
 import { authenticateApiToken } from "@/lib/apiTokens";
+import { clientIp } from "@/lib/oauthHttp";
 import { appOrigin } from "@/lib/auth/constants";
 import { BRAND } from "@/lib/brand";
 import { isTransientError } from "@/lib/errors";
@@ -84,7 +85,8 @@ async function answer(req: Request, opts: { onWrite?: () => void }): Promise<Res
       "www-authenticate": 'Bearer realm="frac"',
     });
   }
-  const auth = await authenticateApiToken(secret);
+  const auth = await authenticateApiToken(secret, clientIp(req));
+  if (!auth.ok && auth.limited) throw new ApiError("rate_limited", auth.error, undefined, { "retry-after": "60" });
   if (!auth.ok) throw new ApiError("unauthorized", auth.error, undefined, { "www-authenticate": 'Bearer realm="frac", error="invalid_token"' });
   const { ctx } = auth;
   if (!perToken.take(ctx.tokenId)) {

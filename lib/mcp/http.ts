@@ -1,5 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { authenticateApiToken } from "@/lib/apiTokens";
+import { clientIp } from "@/lib/oauthHttp";
 import { appOrigin } from "@/lib/auth/constants";
 import { oauthUrls } from "@/lib/oauth";
 import { buildMcpServer } from "./server";
@@ -78,7 +79,8 @@ async function answer(req: Request, opts: { onWrite?: () => void }): Promise<Res
       false
     );
   }
-  const auth = await authenticateApiToken(secret);
+  const auth = await authenticateApiToken(secret, clientIp(req));
+  if (!auth.ok && auth.limited) return json(429, auth.error, { "retry-after": "60" });
   if (!auth.ok) return unauthorized(req, auth.error, true);
 
   // GET would open a server-to-client stream and DELETE would end a session;
