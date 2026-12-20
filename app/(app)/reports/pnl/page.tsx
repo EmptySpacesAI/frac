@@ -47,7 +47,7 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
         title="Profit & loss"
         subtitle={period.label}
         actions={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
             <BasisSwitch basis={basis} path="/reports/pnl" params={{ ...Object.fromEntries(periodParams(period)), ...(view === "total" ? {} : { view }) }} />
             <ViewSwitch period={period} view={view} basis={basis} />
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
@@ -333,14 +333,13 @@ function ByLabel({ report, kind, period }: { report: LabelledProfitAndLoss; kind
           </>
         ) : null}
         The columns add up to the whole profit &amp; loss. Unassigned is every transaction without a {one}, and every journal entry
-        with no transaction behind it, which can&rsquo;t have one: those written by hand, depreciation, mileage and the like
+        with no transaction behind it, which can&rsquo;t have one: those written by hand, depreciation, mileage and the like.
         {report.noTransactionCents !== 0 ? (
           <>
             {" "}
-            (<Money cents={report.noTransactionCents} /> of net income)
+            Those come to <Money cents={report.noTransactionCents} /> of net income.
           </>
         ) : null}
-        .
       </p>
       <ColumnsTable
         caption={`Profit and loss by ${one}`}

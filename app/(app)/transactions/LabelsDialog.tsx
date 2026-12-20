@@ -83,7 +83,7 @@ export default function LabelsDialog({
       if (!r.ok) return setError(r.error);
       setOpen(false);
       const kept = r.lockedRows > 0 ? ` ${r.lockedRows} in the closed period kept ${r.lockedRows === 1 ? "its" : "their"} class and location.` : "";
-      toast.success(current ? "Saved" : `Changed ${r.changed} ${r.changed === 1 ? "transaction" : "transactions"}.${kept}`);
+      toast.success(current ? "Saved" : r.changed === 0 ? "They had that already." : `Changed ${r.changed} ${r.changed === 1 ? "transaction" : "transactions"}.${kept}`);
       onDone?.();
     });
   }
