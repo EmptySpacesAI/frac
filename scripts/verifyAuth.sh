@@ -449,7 +449,7 @@ check "the reports are theirs to read" "$(curl -s -b "$TMP/demo" "$B/reports/pnl
 check "search reads" "$(demo "$B/api/search?q=sysco&ws=$(Q "SELECT id FROM \"Workspace\" WHERE \"isDemo\"")")" "200"
 check "an export is refused: one runs per company at a time" "$(demo "$B/api/export/pnl")" "403"
 check "a PDF is refused" "$(demo "$B/api/export/statements?statement=package")" "403"
-check "the 1099 file is refused" "$(demo "$B/api/export/1099-nec?year=2025")" "403"
+check "the 1099 file is refused" "$(demo "$B/api/export/1099-nec?year=2025&ws=ws_acme")" "403"
 check "the year-end package is refused" "$(demo "$B/api/export/year-end?year=all")" "403"
 # The upload routes ask for a session before anything else: a visitor has none.
 check "a statement upload is refused" "$(demo -H "origin: $B" -X POST -F accountId=x -F "file=@/dev/null;filename=a.csv" "$B/api/statements")" "401"
@@ -497,7 +497,7 @@ check "a member doesn't" "$(act clerk /reports/year-end closeBooks '["ws_acme",{
 import_as() { curl -s -b "$TMP/$1" -H "origin: $B" -X POST -F write=0 "$B/api/quickbooks" | python3 -c 'import sys,json; print(json.load(sys.stdin)["error"])'; }
 check "an accountant may import a company's books, so is asked for the file" "$(import_as cpa)" "Pick the file to import."
 check "…a member may not" "$(import_as clerk)" "Only an owner or an accountant can import a company's books."
-check "the 1099 file, with whole taxpayer numbers, is not an accountant's" "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/cpa" "$B/api/export/1099-nec?year=2025")" "403"
+check "the 1099 file, with whole taxpayer numbers, is not an accountant's" "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/cpa" "$B/api/export/1099-nec?year=2025&ws=ws_acme")" "403"
 check "nor is turning AI on" "$(act cpa / setAiEnabled '["ws_acme",true]')" "Only an owner can turn AI on or off."
 check "an accountant doesn't invite" "$(act cpa /team inviteTeammate '["ws_acme",{"email":"friend@cpa.test","role":"OWNER"}]')" "Only an owner can do that."
 check "…nor make themselves the owner" "$(act cpa /team changeRole "[\"ws_acme\",\"$(Q "SELECT id FROM \"User\" WHERE email='books@cpa.test'")\",\"OWNER\"]")" "Only an owner can do that."
