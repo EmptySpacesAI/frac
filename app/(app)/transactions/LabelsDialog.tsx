@@ -82,7 +82,7 @@ export default function LabelsDialog({
       const r = await runAction(() => labelTransactions({ transactionIds: ids(), ...change }), { quiet: true });
       if (!r.ok) return setError(r.error);
       setOpen(false);
-      const kept = r.lockedRows > 0 ? ` ${r.lockedRows} in the closed period kept their class and location.` : "";
+      const kept = r.lockedRows > 0 ? ` ${r.lockedRows} in the closed period kept ${r.lockedRows === 1 ? "its" : "their"} class and location.` : "";
       toast.success(current ? "Saved" : `Changed ${r.changed} ${r.changed === 1 ? "transaction" : "transactions"}.${kept}`);
       onDone?.();
     });

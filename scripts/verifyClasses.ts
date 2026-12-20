@@ -53,7 +53,7 @@ async function withDatabase() {
   const { rebuildJournalEntries } = await import("@/lib/rebuild");
   const { pairTransfer, unpairTransfer } = await import("@/lib/transfers");
   const { manualTwins, mergeManualIntoFeed } = await import("@/lib/duplicates");
-  const { settlePendingCardRows } = await import("@/lib/sync");
+  const { settlePendingCardRows, syncBrex } = await import("@/lib/sync");
   const { setBooksLock } = await import("@/lib/lock");
   const { endOfDay } = await import("@/lib/period");
   const { VISIBLE_TRANSACTIONS } = await import("@/lib/transactions");
@@ -140,6 +140,8 @@ async function withDatabase() {
     const closed = await setLabels(db, { transactionIds: [sale.id], classId: catering });
     check("a closed row's class can't change", !closed.ok && /closed through/.test(closed.error) && (await labelsOf(sale.id)).startsWith("Retail/"), closed);
     const mixed = await setLabels(db, { transactionIds: [sale.id, lunch.id], classId: catering });
+    const half = await setLabels(db, { transactionIds: [sale.id], classId: catering, addTagIds: [rush] });
+    check("on one closed row a tag isn't saved while its class is refused", !half.ok && !(await labelsOf(sale.id)).includes("Rush"), half);
     check("over several rows the closed ones are kept and counted", mixed.ok && mixed.changed === 1 && mixed.lockedRows === 1 && (await labelsOf(lunch.id)).startsWith("Catering"), mixed);
     check("tags can change there: no statement reads them", (await setLabels(db, { transactionIds: [sale.id], addTagIds: [rush] })).ok && /Rush/.test(await labelsOf(sale.id)));
 
@@ -197,10 +199,9 @@ async function withDatabase() {
     must(await setLabels(db, { transactionIds: [into.id], classId: retail, addTagIds: [event] }));
     must(await pairTransfer(db, out.id, into.id));
     const shown = await db.transaction.findFirstOrThrow({ where: { AND: [{ id: { in: [out.id, into.id] } }, VISIBLE_TRANSACTIONS] } });
-    check("matching a transfer keeps both halves' labels on the row that stays", (await labelsOf(shown.id)) === "Retail/-/Rush/Trade show", await labelsOf(shown.id));
     const other = shown.id === out.id ? into.id : out.id;
-    check("…and none on the hidden one, which no list could clear", (await labelsOf(other)) === "-/-" && !(await setLabels(db, { transactionIds: [other], classId: retail })).ok);
-    check("unmatching leaves them where they are", (await unpairTransfer(db, shown.id)).ok && (await labelsOf(shown.id)) === "Retail/-/Rush/Trade show");
+    check("matching a transfer hides one half with its labels, which no list then changes", (await labelsOf(other)) !== "-/-" && !(await setLabels(db, { transactionIds: [other], classId: null })).ok, await labelsOf(other));
+    check("unmatching gives each half back its own", (await unpairTransfer(db, shown.id)).ok && (await labelsOf(out.id)) === "-/-/Rush" && (await labelsOf(into.id)) === "Retail/-/Trade show", [await labelsOf(out.id), await labelsOf(into.id)]);
 
     const hand = must(await addTransaction(db, { direction: "OUT", date: new Date("2026-07-01"), description: "Printer ink", amountCents: 4_200, fundsAccountId: chase.id, categoryAccountId: software.id }));
     must(await setLabels(db, { transactionIds: [hand.id], classId: retail, addTagIds: [rush] }));
@@ -212,8 +213,8 @@ async function withDatabase() {
 
     const card = await db.account.findFirst({ where: { code: "2000" } });
     const cardAccount = card ?? (await db.account.create({ data: { code: "2000", name: "Card", type: "LIABILITY", normalBalance: "CREDIT" } }));
-    const charge = (externalId: string, date: string, cents: number, isPending: boolean) =>
-      bookFeedTransaction(db, { externalId, source: "BREX_CARD", date: new Date(date), description: "HOTEL 42", amountCents: cents, currency: "USD", rawPayload: {}, isPending, lines: [{ accountId: meals.id, debitCents: cents }, { accountId: cardAccount.id, creditCents: cents }] });
+    const charge = (externalId: string, date: string, cents: number, isPending: boolean, description = "HOTEL 42") =>
+      bookFeedTransaction(db, { externalId, source: "BREX_CARD", date: new Date(date), description, amountCents: cents, currency: "USD", rawPayload: {}, isPending, lines: [{ accountId: meals.id, debitCents: cents }, { accountId: cardAccount.id, creditCents: cents }] });
     await charge("brex_card_pending_x", "2026-08-01", 30_000, true);
     const pending = await db.transaction.findFirstOrThrow({ where: { externalId: "brex_card_pending_x" } });
     must(await setLabels(db, { transactionIds: [pending.id], classId: retail, addTagIds: [event] }));
@@ -225,6 +226,44 @@ async function withDatabase() {
     const settled = await db.transaction.findFirstOrThrow({ where: { externalId: "brex_settled_x" } });
     await settlePendingCardRows(db, new Set(), res, clock);
     check("…and the settled charge takes its labels", (await labelsOf(settled.id)) === "Retail/-/Trade show" && (await labelsOf(pending.id)) === "gone" && res.errors.length === 0, [await labelsOf(settled.id), res]);
+
+
+    const tagged = async (externalId: string, date: string, cents: number, description: string) => {
+      await charge(externalId, date, cents, true, description);
+      const t = await db.transaction.findFirstOrThrow({ where: { externalId } });
+      must(await setLabels(db, { transactionIds: [t.id], classId: retail, addTagIds: [event] }));
+      return t;
+    };
+    const settledAs = async (externalId: string, date: string, cents: number, description: string) => {
+      await charge(externalId, date, cents, false, description);
+      return (await db.transaction.findFirstOrThrow({ where: { externalId } })).id;
+    };
+    await setBooksLock(db, new Date("2026-08-09"));
+    await tagged("brex_card_pending_y", "2026-08-10", 2_500, "CORNER CAFE");
+    const closedTwin = await settledAs("brex_settled_y", "2026-08-09", 2_500, "CORNER CAFE");
+    await settlePendingCardRows(db, new Set(), res, clock);
+    check("a settled charge in the closed period takes the tags and not the class", (await labelsOf(closedTwin)) === "-/-/Trade show", [await labelsOf(closedTwin), res]);
+    await setBooksLock(db, null);
+    await tagged("brex_card_pending_z", "2026-08-01", 2_099, "DECLINED SHOP");
+    const stranger = await settledAs("brex_settled_z", "2026-08-15", 2_099, "UNRELATED VENDOR");
+    await settlePendingCardRows(db, new Set(), res, clock);
+    check("another vendor's charge of the same amount two weeks on takes nothing", (await labelsOf(stranger)) === "-/-", await labelsOf(stranger));
+
+    // Disconnected and connected again while the charge is still pending.
+    const back = await tagged("brex_card_pending_back", "2026-08-12", 7_700, "SLOW HOTEL");
+    await settlePendingCardRows(db, new Set(), res, clock);
+    const hidden = await db.transaction.findUniqueOrThrow({ where: { id: back.id } });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const items = String(url).includes("/v1/expenses")
+        ? [{ id: "back", expense_type: "CARD", payment_status: "PROCESSING", purchased_at: "2026-08-12T15:00:00Z", merchant: { raw_descriptor: "SLOW HOTEL" }, billing_amount: { amount: 7_700, currency: "USD" } }]
+        : [];
+      return new Response(JSON.stringify({ items, next_cursor: null }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    await bank("1010", "Brex Cash");
+    const resynced = await syncBrex(db, "stand-in").finally(() => (globalThis.fetch = realFetch));
+    const shownAgain = await db.transaction.findUniqueOrThrow({ where: { id: back.id } });
+    check("a labelled pending charge that Brex still lists comes back with its labels", hidden.isIgnored && !shownAgain.isIgnored && shownAgain.journalEntryId !== null && (await labelsOf(back.id)) === "Retail/-/Trade show" && resynced.errors.length === 0 && res.errors.length === 0, [shownAgain, resynced.errors, res]);
 
     console.log("\n— finding them —");
     const found = async (f: Parameters<typeof labelFilter>[0]) => db.transaction.count({ where: { AND: [VISIBLE_TRANSACTIONS, labelFilter(f)] } });

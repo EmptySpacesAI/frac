@@ -9,7 +9,6 @@ import { feedLinesFor, loadFeedContext } from "@/lib/rebuild";
 import { CARD_CHARGE_SOURCES } from "@/lib/feedSigns";
 import { Refused, fail, type Result } from "@/lib/result";
 import { moveDocuments } from "@/lib/documents";
-import { moveLabels } from "@/lib/labels";
 import { statementLines } from "@/lib/statementLines";
 
 // A transfer between two of the company's own accounts arrives as two
@@ -382,10 +381,10 @@ export async function pairTransfer(
       // The mirror keeps its Transaction row (so the sync's dedupe still sees
       // it) but loses its entry; the list hides transferPairId-without-entry.
       // Its paperwork moves to the row that stays on screen; unpairing leaves
-      // it there.
+      // it there. Its class, location and tags stay on it, hidden with it: a
+      // transfer is on no P&L, and unmatching must give each half back its own.
       await tx.transaction.update({ where: { id: mirror.id }, data: { journalEntryId: null } });
       await moveDocuments(tx, mirror.id, primary.id);
-      await moveLabels(tx, mirror.id, primary.id);
       await tx.journalEntry.delete({ where: { id: mirrorEntryId } });
     });
     return { ok: true };

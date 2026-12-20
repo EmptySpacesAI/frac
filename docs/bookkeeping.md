@@ -358,9 +358,10 @@ there is one, each row on Transactions has a tag icon, rows can be ticked to set
 at once, and the list filters by them. `lib/labels.ts` has the rules:
 
 - **On the `Transaction`, like the paperwork**, so a rebuild, which replaces the entry,
-  leaves them. They follow the row the same way too: to the settled card charge, to the
-  bank's copy of a hand-added payment, to the visible half of a matched transfer
-  (`moveLabels`). What that row already had of its own stays.
+  leaves them. They follow the row the same way too: to the settled card charge, and to
+  the bank's copy of a hand-added payment (`moveLabels`). What that row already had of its
+  own stays. The two halves of a matched transfer keep their own, the hidden one's hidden
+  with it, so unmatching gives each back what it had.
 - **Archive, never delete.** An archived one is out of the pickers and stays on its
   transactions and reports. Deleting it would move a year's money to Unassigned.
 - **They change no booked amount, but a class and a location do move money between the
@@ -369,9 +370,10 @@ at once, and the list filters by them. `lib/labels.ts` has the rules:
 
 The P&L has a **By class** and a **By location** view (`profitAndLossByLabel`; `by_label`
 on `get_profit_and_loss`; each exports). It reads the same entries as the P&L, each in one
-column, so the columns add up to it. **Unassigned**, always last, is what has no class. A
-**journal entry written by hand** has no transaction to carry one, so it is there, and the
-page says how much of the column that is. A reversal, and the correcting entry that
+column, so the columns add up to it. It is cash basis only: on accrual the figures come from
+invoices and bills, which have no class. **Unassigned**, always last, is what has no class. A
+**journal entry with no transaction behind it** (written by hand, depreciation, mileage)
+can't carry one, so it is there, and the page says how much of the column that is. A reversal, and the correcting entry that
 reclassifies a closed transaction, go with the transaction they correct: a reversed sale
 comes off its own class. `pnpm run verify:classes` holds all of it.
 

@@ -172,7 +172,7 @@ export async function labelTransactions(
       ...addTagIds.map((id) => `+ ${names.get(id)}`),
       ...removeTagIds.map((id) => `- ${names.get(id) ?? "a tag"}`),
     ].join(", ");
-    await noteWeb(ws.ctx, "Labelled", `${ids.length === 1 ? await txnLabel(db, ids[0]) : `${r.changed} transactions`} → ${what}`);
+    await noteWeb(ws.ctx, "Labelled", `${ids.length === 1 ? await txnLabel(db, ids[0]) : `${r.changed} transactions`} → ${what}${r.lockedRows > 0 ? ` (${r.lockedRows} in the closed period kept class and location)` : ""}`);
   }
   return r;
 }

@@ -153,7 +153,7 @@ export const MAX_LABELLED_AT_ONCE = 500;
 /**
  * Sets the class, the location and the tags of one transaction or many. Rows in
  * the closed period keep their class and location; how many were left is in
- * `lockedRows`, and when that is all there was to do, it is refused.
+ * `lockedRows`. When that is all there was to do, or it is one row, it is refused.
  */
 export async function setLabels(
   db: WorkspaceDb,
@@ -209,7 +209,8 @@ export async function setLabels(
       if (gone.length) await tx.transactionTag.deleteMany({ where: { transactionId: { in: gone.map((r) => r.id) }, labelId: { in: remove } } });
       for (const m of missing) changed.add(m.transactionId);
       for (const r of gone) changed.add(r.id);
-      if (changed.size === 0 && locked.size > 0 && lockedThrough) throw new Refused(lockedMessage(lockedThrough));
+      // One row is all or nothing, or "Saved" would be half true; of many, the open ones are done.
+      if (lockedThrough && locked.size > 0 && (changed.size === 0 || ids.length === 1)) throw new Refused(lockedMessage(lockedThrough));
       return { ok: true as const, changed: changed.size, lockedRows: locked.size };
     });
   } catch (e) {
@@ -219,21 +220,24 @@ export async function setLabels(
 
 /**
  * Hands one transaction's labels to the row that takes its place, inside the
- * caller's transaction: a pending charge that settled under a new id, a
- * hand-added row merged into the bank's, the half of a transfer that pairing
- * hides. What the other row already has of its own stays.
+ * caller's transaction and with both rows locked: a pending charge that settled
+ * under a new id, a hand-added row merged into the bank's. What the other row
+ * already has of its own stays, and one in the closed period takes the tags
+ * alone, as in setLabels.
  */
 export async function moveLabels(tx: TenantDb, fromId: string, toId: string): Promise<void> {
-  const select = { classId: true, locationId: true, tags: { select: { labelId: true } } } as const;
+  const select = { date: true, classId: true, locationId: true, tags: { select: { labelId: true } } } as const;
   const [from, to] = await Promise.all([
     tx.transaction.findUnique({ where: { id: fromId }, select }),
     tx.transaction.findUnique({ where: { id: toId }, select }),
   ]);
   if (!from || !to || (!from.classId && !from.locationId && from.tags.length === 0)) return;
-  await tx.transaction.update({
-    where: { id: toId },
-    data: { classId: to.classId ?? from.classId, locationId: to.locationId ?? from.locationId },
-  });
+  if (!isLocked(to.date, await booksLockedThrough(tx))) {
+    await tx.transaction.update({
+      where: { id: toId },
+      data: { classId: to.classId ?? from.classId, locationId: to.locationId ?? from.locationId },
+    });
+  }
   if (from.tags.length) {
     await tx.transactionTag.createMany({ data: from.tags.map((t) => ({ transactionId: toId, labelId: t.labelId })), skipDuplicates: true });
     await tx.transactionTag.deleteMany({ where: { transactionId: fromId } });
