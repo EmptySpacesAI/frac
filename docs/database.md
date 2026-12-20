@@ -124,6 +124,12 @@ books_app` (the default privileges cover tables only). `DATABASE_URL`, which `mi
 deploy` uses, should carry `connect_timeout=40` like `APP_DATABASE_URL`: the migration
 is often the first connection to a paused cluster.
 
+A **new ledger table** is safe on that count only with its policy in the same migration.
+The release that is live doesn't list it in `TENANT_TABLES`, and its startup guard
+(`lib/db.ts → rlsProblems`) refuses to serve any books while a table with a `workspaceId`
+isn't isolated. One with RLS on and the workspace policy is let through as the next
+release's; `verify:rls` is what fails on a table nobody listed.
+
 **A failed migration blocks every deploy after it.** `migrate deploy` records it as
 failed in `_prisma_migrations` and from then on refuses to start (`P3009`) — the
 expected outcome of a `lock_timeout`. Its transaction rolled back, so none of it is in
