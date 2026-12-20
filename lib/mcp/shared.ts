@@ -9,6 +9,7 @@ import { moneyWentOut } from "@/lib/feedSigns";
 import { isLocked } from "@/lib/lock";
 import { FAR_PAST, parseInputDate, resolvePeriod, toInputDate, type Period, type PresetId } from "@/lib/period";
 import { Refused } from "@/lib/result";
+import { mayCloseBooks } from "@/lib/roles";
 import { sourceLabel } from "@/lib/types";
 import { whyCategorized } from "@/lib/categorize/why";
 import type { Knowledge } from "@/lib/categorize";
@@ -35,10 +36,10 @@ export type McpContext = Pick<ApiTokenContext, "userId" | "email" | "workspace" 
  * read  — every token.
  * write — changes the books: WRITE tokens only. A READ token is never shown
  *         these, so an assistant can't even ask.
- * owner — write, and only while the token's member is an owner, like the same
- *         buttons in the app (closing the books).
+ * close — write, and only while the token's member may close the books
+ *         (lib/roles.ts), like the same buttons in the app.
  */
-type Kind = "read" | "write" | "owner";
+type Kind = "read" | "write" | "close";
 
 type ToolDef<S extends z.ZodRawShape> = {
   title: string;
@@ -91,7 +92,7 @@ export type Registrar = <S extends z.ZodRawShape>(
 export function registrar(server: McpServer, ctx: McpContext): Registrar {
   return <S extends z.ZodRawShape>(name: string, def: ToolDef<S>, run: (args: z.infer<z.ZodObject<S>>) => Promise<unknown>) => {
     if (def.kind !== "read" && ctx.access !== "WRITE") return;
-    if (def.kind === "owner" && ctx.role !== "OWNER") return;
+    if (def.kind === "close" && !mayCloseBooks(ctx.role)) return;
     const [running, done] = def.status;
     server.registerTool(
       name,

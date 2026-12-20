@@ -1,7 +1,7 @@
 "use server";
 
 import { z } from "zod";
-import { requireRenderedOwner, requireEditor } from "@/lib/auth/workspace";
+import { requireEditor, requireRenderedCloser } from "@/lib/auth/workspace";
 import { bookResidual } from "@/lib/close";
 import { formatUSD } from "@/lib/money";
 import { revalidateBooks } from "@/lib/cache";
@@ -11,15 +11,10 @@ import { parseInputDate } from "@/lib/period";
 
 type Result = { ok: true } | { ok: false; error: string };
 
-// Closing the books is an owner's call — it is the one action that stops
-// every other member changing something, and a reopen undoes a decision made
-// after filing.
-const OWNER_ONLY = "Only an owner can close or reopen the books.";
-
 const Close = z.object({ through: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
 
 export async function closeBooks(workspaceId: string, raw: unknown): Promise<Result> {
-  const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
+  const ws = await requireRenderedCloser(workspaceId);
   if (!ws.ok) return ws;
   const parsed = Close.safeParse(raw);
   const date = parsed.success ? parseInputDate(parsed.data.through) : undefined;
@@ -32,7 +27,7 @@ export async function closeBooks(workspaceId: string, raw: unknown): Promise<Res
 }
 
 export async function reopenBooks(workspaceId: string): Promise<Result> {
-  const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
+  const ws = await requireRenderedCloser(workspaceId);
   if (!ws.ok) return ws;
   await setBooksLock(ws.ctx.db, null);
   revalidateBooks();
@@ -43,8 +38,8 @@ export async function reopenBooks(workspaceId: string): Promise<Result> {
 const Residual = z.object({ accountId: z.string().min(1), through: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
 
 /**
- * Books a Wise residual the close checklist found to 4950 (lib/close.ts). Not
- * owner-only: it is a correcting entry like any other, refused in the closed
+ * Books a Wise residual the close checklist found to 4950 (lib/close.ts). Any
+ * member's: it is a correcting entry like any other, refused in the closed
  * period.
  */
 export async function bookFxResidual(raw: unknown): Promise<{ ok: true; message: string } | { ok: false; error: string }> {

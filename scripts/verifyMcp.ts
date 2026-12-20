@@ -11,8 +11,8 @@
 //   - a request without a valid token gets nothing: missing, unknown, expired,
 //     revoked, a removed member's, a disabled user's
 //   - a token reaches its own workspace and no other
-//   - READ tokens are never shown a tool that changes the books; owner-only
-//     tools are shown to owners only
+//   - READ tokens are never shown a tool that changes the books; closing and
+//     reopening them is shown to owners and accountants only
 //   - each write tool does what the app's button does, and refuses what it
 //     refuses (closed books, reversed entries, unbalanced entries)
 //   - the figures an assistant is told are the ones lib/reports.ts computes
@@ -186,7 +186,16 @@ async function main() {
   check("a member's WRITE token can categorise", mwNames.has("categorize_transaction"));
   check("…but is not shown close_books or reopen_books", !mwNames.has("close_books") && !mwNames.has("reopen_books"));
   check("an owner's WRITE token is", owNames.has("close_books") && owNames.has("reopen_books"));
-  // A viewer (a CPA): a token made WRITE still only reads (S88).
+  // The same member as the accountant: the role is re-read on every request.
+  const asRole = (role: string) =>
+    systemDb.membership.update({ where: { userId_workspaceId: { userId: member.id, workspaceId: ws.id } }, data: { role } });
+  await asRole("ACCOUNTANT");
+  const aw = await connect(memberWrite.secret);
+  const awNames = await names(aw);
+  check("an accountant's WRITE token closes the books", awNames.has("close_books") && awNames.has("reopen_books"));
+  check("…and may do all a member's may", [...mwNames].every((n) => awNames.has(n)));
+  await asRole("MEMBER");
+  // A viewer (an advisor): a token made WRITE still only reads (S88).
   const viewer = await user("mcp-viewer@example.invalid", "Vera Viewer");
   await systemDb.membership.create({ data: { userId: viewer.id, workspaceId: ws.id, role: "VIEWER" } });
   const viewerWrite = await token(viewer.id, ws.id, "WRITE");

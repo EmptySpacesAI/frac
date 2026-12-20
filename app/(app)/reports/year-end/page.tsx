@@ -4,6 +4,7 @@ import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { Download } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import { mayCloseBooks } from "@/lib/roles";
 import ReportIntro from "@/components/ReportIntro";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { FORM_1099_THRESHOLD_CENTS, paymentsByPayee, yearEnd } from "@/lib/reports";
@@ -284,7 +285,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
             // the year changes, or when Settings moves where the year ends.
             key={`${year}:${fiscalStart}`}
             workspaceId={workspace.id}
-            isOwner={role === "OWNER"}
+            canClose={mayCloseBooks(role)}
             lock={lock}
             // The year in progress can't be closed through its last day; the
             // last month-end before today can.

@@ -17,6 +17,7 @@ import {
   type CompanyProfile,
 } from "@/lib/companyProfile";
 import { DEFAULT_TAX_CATEGORY } from "@/lib/taxForms";
+import type { Role } from "@/lib/roles";
 
 // The chart of accounts a company with no business type has: a Delaware C-corp
 // running a SaaS business, cash basis, which is what every company was before
@@ -208,13 +209,6 @@ async function availableSlug(tx: TxClient, name: string, random = false): Promis
     if (!taken.has(candidate)) return candidate;
   }
 }
-
-/**
- * OWNER manages the company, its team and its banks; MEMBER keeps the books;
- * VIEWER reads them — a CPA, an advisor, a board member — and changes
- * nothing, in the app or through an assistant (S88).
- */
-export type Role = "OWNER" | "MEMBER" | "VIEWER";
 
 /**
  * What granting access did: an Invitation was written (or its role updated),

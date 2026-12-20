@@ -319,10 +319,11 @@ model Membership {
   id          String   @id @default(cuid())
   userId      String
   workspaceId String
-  // OWNER | MEMBER | VIEWER (a CHECK since 20261014120000). Enforced by
-  // lib/auth/workspace.ts: the company and its team, the bank connections and
-  // closing the books are owners' (requireRenderedOwner); the books are
-  // members' too; a viewer reads them and changes nothing (requireEditor).
+  // OWNER | ACCOUNTANT | MEMBER | VIEWER (a CHECK; lib/roles.ts). Enforced by
+  // lib/auth/workspace.ts: the company and its team and the bank connections
+  // are owners' (requireRenderedOwner); closing the books an accountant's too
+  // (requireRenderedCloser); the books themselves members' as well; a viewer
+  // reads them and changes nothing (requireEditor).
   role        String   @default("MEMBER")
   createdAt   DateTime @default(now())
 

@@ -9,19 +9,17 @@ import { originFromHeaders } from "@/lib/auth/constants";
 import { inviteByEmail } from "@/lib/invite";
 import { removeMember, setMemberRole } from "@/lib/workspaces";
 import { noteWeb } from "@/lib/activity";
+import { ROLE_WORDS, ROLES } from "@/lib/roles";
 import { systemDb } from "@/lib/db";
 
 type Result = { ok: true; message: string } | { ok: false; error: string };
 
-const ROLE_WORDS = { OWNER: "an owner", MEMBER: "a member", VIEWER: "view-only" } as const;
-
-// Owners manage who is in the company (lib/auth/workspace.ts →
-// requireRenderedOwner is also what gates renaming it, the bank connections
-// and closing the books). Letting any member add or remove anyone else, or
-// the last owner, would make the role meaningless.
+// Owners manage who is in the company; an accountant doesn't (lib/roles.ts).
+// Letting any member add or remove anyone else, or the last owner, would make
+// the role meaningless.
 const requireOwner = (workspaceId: string) => requireRenderedOwner(workspaceId);
 
-const Role = z.enum(["OWNER", "MEMBER", "VIEWER"]);
+const Role = z.enum(ROLES);
 const InviteInput = z.object({
   email: z.string().trim().toLowerCase().email(),
   role: Role,

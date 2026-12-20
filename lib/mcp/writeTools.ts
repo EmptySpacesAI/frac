@@ -973,7 +973,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     }
   );
 
-  // ── Closing the books (owners) ─────────────────────────────────────────────
+  // ── Closing the books (owners, accountants) ─────────────────────────────────────────────
 
   tool(
     "close_books",
@@ -986,7 +986,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         "deleted; a wrong category there is fixed by reclassify_transaction, an entry dated today, and " +
         "reverse_journal_entry undoes what didn't happen. Yesterday at the latest. Replaces any earlier close date.",
       input: { through: Day().describe("Last closed day, YYYY-MM-DD — usually a fiscal year end, e.g. 2025-12-31.") },
-      kind: "owner",
+      kind: "close",
       destructive: true,
       idempotent: true,
     },
@@ -1003,7 +1003,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       status: ["Reopening the books…", "Books reopened"],
       description: "Removes the close date entirely, so every period can be edited again. Undoes a decision made after filing — ask first.",
       input: {},
-      kind: "owner",
+      kind: "close",
       destructive: true,
       idempotent: true,
     },

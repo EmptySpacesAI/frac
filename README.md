@@ -105,7 +105,7 @@ all here:
 - **Any fiscal year.** Pick the month your year starts; reports, YTD and the year-end close follow it.
 - **Real double-entry books** underneath, so the numbers add up and stay that way once you
   close the year.
-- **Room for your team.** Bring in a partner or a bookkeeper, or give your accountant view-only access.
+- **Room for your team.** Bring in a partner or a bookkeeper, let your accountant keep and close the books without touching your team or your bank connections, or give an advisor view-only access.
 
 Frac is cash basis and in US dollars. It doesn't send invoices, run payroll, pay bills or
 file taxes.

@@ -1,6 +1,7 @@
 import { BRAND } from "@/lib/brand";
 import { emailsInvitations, sendInvitationEmail } from "@/lib/auth/email";
-import { addMember, INVITATION_DAYS, type Role } from "@/lib/workspaces";
+import type { Role } from "@/lib/roles";
+import { addMember, INVITATION_DAYS } from "@/lib/workspaces";
 
 /**
  * Invites someone to a company and emails them about it: the Team page's

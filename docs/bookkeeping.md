@@ -216,7 +216,7 @@ chart from it; `pnpm run verify:company` holds all of it.
   to nothing that still carries USD (the rates it moved at) — each booked to `4950`
   in one click (`bookResidual`, `book_fx_residual`); plus notes for the CPA (owed to
   founders, opening balance equity).
-- **Closing the books** (Reports → Year-end). An owner closes them through a
+- **Closing the books** (Reports → Year-end). An owner or an accountant closes them through a
   date (`WorkspaceSettings.booksLockedThrough`, `lib/lock.ts`) — yesterday at the
   latest, so today stays open for corrections; after that every action that changes
   a booked amount dated inside the closed period refuses — re-categorise, split,

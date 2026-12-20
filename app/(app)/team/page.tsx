@@ -51,12 +51,12 @@ export default async function TeamPage() {
         invitationDays={INVITATION_DAYS}
         emailed={emailsInvitations()}
       />
-      <dl className="mt-6 grid max-w-4xl gap-x-8 gap-y-4 text-sm sm:grid-cols-3">
+      <dl className="mt-6 grid max-w-4xl gap-x-8 gap-y-4 text-sm sm:grid-cols-2">
         <div>
           <dt className="font-medium">View only</dt>
           <dd className="mt-1 text-muted-foreground">
-            Sees every report, transaction and receipt and can download them; changes nothing. For your CPA or an
-            advisor — and their AI assistant, which can only read.
+            Sees every report, transaction and receipt and can download them; changes nothing. For an advisor
+            or a board member — and their AI assistant, which can only read.
           </dd>
         </div>
         <div>
@@ -66,10 +66,16 @@ export default async function TeamPage() {
           </dd>
         </div>
         <div>
+          <dt className="font-medium">Accountant</dt>
+          <dd className="mt-1 text-muted-foreground">
+            Everything a member can, plus closing the books once a period is filed and reopening them. For your
+            CPA or bookkeeper: they can&rsquo;t change the team, the company or its bank connections.
+          </dd>
+        </div>
+        <div>
           <dt className="font-medium">Owner</dt>
           <dd className="mt-1 text-muted-foreground">
-            Everything a member can, plus renaming the company, managing the team, connecting banks
-            and closing the books.
+            Everything an accountant can, plus renaming the company, managing the team and connecting banks.
           </dd>
         </div>
       </dl>

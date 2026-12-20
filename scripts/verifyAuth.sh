@@ -441,5 +441,39 @@ cp "$TMP/deep" "$TMP/both"; printf 'localhost\tFALSE\t/\tFALSE\t0\trbk_demo\t1\n
 both=$(curl -s -b "$TMP/both" "$B/")
 check "someone signed in keeps their own company, cookie or not" "$(printf '%s' "$both" | grep -c 'Acme Test') $(printf '%s' "$both" | grep -c 'This is a demo company')" "1 0"
 
+echo "10. What each role may do, asked of the actions themselves"
+# act <cookie jar> <page> <action> <json args> — a server action posted the way
+# its page posts it. Prints ok, or its refusal. The page is opened first: that
+# is what compiles its actions.
+act() {
+  local id
+  curl -s -o /dev/null -b "$TMP/$1" "$B$2"
+  id=$(python3 - "$DIST/server/server-reference-manifest.json" "$3" <<'PY'
+import sys,json
+for id,a in json.load(open(sys.argv[1]))["node"].items():
+  if a.get("exportedName")==sys.argv[2]: print(id); break
+PY
+)
+  curl -s -b "$TMP/$1" -H "origin: $B" -H 'accept: text/x-component' -H 'content-type: text/plain;charset=UTF-8' \
+    -H "next-action: $id" -X POST "$B$2" -d "$4" | python3 -c '
+import sys,re,json
+m=re.search(r"^1:(\{.*\})$",sys.stdin.read(),re.M)
+r=json.loads(m.group(1)) if m else {}
+print("ok" if r.get("ok") else r.get("error","no answer"))'
+}
+workspace_cmd add-member acme books@cpa.test --accountant >/dev/null
+workspace_cmd add-member acme clerk@acme.test >/dev/null
+signin google cpa "$(ident g-cpa books@cpa.test true 'Cpa')" >/dev/null; accept cpa ws_acme >/dev/null
+signin google clerk "$(ident g-clerk clerk@acme.test true 'Clerk')" >/dev/null; accept clerk ws_acme >/dev/null
+check "an accountant joins as one" "$(Q "SELECT m.role FROM \"Membership\" m JOIN \"User\" u ON u.id=m.\"userId\" WHERE u.email='books@cpa.test'")" "ACCOUNTANT"
+check "they close the books" "$(act cpa /reports/year-end closeBooks '["ws_acme",{"through":"2020-12-31"}]')" "ok"
+check "…and reopen them" "$(act cpa /reports/year-end reopenBooks '["ws_acme"]') $(Q "SELECT \"booksLockedThrough\" IS NULL FROM \"WorkspaceSettings\" WHERE \"workspaceId\"='ws_acme'")" "ok t"
+check "a member doesn't" "$(act clerk /reports/year-end closeBooks '["ws_acme",{"through":"2020-12-31"}]')" "Only an owner or an accountant can close or reopen the books."
+check "an accountant doesn't invite" "$(act cpa /team inviteTeammate '["ws_acme",{"email":"friend@cpa.test","role":"OWNER"}]')" "Only an owner can do that."
+check "…nor make themselves the owner" "$(act cpa /team changeRole "[\"ws_acme\",\"$(Q "SELECT id FROM \"User\" WHERE email='books@cpa.test'")\",\"OWNER\"]")" "Only an owner can do that."
+check "…nor rename the company" "$(act cpa / renameCompany '["ws_acme","Mine now"]')" "Only an owner can do that."
+check "…nor delete it" "$(act cpa / deleteCompany '["ws_acme","Acme Test"]')" "Only an owner can delete the company."
+check "…nor touch a bank connection" "$(act cpa /integrations disconnectMercury '["ws_acme"]')" "Only an owner can connect or disconnect a bank."
+
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

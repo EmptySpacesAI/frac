@@ -41,7 +41,7 @@ claude mcp add --transport http frac https://my.usefrac.app/api/mcp \
   team (or disable them) and their tokens stop on the next call — and are deleted, so a
   later re-invite doesn't revive them. *Read only* caps it further: such a token is
   never even shown a tool that changes the books. `close_books` / `reopen_books` are
-  shown to owners only.
+  shown to owners and accountants only.
 - **Only a hash is stored.** The secret is 32 random bytes, prefixed `rbk_`; the table
   holds its SHA-256 and last four characters. The nightly dump can't be replayed
   against the endpoint, and a lost token can only be revoked (the row deleted), not
@@ -62,7 +62,7 @@ code (`5000`), amounts are US dollars, dates `YYYY-MM-DD`:
 | Chart | `create_account` · `update_account` · `remove_account` · `restore_account` |
 | Feeds | `sync_banks` · `import_bank_statement` (a CSV, OFX, QFX or QBO file for a bank without a feed) · `set_opening_balance` (match a bank account to a statement) · `book_fx_residual` |
 | Paperwork | `attach_document` (small files) · `get_upload_link` (a 30-minute link for the person to attach one) · `get_document` (reads a PDF or image back; images over ~4.5 MB described, not sent) · `remove_document` |
-| Owners | `close_books` · `reopen_books` |
+| Owners and accountants | `close_books` · `reopen_books` |
 
 **Not tools, on purpose:** bank credentials, the team, renaming or creating a company.
 Those stay with a person in the app; a token can't grant itself anything.
@@ -75,7 +75,7 @@ How it is built, for whoever adds a tool:
   charge, a reversed entry, the bank side of an entry — and an assistant's figures are
   the screen's. If a rule lives in a server action or a page, move it to `lib/` first.
 - **`lib/mcp/shared.ts`** is the edge: dollars ↔ cents, dates, accounts by code, and
-  `registrar`, which decides from `kind` (`read` / `write` / `owner`) whether this
+  `registrar`, which decides from `kind` (`read` / `write` / `close`) whether this
   caller is shown the tool at all. A tool returns a plain object or throws `Refused`
   with a sentence the assistant can act on.
 - **Stateless.** `lib/mcp/http.ts` authenticates every POST, builds a server for that

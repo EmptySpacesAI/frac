@@ -110,7 +110,7 @@ export async function setBooksLock(db: WorkspaceDb, date: Date | null): Promise<
  * setBooksLock with the rule a person's close obeys: strictly before today.
  * Corrections to the closed period are entries dated today — a reclassify,
  * or a reversal of what didn't happen — which a lock through today would
- * refuse (M6). The caller has checked the owner role.
+ * refuse (M6). The caller has checked that the role may (lib/roles.ts).
  */
 export async function closeBooks(db: WorkspaceDb, date: Date): Promise<Result> {
   if (!Number.isFinite(date.getTime())) return { ok: false, error: "That isn't a date." };
