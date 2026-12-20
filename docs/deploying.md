@@ -35,6 +35,8 @@ backward-compatible ([Schema changes](database.md#schema-changes)).
 | `BOOKS_DATA_KEY` | `openssl rand -base64 32`. Encrypts the bank tokens at rest ([Secrets at rest](database.md#secrets-at-rest)); keep a copy |
 | `DEMO_COMPANY` | `1` for the seed only (the `migrate` image): builds and keeps current the demo company anyone can open at `/demo` ([The demo company](workspaces.md#the-demo-company)). Unset: no demo |
 | `CRON_SECRET` | Bearer token for `POST /api/cron/sync` ([Scheduled sync](#scheduled-sync)) |
+| `ANTHROPIC_API_KEY` | Optional: turns on the AI features ([AI](ai.md)). Without it the app has none and says nothing of them. With it, each company's owner still has to turn AI on in Settings |
+| `AI_MODEL`, `AI_DAILY_CALLS`, `AI_DAILY_TOKENS` | Optional: the model (default `claude-opus-5-5`), and what one company may use in a day (default 200 calls, 500,000 tokens) ([What it costs](ai.md#what-it-costs)) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Mail the create-account and set-password links; without the key `/login` offers neither. `EMAIL_FROM` must be on the domain verified in Resend — the default is Frac's own |
 | `GOOGLE_CLIENT_ID` / `_SECRET`, `GITHUB_CLIENT_ID` / `_SECRET` | A provider's button appears only when both its keys are set ([Setting up the providers](sign-in.md#setting-up-the-providers)) |
 

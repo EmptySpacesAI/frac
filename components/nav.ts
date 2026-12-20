@@ -4,9 +4,14 @@ import {
   BookText,
   Bot,
   CalendarCheck,
+  Boxes,
+  FileText,
+  ReceiptText,
   Hourglass,
+  IdCard,
   LayoutDashboard,
   ListTree,
+  MessageCircleQuestion,
   Scale,
   Settings,
   Sigma,
@@ -15,8 +20,14 @@ import {
   Users,
   Waves,
   Rows3,
+  Landmark,
+  Target,
   type LucideIcon,
   History,
+  FileDown,
+  Truck,
+  Car,
+  House,
 } from "lucide-react";
 
 // `keywords` are the other words someone types for a page in the ⌘K palette
@@ -24,7 +35,7 @@ import {
 // never offer one the sidebar doesn't have.
 export type NavItem = { href: string; label: string; icon: LucideIcon; keywords?: string[] };
 
-export const NAV: Array<{ label?: string; items: NavItem[] }> = [
+const NAV: Array<{ label?: string; items: NavItem[] }> = [
   {
     // Where the work is done: what the banks sent, what was written by hand,
     // and the accounts both are booked to.
@@ -43,6 +54,66 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["entries", "journal entry", "debits", "credits"],
       },
       { href: "/accounts", label: "Chart of accounts", icon: ListTree, keywords: ["coa", "accounts"] },
+      {
+        href: "/imports",
+        label: "Imports",
+        icon: FileDown,
+        keywords: ["square", "stripe", "shopify", "paypal", "clover", "toast", "etsy", "amazon", "venmo", "gusto", "adp", "paychex", "payroll", "sales", "csv", "upload"],
+      },
+    ],
+  },
+  {
+    label: "Sales & bills",
+    items: [
+      {
+        href: "/invoices",
+        label: "Invoices",
+        icon: FileText,
+        keywords: ["bill a customer", "customers", "receivable", "ar", "who owes you", "owed", "payment link"],
+      },
+      {
+        href: "/bills",
+        label: "Bills",
+        icon: ReceiptText,
+        keywords: ["vendors", "payable", "ap", "what you owe", "owe", "due"],
+      },
+      {
+        href: "/inventory",
+        label: "Inventory",
+        icon: Boxes,
+        keywords: ["stock", "items", "products", "sku", "cost of goods sold", "cogs"],
+      },
+    ],
+  },
+  {
+    // What the company owes, owns and can deduct: registers a person keeps,
+    // which book to the ledger or work out a figure for the tax return.
+    label: "Loans & deductions",
+    items: [
+      {
+        href: "/loans",
+        label: "Loans",
+        icon: Landmark,
+        keywords: ["loan", "mortgage", "principal", "interest", "amortization", "debt", "lender"],
+      },
+      {
+        href: "/assets",
+        label: "Assets",
+        icon: Truck,
+        keywords: ["equipment", "vehicle", "depreciation", "fixed assets", "van", "computer", "sold", "disposal"],
+      },
+      {
+        href: "/mileage",
+        label: "Mileage",
+        icon: Car,
+        keywords: ["miles", "car", "driving", "trips", "standard rate", "vehicle"],
+      },
+      {
+        href: "/home-office",
+        label: "Home office",
+        icon: House,
+        keywords: ["deduction", "8829", "square feet", "rent", "working from home", "schedule c"],
+      },
     ],
   },
   {
@@ -63,9 +134,27 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["assets", "liabilities", "equity"],
       },
       { href: "/reports/cash-flow", label: "Cash flow", icon: Waves, keywords: ["cash"] },
+      {
+        href: "/reports/budget",
+        label: "Budget",
+        icon: Target,
+        keywords: ["plan", "budget vs actual", "forecast", "spending limit", "variance"],
+      },
       { href: "/reports/runway", label: "Runway", icon: Hourglass, keywords: ["burn", "months left"] },
       { href: "/reports/trial-balance", label: "Trial balance", icon: Sigma, keywords: ["tb"] },
       { href: "/reports/general-ledger", label: "General ledger", icon: Rows3, keywords: ["gl", "ledger"] },
+      {
+        href: "/reports/tax",
+        label: "Tax report",
+        icon: Landmark,
+        keywords: ["schedule c", "1120", "1065", "irs", "deductions", "tax form", "return"],
+      },
+      {
+        href: "/reports/1099",
+        label: "1099s",
+        icon: IdCard,
+        keywords: ["contractors", "1099-nec", "w-9", "freelancers", "subcontractors", "iris"],
+      },
       {
         href: "/reports/year-end",
         label: "Year-end",
@@ -75,6 +164,22 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
     ],
   },
 ];
+
+// The chat about the books. Not in NAV: it is there only where the server has a
+// key and an owner has turned AI on (navFor).
+const ASK: NavItem = {
+  href: "/ask",
+  label: "Ask",
+  icon: MessageCircleQuestion,
+  keywords: ["ai", "chat", "question", "claude", "assistant"],
+};
+
+/** The groups above Settings, with Ask under Overview where there is a chat to ask. */
+export function navFor(asks: boolean): typeof NAV {
+  if (!asks) return NAV;
+  const [{ items: [overview, ...rest] }, ...reports] = NAV;
+  return [{ items: [overview, ASK, ...rest] }, ...reports];
+}
 
 // The Settings group, pinned to the bottom of the sidebar: what the books are
 // wired to, rather than the books themselves. General sits under these, but it
@@ -122,7 +227,7 @@ const OTHER_PAGES: Array<{ href: string; label: string }> = [
   { href: "/companies/new", label: "New company" },
 ];
 
-const ALL_PAGES = [...NAV.flatMap((g) => g.items), ...NAV_FOOTER, ...OTHER_PAGES];
+const ALL_PAGES = [...NAV.flatMap((g) => g.items), ...NAV_FOOTER, ...OTHER_PAGES, ASK];
 
 function matches(href: string, pathname: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(href + "/");

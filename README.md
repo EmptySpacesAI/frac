@@ -48,9 +48,9 @@ else? Connect it through **SimpleFIN Bridge** (you pay SimpleFIN about $15 a yea
 charges nothing), or import the file your bank lets you download: QuickBooks (.qbo),
 Quicken (.qfx), OFX or CSV.
 
-**Coming from QuickBooks or GnuCash?** Frac brings over your accounts and every
-transaction, with the same debits and credits: two exported files from QuickBooks Online
-or Desktop, or your GnuCash book as it is.
+**Coming from QuickBooks, Xero, Wave or GnuCash?** Frac brings over your accounts and
+every transaction, with the same debits and credits: two exported files from QuickBooks
+or Xero, the one file Wave emails you, or your GnuCash book as it is.
 
 It already knows the vendors businesses pay, so AWS, Gusto, GitHub and the rest are filed
 the moment they land. Someone new waits for you. Pick a category once, and Frac remembers
@@ -90,9 +90,10 @@ server. In Claude Code, it's one line:
 claude mcp add --transport http frac https://my.usefrac.app/api/mcp
 ```
 
-You choose the company, and whether your assistant can only read or also make changes. Frac
-itself runs no AI and sends your books to no one's model. The only AI that sees them is the
-one you connect.
+You choose the company, and whether your assistant can only read or also make changes. The
+only AI that sees your books is the one you connect, unless you turn on Frac's own [AI
+help](docs/ai.md): a chat inside the app that answers from your books, and a suggested
+category for payees no rule knows. It can't change anything.
 
 ## Ready when someone asks for the numbers
 

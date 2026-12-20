@@ -1,5 +1,5 @@
 import { BRAND } from "@/lib/brand";
-import { FISCAL_MONTHS, fiscalYearOf, fiscalYearStart, form1099Year } from "@/lib/fiscalYear";
+import { FISCAL_MONTHS, fiscalYearChoice, fiscalYearDays, fiscalYearOf, fiscalYearStart, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { ENTITY_TYPES, INDUSTRIES, taxFormOf } from "@/lib/companyProfile";
 import { TAX_FORMS, isTaxCategory, taxCategoryLabel } from "@/lib/taxForms";
@@ -17,6 +17,7 @@ import {
   RETAINED_EARNINGS_CODE,
 } from "@/lib/accounts";
 import { windowedBalances } from "@/lib/balances";
+import { changeRatio, profitAndLossCompared } from "@/lib/compare";
 import { MONEY_OUT, moneyWentOut } from "@/lib/feedSigns";
 import { mercuryCategoryCodes } from "@/lib/syncMercury";
 import { documentFile } from "@/lib/documents";
@@ -28,7 +29,6 @@ import {
   accountLedger,
   balanceSheet,
   cashFlow,
-  FORM_1099_THRESHOLD_CENTS,
   paymentsByPayee,
   profitAndLoss,
   profitAndLossByMonth,
@@ -39,7 +39,11 @@ import {
 import { Refused } from "@/lib/result";
 import { BASELINE_LABEL, NO_BANK, runwayFor, runwayScenarios, type Runway } from "@/lib/runway";
 import { monthlyFlow } from "@/lib/timeseries";
-import { toCents } from "@/lib/money";
+import { formatUSD, toCents } from "@/lib/money";
+import { budgetReport, type BudgetFigures, type BudgetRow } from "@/lib/budget";
+import { year1099 } from "@/lib/form1099";
+import { form1099Notes, form1099Threshold } from "@/lib/form1099Fields";
+import { taxReport, taxReportNotes } from "@/lib/taxReport";
 import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import { bankSyncState } from "@/lib/setup";
 import type { SyncTarget } from "@/lib/syncWorkspace";
@@ -50,6 +54,10 @@ import { TXN_SOURCES, sourceLabel } from "@/lib/types";
 import { loadKnowledge } from "@/lib/categorize";
 import { closeChecks } from "@/lib/close";
 import { listActivity } from "@/lib/activity";
+import { billsOwed, listBills } from "@/lib/bills";
+import { AGE_BUCKETS, QUANTITY_ONE } from "@/lib/documentMath";
+import { averageCents, listItems } from "@/lib/inventory";
+import { invoicesOwed, listInvoices } from "@/lib/invoices";
 import {
   Day,
   Dollars,
@@ -87,6 +95,12 @@ function runwayOut(r: Runway) {
   if (r.kind === "unknown") return { status: r.noBank ? "no_bank" : "not_enough_history" };
   return { status: "months", months: Math.round(r.months * 10) / 10, out_of_cash_date: toInputDate(r.outDate) };
 }
+
+/** For the three statements that have both. */
+const BasisInput = z
+  .enum(["cash", "accrual"])
+  .optional()
+  .describe("Default cash, the basis the books are kept on and taxes are figured on. accrual counts income when it was invoiced and cost when it was billed, from the invoices and bills in the app.");
 
 const asOfInput = {
   as_of: Day().optional().describe("Balances as of the end of this day, YYYY-MM-DD. Defaults to today."),
@@ -143,7 +157,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       status: ["Reading the company overview…", "Company overview"],
       description:
         "Start here. The company these books belong to and where it stands today: cash on hand and each bank's balance, " +
-        "burn, runway, revenue over the last 30 days, the last 12 months of money in and out, what still needs " +
+        "this month's profit, burn, runway, revenue over the last 30 days, the last 12 months of money in and out, what still needs " +
         "attention (uncategorized transactions), which banks are connected and when they last synced, and whether " +
         "the books are closed through a date. Also says what this connection may do (read only, or read and write).",
       input: {},
@@ -208,8 +222,24 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         ...(figures.fxNote ? { cash_note: figures.fxNote } : {}),
         current_liabilities: usd(figures.currentLiabilities),
         working_capital: usd(figures.cashOnHand - figures.currentLiabilities),
+        // The month's P&L so far, as the Overview's profit tile has it: transfers, loans
+        // and owner money are in none of the three once they are categorized, and in them until then.
+        this_month: {
+          money_in: usd(figures.monthIncomeTotal),
+          money_out: usd(figures.monthExpenseTotal),
+          profit: usd(figures.monthIncomeTotal - figures.monthExpenseTotal),
+          ...(figures.monthUncategorized.in !== 0 || figures.monthUncategorized.out !== 0
+            ? {
+                still_uncategorized: {
+                  money_in: usd(figures.monthUncategorized.in),
+                  money_out: usd(figures.monthUncategorized.out),
+                  note: "Counted above. A loan, an owner's money or a transfer among it is not profit: it leaves these figures once categorized.",
+                },
+              }
+            : {}),
+        },
         burn: {
-          this_month_to_date: usd(figures.monthExpenseTotal),
+          this_month_to_date: usd(figures.monthBurn),
           // The same days of last month: compare month-to-date with this, not
           // with last month's total.
           same_days_last_month: usd(figures.lastMonthToDateBurn),
@@ -564,20 +594,24 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       title: "Profit & loss",
       status: ["Preparing the profit & loss…", "Profit & loss"],
       description:
-        "Income and expense by account for a period, and net income. Cash basis. Defaults to the year to date. " +
+        "Income and expense by account for a period, and net income. Cash basis unless asked for accrual. Defaults to the year to date. " +
         "Income is everything in the 4000s; only 4000–4099 is sales revenue — cashback, other income and " +
         "uncategorized deposits are income but not revenue. by_month gives a column per calendar month (up to " +
-        "24, the latest) — for an investor update or a board deck.",
+        "24, the latest) — for an investor update or a board deck. compare sets the period beside the one before it and " +
+        "the same days last year: use it for how things are changing.",
       input: {
         ...PeriodInput,
         by_month: z.boolean().optional().describe("One amount per calendar month for each account, oldest first."),
+        basis: BasisInput,
+        compare: z.boolean().optional().describe("Each account beside the previous period and the same days last year. Not with by_month."),
       },
       kind: "read",
     },
     async (args) => {
+      if (args.by_month && args.compare) throw new Refused("Ask for by_month or compare, not both.");
       const period = periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db));
       if (args.by_month) {
-        const m = await profitAndLossByMonth(db, period.from, period.to);
+        const m = await profitAndLossByMonth(db, period.from, period.to, undefined, args.basis);
         const months = m.months.map((d) => toInputDate(d).slice(0, 7));
         const byMonth = (r: { code: string; name: string; byMonth: number[]; total: number }) => ({
           code: r.code,
@@ -587,6 +621,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         });
         return {
           period: periodOut(period),
+          basis: args.basis ?? "cash",
           months,
           ...(m.truncated ? { note: `Only the last ${months.length} months are shown.` } : {}),
           income: m.income.map(byMonth),
@@ -594,14 +629,89 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           net_income_by_month: Object.fromEntries(months.map((k, i) => [k, usd(m.totals.net[i])])),
         };
       }
-      const r = await profitAndLoss(db, period.from, period.to);
+      if (args.compare) {
+        const c = await profitAndLossCompared(db, period, args.basis);
+        if (c.comparisons.length === 0) throw new Refused("All time has nothing before it to compare with. Ask for a month, a quarter or a year.");
+        const beside = (v: { amountCents: number; was: number[] }) => ({
+          amount: usd(v.amountCents),
+          ...Object.fromEntries(
+            c.comparisons.map((k, i) => {
+              const ratio = changeRatio(v.amountCents, v.was[i]);
+              return [
+                k.id === "previous" ? "previous_period" : "last_year",
+                { amount: usd(v.was[i]), change: usd(v.amountCents - v.was[i]), ...(ratio === null ? {} : { change_percent: Math.round(ratio * 1000) / 10 }) },
+              ];
+            })
+          ),
+        });
+        return {
+          period: periodOut(period),
+          basis: args.basis ?? "cash",
+          compared_with: Object.fromEntries(c.comparisons.map((k) => [k.id === "previous" ? "previous_period" : "last_year", periodOut(k.span)])),
+          income: c.income.map((r) => ({ code: r.code, name: r.name, ...beside(r) })),
+          total_income: beside(c.totalIncome),
+          expenses: c.expense.map((r) => ({ code: r.code, name: r.name, ...beside(r) })),
+          total_expenses: beside(c.totalExpense),
+          net_income: beside(c.netIncome),
+        };
+      }
+      const r = await profitAndLoss(db, period.from, period.to, args.basis);
       return {
         period: periodOut(period),
+        basis: args.basis ?? "cash",
         income: r.income.map(rowOut),
         total_income: usd(r.totalIncome),
         expenses: r.expense.map(rowOut),
         total_expenses: usd(r.totalExpense),
         net_income: usd(r.netIncome),
+      };
+    }
+  );
+
+  tool(
+    "get_1099_contractors",
+    {
+      title: "1099 contractors",
+      status: ["Listing the year's contractors…", "1099 contractors"],
+      description:
+        "Who the company owes a 1099-NEC for a calendar year, and what is still missing to file it: each contractor paid " +
+        "that year's threshold or more from a bank account, with a status — ready, incomplete (`missing` says what to ask " +
+        "them for, usually a W-9), by-hand (bills or prepayments, this year's or last's, make what was paid in this year " +
+        "uncertain; of_it_billed_not_paid_that_day and billed_the_year_before say how much, on an incomplete one too), not-needed (someone marked them a corporation or not a US person) or unnamed (payments " +
+        "whose description names nobody: they may be someone's on the list). Names and totals only: taxpayer numbers and addresses are never returned, and " +
+        "are typed into the 1099s page, not into a chat. The file to file from is downloaded there by an owner. Pass the " +
+        "notes on. Defaults to last calendar year.",
+      input: { year: z.number().int().min(2000).max(2100).optional().describe("The calendar year paid in.") },
+      kind: "read",
+    },
+    async ({ year }) => {
+      const thisYear = (await companyNow(db)).getFullYear();
+      const y = year ?? thisYear - 1;
+      if (y > thisYear) throw new Refused(`${y} hasn't started yet.`);
+      const r = await year1099(db, y);
+      return {
+        calendar_year: y,
+        threshold: usd(r.thresholdCents),
+        ...(y === thisYear ? { to_date: true } : {}),
+        company_details_missing: r.payerMissing,
+        contractors: r.contractors
+          .filter((c) => c.status !== "under")
+          .map((c) => ({
+            name: c.name,
+            total: usd(c.totalCents),
+            payments: c.payments,
+            status: c.status,
+            ...(c.missing.length > 0 ? { missing: c.missing } : {}),
+            // Whatever the status: someone still missing a W-9 can have bills in their total too.
+            ...(c.billedCents !== 0 ? { of_it_billed_not_paid_that_day: usd(c.billedCents) } : {}),
+            ...(c.billedBeforeCents !== 0 ? { billed_the_year_before: usd(c.billedBeforeCents) } : {}),
+            paid_as: c.payees.map((p) => p.payee),
+          })),
+        accounts_read: r.accounts.map((a) => `${a.code} ${a.name}`),
+        // A contractor paid from one of these isn't above; update_account's tax_line puts it right.
+        accounts_with_no_tax_line: r.unread.map((a) => `${a.code} ${a.name}`),
+        paid_less: r.contractors.filter((c) => c.status === "under" && c.totalCents > 0).length,
+        notes: form1099Notes(y, formatUSD),
       };
     }
   );
@@ -615,9 +725,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         "What a tax preparer asks for, for one fiscal year (named for the calendar year it ends in; " +
         "get_company_overview says which month it starts): net income, total gross assets on its last day (the " +
         "figure Delaware's franchise tax asks for), how many of the year's transactions still wait for a " +
-        "category (still_uncategorized: counts, not dollars — money out and money in), who was paid $600 or " +
-        "more on contractors and professional fees (1099s go by calendar year whatever the fiscal year: " +
-        "paid_600_or_more_in says which), and whether the books are closed. Defaults to the last year that " +
+        "category (still_uncategorized: counts, not dollars — money out and money in), who was paid enough " +
+        "on contractors and professional fees to get a 1099-NEC (form_1099: 1099s go by calendar year whatever the " +
+        "fiscal year, and the threshold is $600 through 2025 and $2,000 for 2026), and whether the books are closed. Defaults to the last year that " +
         "has ended. The statements themselves are get_profit_and_loss and get_balance_sheet.",
       input: { year: z.number().int().min(2000).max(2100).optional() },
       kind: "read",
@@ -629,7 +739,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       const [ye, lock, payees] = await Promise.all([
         yearEnd(db, y),
         booksLock(db),
-        paymentsByPayee(db, new Date(payeeYear, 0, 1), endOfDay(new Date(payeeYear, 11, 31))),
+        year1099(db, payeeYear),
       ]);
       return {
         year: y,
@@ -637,13 +747,108 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         to: toInputDate(ye.to),
         net_income: usd(ye.pnl.netIncome),
         total_gross_assets_at_year_end: usd(ye.totalAssets),
-        paid_600_or_more_in: payeeYear,
         // Counts of transactions, so not named like the dollar fields.
         still_uncategorized: { transactions_out: ye.uncategorized.out, transactions_in: ye.uncategorized.in },
-        paid_600_or_more: payees
-          .filter((p) => p.totalCents >= FORM_1099_THRESHOLD_CENTS)
-          .map((p) => ({ payee: p.payee, total: usd(p.totalCents), payments: p.payments })),
+        form_1099: {
+          calendar_year: payeeYear,
+          threshold: usd(payees.thresholdCents),
+          // As get_1099_contractors has them: one person under two spellings is one.
+          // Small payments that name nobody are on that list whatever they come to, and not on this one.
+          paid_at_least_that: payees.contractors
+            .filter((c) => c.status !== "under" && (c.status === "by-hand" || c.totalCents >= payees.thresholdCents))
+            .map((c) => ({ name: c.name, total: usd(c.totalCents), payments: c.payments, status: c.status })),
+        },
         books_closed_through: lock ? day(lock.through) : null,
+      };
+    }
+  );
+
+  tool(
+    "get_budget",
+    {
+      title: "Budget against actual",
+      status: ["Reading the budget…", "Budget against actual"],
+      description:
+        "What the company planned to earn and spend beside what happened, account by account, for one month and for its " +
+        "fiscal year through that month. Each account has one budget amount a month. `difference` is actual less budget: " +
+        "above zero is good for income and over budget for an expense. The budget is whole months, so for the month in " +
+        "progress (the default) the actuals are expected to be behind. Accounts with actuals and no budget are listed " +
+        "with a budget of 0. set_budget writes one.",
+      input: {
+        month: z
+          .string()
+          .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM.")
+          .optional()
+          .describe("The month, YYYY-MM. Defaults to the current one."),
+      },
+      kind: "read",
+    },
+    async ({ month }) => {
+      const now = await companyNow(db);
+      const fiscalStart = await fiscalStartMonth(db);
+      const r = await budgetReport(db, month ? parseDay(`${month}-01`) : now, fiscalStart);
+      const figures = (v: BudgetFigures) => ({
+        month: { budget: usd(v.monthBudget), actual: usd(v.monthActual), difference: usd(v.monthActual - v.monthBudget) },
+        year_so_far: { budget: usd(v.yearBudget), actual: usd(v.yearActual), difference: usd(v.yearActual - v.yearBudget) },
+      });
+      const row = (b: BudgetRow) => ({ code: b.code, name: b.name, ...figures(b) });
+      return {
+        fiscal_year: r.year,
+        has_budget: r.hasBudget,
+        month: periodOut(r.month),
+        year_so_far: { ...periodOut(r.yearToDate), months: r.yearToDate.months },
+        income: r.income.map(row),
+        total_income: figures(r.totalIncome),
+        expenses: r.expense.map(row),
+        total_expenses: figures(r.totalExpense),
+        net_income: figures(r.net),
+      };
+    }
+  );
+
+  tool(
+    "get_tax_report",
+    {
+      title: "Tax report",
+      status: ["Sorting the year by tax line…", "Tax report"],
+      description:
+        "One fiscal year's income and expenses by the line each goes on, on the company's own federal form (Schedule C, " +
+        "Form 1065, 1120-S or 1120): each line's total and the accounts in it, the categories that form has no place for, " +
+        "and the accounts with no tax line set (update_account's tax_line sets one). Adds up to the P&L's net income. " +
+        "It is the books sorted for a preparer, not a return: nothing is adjusted, and `notes` says what to check " +
+        "(the meals limit, the form's year). Pass the notes on with the figures. Defaults to the last year that has ended, " +
+        "or this year to date for a company whose books began in it.",
+      input: { year: z.number().int().min(2000).max(2100).optional().describe("The fiscal year, named for the calendar year it ends in.") },
+      kind: "read",
+    },
+    async ({ year }) => {
+      const fiscalStart = await fiscalStartMonth(db);
+      const now = await companyNow(db);
+      const first = await db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } });
+      // The page's own default: this year, for a company whose books began in it.
+      const { year: usual, current } = fiscalYearChoice(undefined, now, first?.date ?? null, fiscalStart);
+      const y = year ?? usual;
+      if (y > current) throw new Refused(`${y} hasn't started yet.`);
+      const days = fiscalYearDays(y, fiscalStart);
+      const to = endOfDay(y === current ? now : days.last);
+      const r = await taxReport(db, days.first, to);
+      const category = (c: (typeof r.lines)[number]["categories"][number]) => ({
+        category: c.label,
+        amount: usd(c.amountCents),
+        accounts: c.accounts.map(rowOut),
+        ...(c.note ? { note: c.note } : {}),
+      });
+      return {
+        year: y,
+        ...periodOut({ from: days.first, to }),
+        form: r.form ? r.form.name : null,
+        lines: r.lines.map((l) => ({ line: l.line, kind: l.kind.toLowerCase(), amount: usd(l.amountCents), categories: l.categories.map(category) })),
+        not_on_the_form: r.offForm.map((c) => ({ kind: c.kind.toLowerCase(), ...category(c) })),
+        no_tax_line: r.unassigned.map((a) => ({ kind: a.kind.toLowerCase(), ...rowOut(a) })),
+        net_income: usd(r.netIncome),
+        // Worked out for the return and never booked: in no figure above.
+        not_in_the_books: r.notBooked.map((n) => ({ line: n.line, what: n.label, amount: usd(n.amountCents) })),
+        notes: taxReportNotes(r, formatUSD),
       };
     }
   );
@@ -760,7 +965,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       description:
         "What each payee was paid on 5300 Contractors and 5800 Professional Fees (or the accounts given) over a " +
         "period, largest first, grouped the way a learned rule keys a counterparty. The starting list for 1099-NEC " +
-        "filings: a US contractor paid $600+ in a year by bank transfer usually needs one (not a corporation). Card " +
+        "filings: a US contractor paid the year's threshold or more by bank transfer usually needs one (not a corporation); the " +
+        "threshold is $600 through 2025 and $2,000 for 2026, and a payee at or over it is marked when the period is " +
+        "inside one calendar year. get_1099_contractors has who still owes their details. Card " +
         "payments are left out — the card network reports those — and a reversed payment nets out. Defaults to " +
         "last calendar year.",
       input: {
@@ -776,6 +983,8 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           ? periodOf(args, "ytd", await companyNow(db), await fiscalStartMonth(db))
           : { from: new Date(lastYear, 0, 1), to: endOfDay(new Date(lastYear, 11, 31)), presetId: null, label: String(lastYear) };
       const r = await paymentsByPayee(db, period.from, period.to, args.account_codes);
+      const oneYear = period.from.getFullYear() === period.to.getFullYear();
+      const threshold = form1099Threshold(period.to.getFullYear()).cents;
       return {
         period: periodOut(period),
         payees: r.map((p) => ({
@@ -784,7 +993,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           accounts: p.codes,
           payments: p.payments,
           total: usd(p.totalCents),
-          ...(p.totalCents >= FORM_1099_THRESHOLD_CENTS ? { over_1099_threshold: true } : {}),
+          ...(oneYear && p.totalCents >= threshold ? { over_1099_threshold: true } : {}),
         })),
       };
     }
@@ -798,13 +1007,14 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       description:
         "Assets, liabilities and equity as of a day. SAFEs are equity (3200), not debt. Retained earnings is " +
         "every prior year's net income; current-year earnings is this year's so far. `balanced` should be true.",
-      input: asOfInput,
+      input: { ...asOfInput, basis: BasisInput },
       kind: "read",
     },
-    async ({ as_of }) => {
-      const r = await balanceSheet(db, asOfDate(as_of, await companyNow(db)));
+    async ({ as_of, basis }) => {
+      const r = await balanceSheet(db, asOfDate(as_of, await companyNow(db)), basis);
       return {
         as_of: toInputDate(r.asOf),
+        basis: basis ?? "cash",
         assets: r.assets.map(rowOut),
         total_assets: usd(r.totalAssets),
         current_liabilities: r.currentLiabilities.map(rowOut),
@@ -857,14 +1067,15 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       title: "Trial balance",
       status: ["Preparing the trial balance…", "Trial balance"],
       description: "Every account's debit or credit balance as of a day, with totals that should agree. What a CPA asks for first.",
-      input: asOfInput,
+      input: { ...asOfInput, basis: BasisInput },
       kind: "read",
     },
-    async ({ as_of }) => {
+    async ({ as_of, basis }) => {
       const asOf = asOfDate(as_of, await companyNow(db));
-      const r = await trialBalance(db, asOf);
+      const r = await trialBalance(db, asOf, basis);
       return {
         as_of: toInputDate(asOf),
+        basis: basis ?? "cash",
         accounts: r.sections.flatMap((s) =>
           s.rows.map((row) => ({
             code: row.code,
@@ -888,7 +1099,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       description:
         "How long the cash lasts at several burn rates: last month's, and the 3-, 6- and 12-month and year-to-date " +
         "averages. Runway divides cash on hand less what is owed on the cards (card spending is already in burn " +
-        "but hasn't left the bank). Gross burn is expenses only; net burn takes sales revenue (4000–4099) off — " +
+        "but hasn't left the bank). Gross burn is expenses only, without depreciation; net burn takes sales revenue (4000–4099) off — " +
         "what investors usually mean. A window the books cover under half a month of is not_enough_history; " +
         "with no bank in the books (a company on a card feed alone) every runway is no_bank. " +
         "Optional what-ifs: a one-time spend taken off the cash, and monthly revenue netted off the burn.",
@@ -936,13 +1147,23 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       status: ["Reading the categorization rules…", "Categorization rules"],
       description:
         "What the books have been taught: money in or out with a counterparty goes to an account. A rule is " +
-        "learned each time a bank transaction is categorised, and applies to every future sync.",
-      input: {},
+        "learned each time a bank transaction is categorised, and applies to every future sync. All of them, " +
+        "unless search or limit says otherwise.",
+      input: {
+        search: z.string().trim().min(1).max(100).optional().describe("Text in the counterparty's name, case-insensitive."),
+        limit: z.number().int().min(1).max(200).optional().describe("How many to return, the latest taught first. Default all."),
+        offset: Paging.offset,
+      },
       kind: "read",
     },
-    async () => {
+    async ({ search, limit, offset = 0 }) => {
+      const where: Prisma.CategoryRuleWhereInput = search ? { matchKey: { contains: likeText(search), mode: "insensitive" } } : {};
+      const total = await db.categoryRule.count({ where });
       const rules = await db.categoryRule.findMany({
-        orderBy: { updatedAt: "desc" },
+        where,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        skip: offset,
+        ...(limit ? { take: limit } : {}),
         select: {
           id: true,
           matchKey: true,
@@ -952,6 +1173,8 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         },
       });
       return {
+        total,
+        ...(offset + rules.length < total ? { next_offset: offset + rules.length } : {}),
         rules: rules.map((r) => ({
           id: r.id,
           counterparty: r.matchKey,
@@ -1046,6 +1269,120 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           // By code: a reserved account keeps its code but may be renamed.
           ...(c.differenceCents ? { difference: usd(c.differenceCents), difference_account_code: c.differenceCode } : {}),
         })),
+      };
+    }
+  );
+
+  tool(
+    "list_invoices",
+    {
+      title: "Invoices and who owes the company",
+      status: ["Reading the invoices…", "Invoices"],
+      description:
+        "What the company has billed its customers: each invoice's total, what has been paid and what is still owed, " +
+        "and what is owed by how late it is. Invoices sit beside the books: the cash reports count a sale when its " +
+        "deposit arrives, not when it is billed. Writing, issuing and sending invoices is done in the app.",
+      input: {
+        status: z.enum(["owed", "overdue", "paid", "draft", "void", "all"]).optional().describe("Which ones. Default owed: issued and not paid in full."),
+        customer: z.string().max(120).optional().describe("Only customers whose name contains this."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ status = "owed", customer, limit = 50, offset = 0 }) => {
+      const where = customer ? { customer: { name: { contains: likeText(customer), mode: "insensitive" as const } } } : {};
+      const [all, aged] = await Promise.all([listInvoices(db, where), invoicesOwed(db, where)]);
+      const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
+      return {
+        total_owed: usd(aged.totalCents),
+        owed_by_age: Object.fromEntries(AGE_BUCKETS.map((b, i) => [b, usd(aged.buckets[i])])),
+        count: rows.length,
+        invoices: rows.slice(offset, offset + limit).map((r) => ({
+          number: r.number,
+          customer: r.customer,
+          date: day(r.date),
+          due: day(r.dueDate),
+          status: r.state,
+          total: usd(r.totalCents),
+          paid: usd(r.paidCents),
+          owed: usd(r.openCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
+      };
+    }
+  );
+
+  tool(
+    "list_bills",
+    {
+      title: "Bills and what the company owes",
+      status: ["Reading the bills…", "Bills"],
+      description:
+        "What vendors have billed the company: each bill's total, what has been paid and what is still owed, when it " +
+        "is due, and everything owed by how late it is. Bills sit beside the books: the cash reports count the cost " +
+        "when the payment leaves, not when the bill comes. Adding and paying bills is done in the app.",
+      input: {
+        status: z.enum(["owed", "overdue", "paid", "void", "all"]).optional().describe("Which ones. Default owed: not paid in full."),
+        vendor: z.string().max(120).optional().describe("Only vendors whose name contains this."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ status = "owed", vendor, limit = 50, offset = 0 }) => {
+      const where = vendor ? { vendorName: { contains: likeText(vendor), mode: "insensitive" as const } } : {};
+      const [all, aged] = await Promise.all([listBills(db, where), billsOwed(db, where)]);
+      const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
+      return {
+        total_owed: usd(aged.totalCents),
+        owed_by_age: Object.fromEntries(AGE_BUCKETS.map((b, i) => [b, usd(aged.buckets[i])])),
+        count: rows.length,
+        bills: rows.slice(offset, offset + limit).map((r) => ({
+          vendor: r.vendorName,
+          number: r.number,
+          date: day(r.date),
+          due: day(r.dueDate),
+          status: r.state,
+          total: usd(r.totalCents),
+          paid: usd(r.paidCents),
+          owed: usd(r.openCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
+      };
+    }
+  );
+
+  tool(
+    "list_items",
+    {
+      title: "Inventory",
+      status: ["Reading the inventory…", "Inventory"],
+      description:
+        "What the company has to sell: each item's SKU, price, how many are in stock, the average cost of one and what they " +
+        "are worth at cost. Cost moves to cost of goods sold on the day something is sold. Adding, selling and counting " +
+        "stock is done in the app.",
+      input: {
+        search: z.string().max(120).optional().describe("Only items whose name or SKU contains this."),
+        in_stock_only: z.boolean().optional().describe("Leave out what there is none of. Default false."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ search, in_stock_only, limit = 50, offset = 0 }) => {
+      const like = search ? { contains: likeText(search), mode: "insensitive" as const } : null;
+      const all = await listItems(db, { isArchived: false, ...(like ? { OR: [{ name: like }, { sku: like }] } : {}) });
+      const rows = in_stock_only ? all.filter((i) => i.quantityMilli > 0) : all;
+      return {
+        total_at_cost: usd(rows.reduce((s, i) => s + i.valueCents, 0)),
+        count: rows.length,
+        items: rows.slice(offset, offset + limit).map((i) => ({
+          name: i.name,
+          sku: i.sku,
+          price: usd(i.unitPriceCents),
+          in_stock: i.quantityMilli / QUANTITY_ONE,
+          ...(i.quantityMilli > 0 ? { average_cost: usd(averageCents(i)) } : {}),
+          worth_at_cost: usd(i.valueCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
       };
     }
   );

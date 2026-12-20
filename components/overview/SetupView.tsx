@@ -60,7 +60,7 @@ export default function SetupView({
             <Link href="/accounts">Review the chart of accounts</Link>
           </Button>
           <p className="mt-3">
-            Moving from QuickBooks or GnuCash? The chart of accounts has <span className="font-medium">Import your books</span>, which
+            Moving from QuickBooks, Xero, Wave or GnuCash? The chart of accounts has <span className="font-medium">Import your books</span>, which
             brings your accounts and history over.
           </p>
         </>
@@ -167,7 +167,7 @@ export default function SetupView({
       result: `${status.teammates} ${status.teammates === 1 ? "teammate" : "teammates"}`,
       body: (
         <>
-          <p>A member keeps the books. An accountant closes them too, without touching the team or the banks. An owner can do everything.</p>
+          <p>A member keeps the books. An accountant also closes them, without touching the team or the banks. An owner can do everything.</p>
           {status.invited > 0 && (
             <p className="mt-2 text-xs">
               {status.invited} invited, not joined yet. They sign in with the address you invited and accept.

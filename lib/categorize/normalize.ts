@@ -91,6 +91,31 @@ export function merchantKey(description: string): string {
   return first.join(" ");
 }
 
+// How the money travelled, beyond GENERIC_WORDS: never a person's name.
+const RAIL_WORDS = new Set(["zelle", "venmo", "paypal", "autopay", "recurring", "scheduled", "paid", "pay", "cashed", "cleared", "number", "no", "ref", "conf"]);
+// These are, as often as not (Bill, April), so only a description with nothing else is nobody's.
+const MAYBE_NAMES = new Set(["bill", "invoice", "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december"]);
+
+/**
+ * The person or firm behind a payment, for a 1099: every word after the bank's
+ * own opening ones, so "Zelle payment to Jane Doe" and "ACH JANE DOE 0412" are
+ * "jane doe", and Jane Smith is somebody else. merchantKey stops at four words,
+ * which is right for a rule and wrong for a tax form: it would give two people
+ * one key. This errs the other way — a longer description is a key of its own,
+ * for a person to join, and Studio 54 isn't Studio 99. Empty when the bank
+ * names nobody ("CHECK 1042").
+ */
+export function personKey(description: string): string {
+  const words = searchText(description.replace(/\b\d{1,2}[/-]\d{1,2}([/-]\d{2,4})?\b/g, " "))
+    .split(" ")
+    // A reference number: three digits or more, or letters and digits mixed. A date is gone already.
+    .filter((w, i, all) => w && !/\d.*\d.*\d/.test(w) && !(/\d.*\d/.test(w) && /[a-z]/.test(w)) && all.indexOf(w) === i);
+  const named = words.findIndex((w) => !GENERIC_WORDS.has(w) && !RAIL_WORDS.has(w) && !/^\d+$/.test(w));
+  const key = named === -1 ? [] : words.slice(named);
+  const says = key.some((w) => !GENERIC_WORDS.has(w) && !RAIL_WORDS.has(w) && !MAYBE_NAMES.has(w) && !/^\d+$/.test(w));
+  return says ? key.join(" ") : "";
+}
+
 /** True when `phrase` occurs as whole words inside `text` (both normalised). */
 export function containsPhrase(text: string, phrase: string): boolean {
   for (let from = 0; ; from++) {

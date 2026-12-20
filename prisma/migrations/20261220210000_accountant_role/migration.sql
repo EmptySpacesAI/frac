@@ -3,6 +3,10 @@
 -- by wider ones. Each is added NOT VALID and then validated, as
 -- 20261027123000 does: a row an old database kept in spite of the check leaves
 -- it NOT VALID with a warning, rather than failing the deploy.
+-- The release before this one knows no such role and serves beside this one for
+-- a few minutes: it asks only for OWNER and VIEWER, so it takes an accountant
+-- for a member, who keeps the books and is refused everything an owner does,
+-- closing them included.
 SET lock_timeout = '5s';
 
 ALTER TABLE "Membership" DROP CONSTRAINT "Membership_role_check";

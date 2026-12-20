@@ -254,7 +254,7 @@ const FEED_DECLARED_CODES = new Set(["5900", "4100", "4900"]);
 // Card / CR 1095 clearing (lib/syncRamp.ts), and a bank's row for it, while
 // Ramp isn't connected, is filed to 1095 or 2010; Mercury's IO card is paid
 // from checking onto 2020 (lib/syncMercury.ts).
-const CARD_PAYMENT_CODES = new Set(["2000", "2010", "1095", "2020"]);
+export const CARD_PAYMENT_CODES = new Set(["2000", "2010", "1095", "2020"]);
 
 export function explain(
   input: { description: string; direction: Direction },

@@ -4,9 +4,11 @@ The web app is one client of the books; a customer's own AI assistant is another
 `/api/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so
 Claude Code, Cursor or anything else that speaks MCP can read a company's books and
 keep them — categorise what the rules left over, match transfers, write the entry a
-bank feed can't carry, answer "what's our runway". **Frac itself still calls no
+bank feed can't carry, answer "what's our runway". **No tool here calls a
 model**: the assistant is the customer's, and every tool is the same deterministic
-bookkeeping the pages run.
+bookkeeping the pages run. Frac's own AI, off until an owner turns it on, is
+[another page](ai.md); its chat reads through these same tools, the read-only ones named
+in `lib/ai/chat.ts`.
 
 **Connecting, with OAuth** — what claude.ai, ChatGPT, Claude Code and Cursor do. Give
 the app the address and nothing else:
@@ -49,17 +51,24 @@ claude mcp add --transport http frac https://my.usefrac.app/api/mcp \
   own.
 - **Optional expiry**, 30 days to a year. "Last used" is stamped at most once a minute.
 
-**The tools** (`lib/mcp/readTools.ts`, `lib/mcp/writeTools.ts`). Accounts are named by
+**The tools** (`lib/mcp/readTools.ts`, `lib/mcp/writeTools.ts`, `lib/mcp/loanTools.ts`,
+`lib/mcp/assetTools.ts`, `lib/mcp/mileageTools.ts`,
+`lib/mcp/homeOfficeTools.ts`). Accounts are named by
 code (`5000`), amounts are US dollars, dates `YYYY-MM-DD`:
 
 | | |
 |---|---|
 | Look | `get_company_overview` · `list_accounts` · `list_transactions` (by amount, missing files, to review…) · `list_journal_entries` · `get_account_ledger` · `list_category_rules` · `find_transfer_matches` · `get_profile` (who this connection is, for ChatGPT's account labels) |
-| Reports | `get_profit_and_loss` · `get_balance_sheet` · `get_cash_flow` · `get_trial_balance` · `get_runway` · `get_payments_by_payee` · `get_year_end` · `get_close_checklist` · `list_activity` |
+| Reports | `get_profit_and_loss` · `get_balance_sheet` · `get_cash_flow` · `get_trial_balance` · `get_runway` · `get_payments_by_payee` · `get_1099_contractors` · `get_year_end` · `get_tax_report` · `get_budget` (against actual) · `get_close_checklist` · `list_activity` |
+| Billing | `list_invoices` (what each customer owes, by age) · `list_bills` (what the company owes) · `list_items` (what is in stock, and what it cost) |
 | Categorise | `categorize_transaction` (teaches a rule, like the UI) · `categorize_transactions` (several, one account) · `create_category_rule` (before the first charge) · `reclassify_transaction` (closed period) · `split_transaction` · `forget_category_rule` |
 | Transfers | `match_transfer` · `unmatch_transfer` |
-| Write | `add_transaction` · `create_journal_entry` · `reverse_journal_entry` · `delete_journal_entry` · `update_entry_memo` |
+| Write | `add_transaction` · `create_journal_entry` · `reverse_journal_entry` · `delete_journal_entry` · `update_entry_memo` · `set_budget` |
 | Chart | `create_account` · `update_account` · `remove_account` · `restore_account` |
+| Loans | `list_loans` (with one's payments and schedule) · `add_loan` · `split_loan_payment` (principal and interest, by the terms or the lender's figure) |
+| Assets | `list_assets` · `add_asset` · `book_depreciation` · `dispose_asset` |
+| Mileage | `list_mileage` · `add_trips` · `book_mileage` |
+| Home office | `get_home_office` · `set_home_office` |
 | Feeds | `sync_banks` · `import_bank_statement` (a CSV, OFX, QFX or QBO file for a bank without a feed) · `set_opening_balance` (match a bank account to a statement) · `book_fx_residual` |
 | Paperwork | `attach_document` (small files) · `get_upload_link` (a 30-minute link for the person to attach one) · `get_document` (reads a PDF or image back; images over ~4.5 MB described, not sent) · `remove_document` |
 | Owners and accountants | `close_books` · `reopen_books` |

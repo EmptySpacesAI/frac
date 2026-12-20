@@ -1,11 +1,11 @@
-# Moving in from QuickBooks or GnuCash
+# Moving in from other books
 
-An owner can bring a company's accounts and whole history over from QuickBooks
-Online, QuickBooks Desktop or GnuCash: **Chart of accounts → Import your books**,
-then pick where the books are coming from. All three are read into the same
-shape and written the same way; most of this page is about that, in QuickBooks
-Online's terms. [QuickBooks Desktop](#quickbooks-desktop) and
-[GnuCash](#gnucash) say what differs.
+An owner or an accountant can bring a company's accounts and whole history over from QuickBooks
+Online, QuickBooks Desktop, Xero, Wave or GnuCash: **Chart of accounts → Import
+your books**, then pick where the books are coming from. All of them are read
+into the same shape and written the same way; most of this page is about that,
+in QuickBooks Online's terms. [QuickBooks Desktop](#quickbooks-desktop),
+[Xero](#xero), [Wave](#wave) and [GnuCash](#gnucash) say what differs.
 
 From QuickBooks Online it takes two reports, each exported to Excel (.xlsx) or
 CSV as it is:
@@ -113,6 +113,59 @@ The IIF reader was checked against Intuit's IIF Import Kit (the list file and
 every transaction example in it). Desktop's Journal report as a spreadsheet has
 **not** been checked against a real export: none is public.
 
+## Xero
+
+Two files:
+
+- **Journal Report** (Accounting → Reports → Journal Report), with dates that
+  cover everything, exported to Excel. `lib/xero.ts` reads each journal from its
+  `ID 12 …` heading, or from the Journal ID column where that is filled. The
+  report's totals are skipped: in Xero's .xlsx they are formulas it never
+  computed, so they read as 0. A journal that doesn't balance refuses the file.
+- **Chart of accounts** (Accounting → Chart of accounts → Export), for each
+  account's type. It can be left out once every account is on the chart here.
+
+Xero's account codes are usually three digits, so accounts get codes of their own
+here; a four-digit code is kept on the same terms as QuickBooks'. Slashed dates
+read the way the whole file says, and a file that says both is refused.
+
+- Xero keeps a credit card as a bank account and its chart doesn't tell the two
+  apart, so a card left as `Bank` comes in as cash, and an account's type can't be
+  changed afterwards. Change its Type to `Credit Card` in the chart file before
+  importing; the dialog says so.
+- Nothing in the files is read for the organisation's currency. Only one kept in US
+  dollars should be imported; the dialog says so.
+
+Not checked against a real company's export. The Journal Report's columns are as
+published from exports of Xero's demo company; the chart's are those of Xero's
+own import template. How Xero names the type of its few system accounts (sales
+tax, rounding, tracking transfers) is the least certain part: a type this version
+doesn't know is named in the answer, never guessed.
+
+## Wave
+
+One file: Settings → Data Export → **Export all transactions as CSV**. Wave emails
+a .zip; `lib/wave.ts` reads the `accounting.csv` in it, or that file alone. Each
+row is one line of a transaction with the account's kind beside it, so there is
+no second file, and it always holds the whole history.
+
+- Amounts come from the two-column debit and credit, not the signed one.
+- Wave can keep two accounts of one name and different types. They come in as
+  two, with the type after the name. If the second was added after a first
+  import, what is already in stays on the account it is on; newer entries go to
+  the two named with their type.
+- A CSV opened and saved in a spreadsheet is refused: it rounds Wave's 19-digit
+  transaction IDs, and different transactions would run together.
+- A ledger that unpacks to more than 24 MB is refused.
+- The file doesn't say what currency the business is kept in. Frac's books are in
+  US dollars, so only a business kept in US dollars should be imported; the dialog
+  says so.
+- Receipts are a separate Wave export and don't come over.
+
+The columns are as published by people who read their own exports (October 2026).
+Wave's type names for bills, sales tax and foreign currency come from its list of
+account types, not from a file that had them.
+
 ## GnuCash
 
 One file: the book GnuCash saves (usually `.gnucash`), compressed or not. It
@@ -144,7 +197,7 @@ yet.
 
 Checked against GnuCash's own example and test books (XML) from its repository.
 
-`pnpm run verify:movein` covers both.
+`pnpm run verify:movein` covers these four.
 
 ## What the reader assumes
 

@@ -195,8 +195,11 @@ async function withDatabase() {
     const cal = await balanceSheet(db, endOfDay(new Date("2026-12-31")));
     check("once it is reversed the change goes through, and the two cancel", reversed.ok && (await fiscalStartMonth(db)) === 1 && cal.balanced && cal.retainedEarningsCents + cal.currentYearEarningsCents === 620_000, `${JSON.stringify(reversed)} ${cal.retainedEarningsCents} ${cal.currentYearEarningsCents}`);
     const plain = await createWorkspace({ slug: `${SLUG}-plain`, name: "Verify Fiscal Plain", ownerEmail: OWNER });
-    await setFiscalYearStart(workspaceDb(plain.id), 10);
+    const unbudgeted = await setFiscalYearStart(workspaceDb(plain.id), 10);
     check("a company without one changes its year freely", (await fiscalStartMonth(workspaceDb(plain.id))) === 10);
+    const rent = await workspaceDb(plain.id).account.findFirstOrThrow({ where: { type: "EXPENSE" } });
+    await workspaceDb(plain.id).budgetLine.create({ data: { year: 2026, accountId: rent.id, monthlyCents: 100 } });
+    check("…and is told when it has budgets whose months that moves", !unbudgeted.budgets && (await setFiscalYearStart(workspaceDb(plain.id), 1)).budgets);
   } finally {
     await cleanup();
   }

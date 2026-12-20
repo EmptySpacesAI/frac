@@ -3,19 +3,23 @@
 // and lib/mcp/shared.ts's (tokens), and each reads the rule from here.
 
 /**
- * OWNER manages the company, its team and its banks; ACCOUNTANT keeps the
- * books and closes them, which is theirs to decide when the return is filed,
- * but manages neither the team nor the banks; MEMBER keeps the books; VIEWER
+ * OWNER manages the company, its team and its banks, turns AI on, and alone
+ * downloads the 1099 file with its whole taxpayer numbers; ACCOUNTANT keeps the
+ * books: all a member does, and closing them and bringing in another tool's,
+ * but none of what is an owner's; MEMBER keeps the books; VIEWER
  * reads them, an advisor or a board member, and changes nothing, in the app
  * or through an assistant (S88).
  */
 export const ROLES = ["OWNER", "ACCOUNTANT", "MEMBER", "VIEWER"] as const;
 export type Role = (typeof ROLES)[number];
 
-/** Closing and reopening the books: the one thing between a member's reach and an owner's. */
-export function mayCloseBooks(role: Role): boolean {
-  return role === "OWNER" || role === "ACCOUNTANT";
-}
+const answersForTheBooks = (role: Role) => role === "OWNER" || role === "ACCOUNTANT";
+
+/** Closing and reopening the books. */
+export const mayCloseBooks = answersForTheBooks;
+
+/** Importing a company's accounts and whole history from another tool (app/api/quickbooks). */
+export const mayImportBooks = answersForTheBooks;
 
 export const ROLE_LABEL: Record<Role, string> = {
   OWNER: "Owner",

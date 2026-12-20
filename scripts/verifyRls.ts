@@ -101,10 +101,19 @@ async function main() {
     try {
       const after = await rlsProblems(systemDb);
       check("a new table with a workspaceId that no list names is a problem (R-M11)", after.problems.some((p) => /RlsTestForgotten/.test(p)), after.problems.join("; ") || "no problems reported");
+      // The next release's table, seen by this one: isolated, so not a reason to stop serving.
+      await owner.$executeRawUnsafe(`ALTER TABLE "RlsTestForgotten" ENABLE ROW LEVEL SECURITY`);
+      check("…still one with RLS on and no policy", (await rlsProblems(systemDb)).problems.length === 1);
+      await owner.$executeRawUnsafe(`CREATE POLICY "workspace_isolation" ON "RlsTestForgotten" USING ("workspaceId" = current_workspace_id()) WITH CHECK ("workspaceId" = current_workspace_id())`);
+      const policied = await rlsProblems(systemDb);
+      check("…and not once it has the workspace policy, though it is still named as unlisted", policied.problems.length === 0 && policied.unlisted.join() === "RlsTestForgotten", JSON.stringify(policied));
+      await owner.$executeRawUnsafe(`CREATE POLICY "open_to_all" ON "RlsTestForgotten" USING (true)`);
+      check("a second policy that lets everyone in makes it a problem again", (await rlsProblems(systemDb)).problems.length === 1);
     } finally {
       await owner.$executeRawUnsafe(`DROP TABLE "RlsTestForgotten"`);
     }
-    check("…and gone with the table", (await rlsProblems(systemDb)).problems.length === 0);
+    const clean = await rlsProblems(systemDb);
+    check("every table with a workspaceId is in one of lib/db.ts's two lists", clean.problems.length === 0 && clean.unlisted.length === 0, JSON.stringify(clean));
   } finally {
     await owner.$disconnect();
   }
@@ -235,11 +244,68 @@ async function main() {
   await dbA.categoryRule.create({ data: { matchKey: "acme", direction: "OUT", accountId: A.expense.id } });
   check("A sees its rule", (await dbA.categoryRule.count()) === 1);
   check("B sees no rule", (await dbB.categoryRule.count()) === 0);
+  await dbA.budgetLine.create({ data: { year: 2026, accountId: A.expense.id, monthlyCents: 5000 } });
+  check("A sees its budget, B doesn't", (await dbA.budgetLine.count()) === 1 && (await dbB.budgetLine.count()) === 0);
+  await dbB.budgetLine.deleteMany({});
+  await dbB.budgetLine.updateMany({ data: { monthlyCents: 1 } });
+  check("…and B can't change it or take it away", (await dbA.budgetLine.findFirst())?.monthlyCents === 5000);
+  await rejects("A can't budget one of B's accounts", () => dbA.budgetLine.create({ data: { year: 2026, accountId: B.expense.id, monthlyCents: 5000 } }), /foreign key/i);
+  await rejects("A can't write a budget into B", () => dbA.budgetLine.create({ data: { workspaceId: dbB.workspaceId, year: 2026, accountId: B.expense.id, monthlyCents: 5000 } }), /row-level security/i);
+  const person = { kind: "RECIPIENT", payeeKeys: ["ach jane doe"], nameType: "I", firstName: "Jane", lastName: "Doe" };
+  await dbA.taxParty.create({ data: person });
+  check("A sees its contractor, B doesn't", (await dbA.taxParty.count()) === 1 && (await dbB.taxParty.count()) === 0);
+  await dbB.taxParty.updateMany({ data: { lastName: "Roe" } });
+  await dbB.taxParty.deleteMany({});
+  check("…and B can't change or remove them", (await dbA.taxParty.findFirst())?.lastName === "Doe");
+  await rejects("A can't write a contractor into B", () => dbA.taxParty.create({ data: { ...person, workspaceId: dbB.workspaceId } }), /row-level security/i);
+  await rejects("the database refuses a taxpayer number in the clear", () => dbA.taxParty.create({ data: { ...person, tinType: "SSN", tinSealed: "123-45-6789", tinLast4: "6789" } }), /check constraint/i);
+  await dbA.taxParty.create({ data: { kind: "PAYER", nameType: "B", businessName: "A Inc" } });
+  await rejects("a company is one payer, not two", () => dbA.taxParty.create({ data: { kind: "PAYER", nameType: "B", businessName: "A Two" } }), /Unique constraint/i);
   await rejects(
     "a rule in A cannot point at B's account",
     () => dbA.categoryRule.create({ data: { matchKey: "cross", direction: "OUT", accountId: B.expense.id } }),
     /Foreign key constraint|violates foreign key/i
   );
+
+  console.log("\n— loans: A's stay A's, on A's accounts —");
+  const [owedA, owedB] = await Promise.all([dbA, dbB].map((db) => db.account.findFirstOrThrow({ where: { code: "2600" } })));
+  const day = new Date("2026-01-15");
+  const loanData = { name: "Van", amountCents: 1_000_000, rateMilli: 6_000, termMonths: 12, startedOn: day, firstPaymentOn: day };
+  const loanA = await dbA.loan.create({ data: { ...loanData, liabilityAccountId: owedA.id, interestAccountId: A.expense.id } });
+  const loanB = await dbB.loan.create({ data: { ...loanData, liabilityAccountId: owedB.id, interestAccountId: B.expense.id } });
+  await dbA.loanPayment.create({ data: { loanId: loanA.id, transactionId: A.txn.id, entryId: A.entry.id, interestCents: 5, decidedBy: "TERMS" } });
+  check("each sees only its own loan, and B none of A's payments", (await dbA.loan.count()) === 1 && (await dbB.loan.findMany()).every((l) => l.id === loanB.id) && (await dbB.loanPayment.count()) === 0);
+  check("an unscoped read sees none", (await systemDb.loan.count()) === 0 && (await systemDb.loanPayment.count()) === 0);
+  check("B can't change or remove A's", (await dbB.loan.updateMany({ where: { id: loanA.id }, data: { name: "x" } })).count === 0 && (await dbB.loan.deleteMany({ where: { id: loanA.id } })).count === 0);
+  await rejects("a loan in A can't be owed on B's account", () => dbA.loan.create({ data: { ...loanData, liabilityAccountId: owedB.id, interestAccountId: A.expense.id } }), /foreign key/i);
+  await rejects("…nor book its interest to B's", () => dbA.loan.update({ where: { id: loanA.id }, data: { interestAccountId: B.expense.id } }), /foreign key/i);
+  await rejects("a payment in A can't be on B's loan", () => dbA.loanPayment.updateMany({ data: { loanId: loanB.id } }), /foreign key/i);
+  await rejects("…nor be B's transaction", () => dbA.loanPayment.updateMany({ data: { transactionId: B.txn.id } }), /foreign key/i);
+  await rejects("the database refuses a loan of nothing", () => dbA.loan.update({ where: { id: loanA.id }, data: { amountCents: 0 } }), /check constraint/i);
+  await rejects("…and a half opening balance", () => dbA.loan.update({ where: { id: loanA.id }, data: { openingOn: day } }), /check constraint/i);
+  await rejects("an account a loan is owed on can't be deleted", () => dbA.account.delete({ where: { id: owedA.id } }), /foreign key/i);
+
+  console.log("\n— assets: A's stay A's, on A's accounts —");
+  const assetData = { name: "Lathe", kind: "EQUIPMENT", costCents: 1_000, method: "STRAIGHT_LINE", lifeMonths: 12, inServiceOn: day };
+  const assetA = await dbA.fixedAsset.create({ data: { ...assetData, assetAccountId: A.cash.id, accumulatedAccountId: A.cash.id, expenseAccountId: A.expense.id } });
+  check("B sees none of A's, nor can change it, nor does an unscoped read", (await dbB.fixedAsset.count()) === 0 && (await dbB.fixedAsset.updateMany({ where: { id: assetA.id }, data: { name: "x" } })).count === 0 && (await systemDb.fixedAsset.count()) === 0);
+  for (const key of ["assetAccountId", "accumulatedAccountId", "expenseAccountId"] as const) {
+    await rejects(`an asset in A can't have B's account as its ${key}`, () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { [key]: B.expense.id } }), /foreign key/i);
+  }
+  await rejects("the database refuses straight-line with no life", () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { lifeMonths: null } }), /check constraint/i);
+  await rejects("…and a disposal without what it fetched", () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { disposedOn: day } }), /check constraint/i);
+
+  console.log("\n— mileage: A's stay A's, on A's entries —");
+  const tripA = await dbA.mileageTrip.create({ data: { date: day, purpose: "x", fromPlace: "a", toPlace: "b", milesTenths: 10 } });
+  check("B sees none of A's trips, nor can change one, nor does an unscoped read", (await dbB.mileageTrip.count()) === 0 && (await dbB.mileageTrip.deleteMany({ where: { id: tripA.id } })).count === 0 && (await systemDb.mileageTrip.count()) === 0);
+  await rejects("a trip in A can't be booked in B's entry", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { journalEntryId: B.entry.id } }), /foreign key/i);
+  await rejects("the database refuses a trip of no miles", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { milesTenths: 0 } }), /check constraint/i);
+
+  console.log("\n— home offices: A's stay A's —");
+  const homeA = await dbA.homeOffice.create({ data: { year: 2025, basis: "SCHEDULE_C", method: "SIMPLIFIED", officeSqft: 100 } });
+  check("B sees none of A's, nor can change it, nor does an unscoped read", (await dbB.homeOffice.count()) === 0 && (await dbB.homeOffice.updateMany({ where: { id: homeA.id }, data: { officeSqft: 1 } })).count === 0 && (await systemDb.homeOffice.count()) === 0);
+  check("and both can have one for the same year", !!(await dbB.homeOffice.create({ data: { year: 2025, basis: "SCHEDULE_C", method: "SIMPLIFIED", officeSqft: 100 } })));
+  await rejects("the database refuses an office larger than its home", () => dbA.homeOffice.update({ where: { id: homeA.id }, data: { method: "ACTUAL", homeSqft: 50 } }), /check constraint/i);
 
   console.log("\n— the activity log: what changed in A stays A's (S87) —");
   await recordActivity(dbA, { userId: null, who: "Alice", via: "web" }, "Categorised", "something in A");
@@ -268,6 +334,23 @@ async function main() {
   const paged = [...firstPage, ...secondPage].filter((r) => r.action === "Bulk").map((r) => r.detail).sort();
   check("paging through changes made in the same instant skips none", paged.join() === "one,three,two", paged.join());
 
+  console.log("\n— AI suggestions and usage: A's stay A's —");
+  await dbA.aiSuggestion.create({ data: { matchKey: "acme", direction: "OUT", accountId: A.expense.id, reason: "a supplier", model: "test" } });
+  await dbA.aiUsage.create({ data: { day: new Date("2026-01-15"), calls: 1, tokens: 10 } });
+  check("A sees its own", (await dbA.aiSuggestion.count()) === 1 && (await dbA.aiUsage.count()) === 1);
+  check("B sees neither", (await dbB.aiSuggestion.count()) === 0 && (await dbB.aiUsage.count()) === 0);
+  check("the unscoped client sees neither", (await systemDb.aiSuggestion.count()) === 0 && (await systemDb.aiUsage.count()) === 0);
+  await rejects(
+    "a suggestion in A cannot name B's account",
+    () => dbA.aiSuggestion.create({ data: { matchKey: "cross", direction: "OUT", accountId: B.expense.id, reason: "", model: "test" } }),
+    /Foreign key constraint|violates foreign key/i
+  );
+  await rejects(
+    "A cannot count its use against B",
+    () => dbA.aiUsage.create({ data: { workspaceId: b.id, day: new Date("2026-01-15") } }),
+    /row-level security/i
+  );
+
   console.log("\n— paperwork: A's receipts stay A's —");
   const pdf = new TextEncoder().encode("%PDF-1.4\n% receipt\n");
   const attached = await attachDocument(dbA, { transactionId: A.txn.id, filename: "receipt.pdf", bytes: pdf, uploadedByUserId: null });
@@ -288,6 +371,74 @@ async function main() {
   check("B can't remove A's document", !(await removeDocument(dbB, docId)).ok && (await dbA.document.count()) === 1);
   check("an HTML file is refused whatever it's called", !(await attachDocument(dbA, { transactionId: A.txn.id, filename: "r.pdf", bytes: new TextEncoder().encode("<html><script>"), uploadedByUserId: null })).ok);
 
+  console.log("\n— invoices: A's customers and what they owe stay A's —");
+  const bill = async (db: WorkspaceDb, name: string, accountId: string, transactionId: string) => {
+    const c = await db.customer.create({ data: { name } });
+    const i = await db.invoice.create({ data: { customerId: c.id, number: "INV-0001", status: "ISSUED", date: new Date("2026-01-15"), dueDate: new Date("2026-02-15"), subtotalCents: 1000, totalCents: 1000 } });
+    const l = await db.invoiceLine.create({ data: { invoiceId: i.id, position: 0, description: "x", quantityMilli: 1000, unitPriceCents: 1000, amountCents: 1000, accountId } });
+    const p = await db.invoicePayment.create({ data: { invoiceId: i.id, transactionId, amountCents: 1000 } });
+    await db.invoiceSettings.create({ data: {} });
+    return { c, i, l, p };
+  };
+  const billA = await bill(dbA, "Customer of A", A.expense.id, A.txn.id);
+  const billB = await bill(dbB, "Customer of B", B.expense.id, B.txn.id);
+  check("the same number exists in both, and each sees its own", (await dbA.invoice.findMany()).map((i) => i.id).join() === billA.i.id && (await dbB.invoice.findMany()).map((i) => i.id).join() === billB.i.id);
+  check(
+    "B's customer, lines, payments and settings don't exist from A",
+    (await dbA.customer.count({ where: { id: billB.c.id } })) + (await dbA.invoiceLine.count({ where: { id: billB.l.id } })) + (await dbA.invoicePayment.count({ where: { id: billB.p.id } })) === 0 &&
+      (await dbA.invoiceSettings.count()) === 1
+  );
+  const fk = /Foreign key constraint|violates foreign key/i;
+  await rejects("an invoice in A can't be for B's customer", () => dbA.invoice.update({ where: { id: billA.i.id }, data: { customerId: billB.c.id } }), fk);
+  await rejects("…nor owe its tax from B's account", () => dbA.invoice.update({ where: { id: billA.i.id }, data: { taxAccountId: B.expense.id } }), fk);
+  await rejects("…nor have a line on B's account", () => dbA.invoiceLine.update({ where: { id: billA.l.id }, data: { accountId: B.expense.id } }), fk);
+  await rejects("…nor put a line on B's invoice", () => dbA.invoiceLine.update({ where: { id: billA.l.id }, data: { invoiceId: billB.i.id } }), fk);
+  await rejects("…nor be paid by B's transaction", () => dbA.invoicePayment.update({ where: { id: billA.p.id }, data: { transactionId: B.txn.id } }), fk);
+  await rejects("…nor pay B's invoice", () => dbA.invoicePayment.update({ where: { id: billA.p.id }, data: { invoiceId: billB.i.id } }), fk);
+
+  console.log("\n— bills: what A owes stays A's —");
+  const owe = async (db: WorkspaceDb, accountId: string, transactionId: string) => {
+    const b = await db.bill.create({ data: { vendorName: "A vendor", date: new Date("2026-01-15"), dueDate: new Date("2026-02-15"), totalCents: 1000 } });
+    const l = await db.billLine.create({ data: { billId: b.id, position: 0, amountCents: 1000, accountId } });
+    const p = await db.billPayment.create({ data: { billId: b.id, transactionId, amountCents: 1000 } });
+    await db.billFile.create({ data: { billId: b.id, filename: "bill.pdf", contentType: "application/pdf", sizeBytes: 4, bytes: Buffer.from("file") } });
+    return { b, l, p };
+  };
+  const oweA = await owe(dbA, A.expense.id, A.txn.id);
+  const oweB = await owe(dbB, B.expense.id, B.txn.id);
+  check(
+    "B's bill, its lines, payments and file don't exist from A",
+    (await dbA.bill.count()) === 1 && (await dbA.billFile.count()) === 1 &&
+      (await dbA.bill.count({ where: { id: oweB.b.id } })) + (await dbA.billLine.count({ where: { id: oweB.l.id } })) + (await dbA.billPayment.count({ where: { id: oweB.p.id } })) +
+        (await dbA.billFile.count({ where: { billId: oweB.b.id } })) === 0
+  );
+  await rejects("a bill in A can't have a line on B's account", () => dbA.billLine.update({ where: { id: oweA.l.id }, data: { accountId: B.expense.id } }), fk);
+  await rejects("…nor put a line on B's bill", () => dbA.billLine.update({ where: { id: oweA.l.id }, data: { billId: oweB.b.id } }), fk);
+  await rejects("…nor be paid by B's transaction", () => dbA.billPayment.update({ where: { id: oweA.p.id }, data: { transactionId: B.txn.id } }), fk);
+  await rejects("…nor pay B's bill", () => dbA.billPayment.update({ where: { id: oweA.p.id }, data: { billId: oweB.b.id } }), fk);
+  await rejects("…nor put its file on B's bill", () => dbA.billFile.update({ where: { billId: oweA.b.id }, data: { billId: oweB.b.id } }), /Foreign key|violates|Unique constraint/i);
+
+  console.log("\n— inventory: A's stock stays A's —");
+  const stock = async (db: WorkspaceDb, accountId: string, entryId: string) => {
+    const i = await db.item.create({ data: { name: "Candle", sku: "C-1", inventoryAccountId: accountId, cogsAccountId: accountId } });
+    const m = await db.stockMovement.create({ data: { itemId: i.id, date: new Date("2026-01-15"), kind: "PURCHASE", quantityMilli: 1000, costCents: 500, journalEntryId: entryId } });
+    return { i, m };
+  };
+  const stockA = await stock(dbA, A.expense.id, A.entry.id);
+  const stockB = await stock(dbB, B.expense.id, B.entry.id);
+  check(
+    "B's item and its movements don't exist from A, and each has its own SKU C-1",
+    (await dbA.item.count()) === 1 && (await dbA.stockMovement.count()) === 1 && (await dbA.item.count({ where: { id: stockB.i.id } })) + (await dbA.stockMovement.count({ where: { id: stockB.m.id } })) === 0
+  );
+  await rejects("an item in A can't cost to B's account", () => dbA.item.update({ where: { id: stockA.i.id }, data: { cogsAccountId: B.expense.id } }), fk);
+  await rejects("…nor move B's stock", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { itemId: stockB.i.id } }), fk);
+  await rejects("…nor be booked by B's entry", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { journalEntryId: B.entry.id } }), fk);
+  await rejects("…nor come in on B's bill", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { billId: oweB.b.id } }), fk);
+  await rejects("…nor undo B's movement", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { reversesId: stockB.m.id } }), fk);
+  await rejects("a bill's line in A can't be for B's item", () => dbA.billLine.update({ where: { id: oweA.l.id }, data: { itemId: stockB.i.id, quantityMilli: 1000 } }), fk);
+  await dbA.stockMovement.deleteMany({});
+  await dbB.stockMovement.deleteMany({});
+
   console.log("\n— forging or omitting the workspace —");
   await rejects(
     "A cannot insert a row stamped with B's workspaceId",
@@ -299,19 +450,26 @@ async function main() {
     () => systemDb.account.create({ data: { workspaceId: a.id, code: "9998", name: "unscoped", type: "ASSET", normalBalance: "DEBIT" } }),
     /row-level security/i
   );
-  const [acc, lines, txns, settings, rules, docs, files] = await Promise.all([
+  const [acc, lines, txns, settings, rules, budgets, parties, docs, files] = await Promise.all([
     systemDb.account.count(),
     systemDb.journalLine.count(),
     systemDb.transaction.count(),
     systemDb.workspaceSettings.count(),
     systemDb.categoryRule.count(),
+    systemDb.budgetLine.count(),
+    systemDb.taxParty.count(),
     systemDb.document.count(),
     systemDb.documentContent.count(),
   ]);
+  const billing =
+    (await systemDb.customer.count()) + (await systemDb.invoice.count()) + (await systemDb.invoiceLine.count()) +
+    (await systemDb.invoicePayment.count()) + (await systemDb.invoiceSettings.count()) + (await systemDb.bill.count()) +
+    (await systemDb.billLine.count()) + (await systemDb.billPayment.count()) + (await systemDb.billFile.count()) + (await systemDb.item.count()) + (await systemDb.stockMovement.count());
+  check("nor any customer, invoice, bill or item, nor anything on one", billing === 0, String(billing));
   check(
     "the unscoped client sees no ledger rows at all",
-    acc + lines + txns + settings + rules + docs + files === 0,
-    `${acc}/${lines}/${txns}/${settings}/${rules}/${docs}/${files}`
+    acc + lines + txns + settings + rules + budgets + parties + docs + files === 0,
+    `${acc}/${lines}/${txns}/${settings}/${rules}/${budgets}/${parties}/${docs}/${files}`
   );
 
   console.log("\n— interactive transactions —");

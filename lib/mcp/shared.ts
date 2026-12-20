@@ -223,6 +223,9 @@ export const Dollars = () =>
 
 export const Day = () => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
 
+/** An account by its code, for a tool that takes more than one (lib/accountEdits.ts → AccountCode, built per use). */
+export const Code = () => z.string().regex(/^\d{4}$/, "A code is four digits, like 5400.");
+
 /** "YYYY-MM-DD" → Date, refusing impossible days rather than rolling them over. */
 export function parseDay(value: string): Date {
   const d = parseInputDate(value);

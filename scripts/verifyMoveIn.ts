@@ -1,6 +1,6 @@
-// Moving in from QuickBooks Desktop and from GnuCash: Desktop's .iif (its
-// chart of accounts, and transactions another program wrote), and GnuCash's
-// own book file. verify:quickbooks covers the Journal report and the plan they
+// Moving in from QuickBooks Desktop, GnuCash, Wave and Xero: Desktop's .iif
+// (its chart of accounts, and transactions another program wrote), GnuCash's
+// own book file, Wave's data export, and Xero's Journal Report and chart. verify:quickbooks covers the Journal report and the plan they
 // all share.
 //
 //   pnpm run verify:movein
@@ -12,11 +12,13 @@
 // were checked against on 2026-12-19: Intuit's IIF Import Kit (the list file
 // QuickBooks exported and its transaction examples) and GnuCash's own example
 // books. Those were not copied in.
-import { gzipSync } from "node:zlib";
+import { deflateRawSync, gzipSync } from "node:zlib";
 import { parseCsv } from "@/lib/csvImport";
 import { readGnucash } from "@/lib/gnucash";
 import { looksLikeIif, readIif } from "@/lib/iif";
-import { planQboImport, readQboJournal } from "@/lib/quickbooks";
+import { planQboImport, qboReferences, readQboJournal } from "@/lib/quickbooks";
+import { readWave } from "@/lib/wave";
+import { readXeroChart, readXeroJournal } from "@/lib/xero";
 
 let pass = 0;
 let fail = 0;
@@ -228,6 +230,152 @@ function pureGnucash() {
   check("an account type nobody knows is reported, and the rest read", odd.ok && odd.unknownTypes.join() === "HOLOGRAM" && odd.accounts.length === 14);
 }
 
+// Wave's accounting.csv, in the columns its data export has (docs/moving-in.md → "Wave").
+const WAVE_HEAD = [
+  "Transaction ID", "Transaction Date", "Account Name", "Transaction Description", "Transaction Line Description", "Amount (One column)", " ",
+  "Debit Amount (Two Column Approach)", "Credit Amount (Two Column Approach)", "Other Accounts for this Transaction", "Customer", "Vendor", "Invoice Number",
+  "Bill Number", "Notes / Memo", "Amount Before Sales Tax", "Sales Tax Amount", "Sales Tax Name", "Transaction Date Added", "Transaction Date Last Modified",
+  "Account Group", "Account Type", "Account ID",
+];
+const csv = (rows: string[][]) => rows.map((r) => r.map((c) => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(",")).join("\r\n") + "\r\n";
+const waveLine = (id: string, date: string, account: string, what: string, debit: string, credit: string, group: string, type: string, more: { line?: string; invoice?: string } = {}) => [
+  id, date, account, what, more.line ?? "", debit || credit, "", debit, credit, "Somewhere, else", "", "", more.invoice ?? "", "", "", "", "", "", date, date, group, type, "",
+];
+const W1 = "1904400000000000001";
+const WAVE_ROWS = [
+  waveLine(W1, "2024-01-02", "Business Checking", "Owner put money in", "5000.00", "", "Asset", "Cash and Bank"),
+  waveLine(W1, "2024-01-02", "Owner Investment", "Owner put money in", "", "5000.00", "Equity", "Business Owner Contribution and Drawing"),
+  waveLine("1904400000000000002", "2024-01-05", "Accounts Receivable", "Invoice for Harbor Dental", "800.00", "", "Asset", "System Receivable Invoice", { invoice: "12" }),
+  waveLine("1904400000000000002", "2024-01-05", "Sales: Design", "Invoice for Harbor Dental", "", "800.00", "Income", "Income", { invoice: "12", line: "Logo" }),
+  waveLine("1904400000000000003", "2024-01-09", "Transfer Clearing", "To the card", "40.00", "", "Asset", "Transfers"),
+  waveLine("1904400000000000003", "2024-01-09", "Transfer Clearing", "To the card", "", "40.00", "Equity", "Transfers"),
+  waveLine("1904400000000000004", "2024-01-10", "Business Checking", "Nothing", "0.00", "", "Asset", "Cash and Bank"),
+  waveLine("1904400000000000004", "2024-01-10", "Sales: Design", "Nothing", "", "0.00", "Income", "Income"),
+];
+const WAVE_CSV = csv([WAVE_HEAD, ...WAVE_ROWS]);
+/** A ZIP, as small as one can be: local entries, then the directory. Stored unless `deflate`. */
+function zipOf(files: Record<string, string>, deflate = false): Uint8Array {
+  const parts: Buffer[] = [];
+  const dir: Buffer[] = [];
+  let at = 0;
+  for (const [name, body] of Object.entries(files)) {
+    const [n, plain] = [Buffer.from(name), Buffer.from(body)];
+    const data = deflate ? deflateRawSync(plain) : plain;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(deflate ? 8 : 0, 8);
+    local.writeUInt16LE(n.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(deflate ? 8 : 0, 10);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(plain.length, 24);
+    entry.writeUInt16LE(n.length, 28);
+    entry.writeUInt32LE(at, 42);
+    parts.push(local, n, data);
+    dir.push(entry, n);
+    at += 30 + n.length + data.length;
+  }
+  const directory = Buffer.concat(dir);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(at, 16);
+  return new Uint8Array(Buffer.concat([...parts, directory, end]));
+}
+const WAVE_ZIP = zipOf({ "customers.csv": "customer_name\r\nHarbor Dental\r\n", "accounting.csv": WAVE_CSV });
+
+function pureWave() {
+  console.log("\n— Wave's data export —");
+  const w = readWave(WAVE_ZIP);
+  check("the .zip Wave emails reads the same as the accounting.csv in it", w.ok && JSON.stringify(w) === JSON.stringify(readWave(bytes(WAVE_CSV))), JSON.stringify(w).slice(0, 300));
+  if (!w.ok) return;
+  const kind = (name: string) => w.accounts.find((a) => a.name === name)?.kind;
+  check("lines of one transaction are one entry, and one of nothing is counted and left out", w.journal.entries.length === 3 && w.journal.emptySkipped === 1 && w.journal.totalCents === 584_000, JSON.stringify(w.journal));
+  check("debits and credits come from their own columns, not the signed one", w.journal.entries[0].lines[0].debitCents === 500_000 && w.journal.entries[0].lines[1].creditCents === 500_000);
+  check("an invoice keeps its number, description and the line's own words", w.journal.entries[1].num === "12" && w.journal.entries[1].name === "Invoice for Harbor Dental" && w.journal.entries[1].lines[1].memo === "Logo");
+  check("each account is the kind Wave says, and a colon in a name is not a level", kind("Business Checking")?.cash === true && kind("Accounts Receivable")?.band === "currentAsset" && kind("Owner Investment")?.type === "EQUITY" && kind("Sales - Design")?.band === "income");
+  check("two accounts of one name and different types stay two", kind("Transfer Clearing (Asset, Transfers)")?.type === "ASSET" && kind("Transfer Clearing (Equity, Transfers)")?.type === "EQUITY" && w.journal.entries[2].lines[0].account !== w.journal.entries[2].lines[1].account);
+  const flipped = readWave(bytes(csv([WAVE_HEAD, ...[...WAVE_ROWS].reverse()])));
+  check("…and are named the same whichever comes first, so a later export adds nothing twice", flipped.ok && flipped.accounts.map((a) => a.name).sort().join() === w.accounts.map((a) => a.name).sort().join());
+  const bad = (rows: string[][]) => readWave(bytes(csv([WAVE_HEAD, ...rows])));
+  const uneven = bad([WAVE_ROWS[0]]);
+  check("a transaction that doesn't balance refuses the file", !uneven.ok && /don't match/.test((uneven.problems ?? []).join()));
+  const [before, after] = [bad(WAVE_ROWS.slice(0, 4)), bad([...WAVE_ROWS.slice(0, 4), waveLine("9", "2024-02-01", "Sales: Design", "x", "1.00", "", "Expense", "Operating Expense"), waveLine("9", "2024-02-01", "Business Checking", "x", "", "1.00", "Asset", "Cash and Bank")])];
+  check(
+    "an account's namesake added later doesn't bring its history in again",
+    before.ok && after.ok && after.accounts.some((a) => a.name === "Sales - Design (Income, Income)") && qboReferences(before.journal.entries).join() === qboReferences(after.journal.entries).slice(0, 2).join()
+  );
+  const serial = bad(WAVE_ROWS.slice(0, 2).map((r) => r.map((c) => (c === "2024-01-02" ? "45293" : c))));
+  check("a spreadsheet's own dates read as the days they are", serial.ok && serial.journal.entries[0].date.toISOString().slice(0, 10) === "2024-01-02", JSON.stringify(serial));
+  const rounded = bad(WAVE_ROWS.slice(0, 2).map((r) => ["1.9044E+18", ...r.slice(1)]));
+  check("transaction IDs a spreadsheet rounded refuse the file, not run transactions together", !rounded.ok && /rounded/.test((rounded.problems ?? []).join()));
+  const huge = readWave(zipOf({ "accounting.csv": ",".repeat(25 * 1024 * 1024) }));
+  check("a ledger of nothing but commas is not a ledger", !huge.ok);
+  const bomb = readWave(zipOf({ "accounting.csv": ",".repeat(25 * 1024 * 1024) }, true));
+  check("one that unpacks past the ceiling is said to be too large", !bomb.ok && /24 MB/.test(bomb.error), JSON.stringify(bomb));
+  const odd = bad([...WAVE_ROWS, waveLine("9", "2024-02-01", "Odd", "x", "1.00", "", "Asset", "Hologram"), waveLine("9", "2024-02-01", "Business Checking", "x", "", "1.00", "Asset", "Cash and Bank")]);
+  check("an account type nobody knows is reported, not guessed at", odd.ok && odd.unknownTypes.join() === "Asset: Hologram" && !odd.accounts.some((a) => a.name === "Odd"));
+  const lying = bad([waveLine("9", "2024-02-01", "Odd", "x", "1.00", "", "Expense", "Cash and Bank"), waveLine("9", "2024-02-01", "Sales", "x", "", "1.00", "Income", "Income")]);
+  check("a type that disagrees with its group is not trusted", lying.ok && lying.unknownTypes.join() === "Expense: Cash and Bank");
+  check("a date or an amount that can't be read refuses the file and names the row", [bad([waveLine("9", "soon", "A", "x", "1.00", "", "Asset", "Cash and Bank")]), bad([waveLine("9", "2024-02-01", "A", "x", "1,2", "", "Asset", "Cash and Bank")])].every((r) => !r.ok && /^Row 2:/.test((r.problems ?? [])[0])));
+  check("some other file, or a ZIP without the ledger in it, says what to pick", [readWave(bytes("Date,Amount\r\n2024-01-01,5\r\n")), readWave(zipOf({ "customers.csv": "a" })), readWave(WAVE_ZIP.subarray(0, 60)), readWave(bytes(""))].every((r) => !r.ok && /Data Export/.test(r.error)));
+}
+
+// Xero's Journal Report and chart of accounts, in the rows its export has (docs/moving-in.md → "Xero").
+const XERO_JOURNAL = [
+  ["Journal Report"], ["Juniper Street Studio"], ["For the period 1 January 2024 to 31 December 2024"], [],
+  ["Date", "Journal ID", "Account Code", "Account", "Debit", "Credit", "Posted Date", "Posted By"],
+  ["ID 1 Owner put money in"],
+  ["45293", "", "090", "Business Bank Account", "5000", "0", "45293.5", "Priya Raman"],
+  ["45293", "", "970", "Owner A Funds Introduced", "0", "5000", "45293.5", "Priya Raman"],
+  ["Total", "", "", "", "0", "0"],
+  ["ID 2 Rent: January"],
+  ["45296", "", "469", "Rent", "1200.5", "", "45296.4", "Priya Raman"],
+  ["45296", "", "090", "Business Bank Account", "", "1200.5", "45296.4", "Priya Raman"],
+  ["Total", "", "", "", "0", "0"],
+  ["Total", "", "", "", "0", "0"],
+];
+const XERO_CHART = [
+  ["*Code", "*Name", "*Type", "*Tax Code", "Description", "Dashboard", "Expense Claims", "Enable Payments", "Balance"],
+  ["090", "Business Bank Account", "Bank", "Tax Exempt", "", "No", "No", "No", ""],
+  ["469", "Rent", "Overhead", "Tax Exempt", "The studio", "No", "No", "No", ""],
+  ["720", "Computer Equipment", "Fixed Asset", "Tax Exempt", "", "No", "No", "No", ""],
+  ["900", "Loan", "Non-current Liability", "Tax Exempt", "", "No", "No", "No", ""],
+  ["970", "Owner A Funds Introduced", "Equity", "Tax Exempt", "", "No", "No", "No", ""],
+  ["999", "Mystery", "Hologram", "Tax Exempt", "", "No", "No", "No", ""],
+];
+
+function pureXero() {
+  console.log("\n— Xero's Journal Report and chart of accounts —");
+  const j = readXeroJournal(XERO_JOURNAL);
+  check("each journal under its heading is an entry, and the totals Excel never computed are not held against it", j.ok && j.entries.length === 2 && j.totalCents === 620_050, JSON.stringify(j));
+  if (!j.ok) return;
+  check("a journal keeps its number, its words and its day", j.entries[1].num === "2" && j.entries[1].name === "Rent: January" && j.entries[1].date.toISOString().slice(0, 10) === "2024-01-05");
+  const body = (rows: string[][]) => readXeroJournal([XERO_JOURNAL[4], ...rows]);
+  const dated = (a: string, b = a) => body([["ID 7 x"], [a, "", "1", "Rent", "10", ""], [b, "", "2", "Bank", "", "10"]]);
+  const iso = (r: ReturnType<typeof dated>) => (r.ok ? r.entries[0].date.toISOString().slice(0, 10) : JSON.stringify(r));
+  check("days written out read either way round", iso(dated("7 Oct 2026")) === "2026-10-07" && iso(dated("Oct 7, 2026")) === "2026-10-07" && iso(dated("2026-10-07")) === "2026-10-07");
+  const slashed = body([["ID 7 x"], ["07/10/2026", "", "1", "Rent", "10", ""], ["07/10/2026", "", "2", "Bank", "", "10"], ["ID 8 y"], ["25/10/2026", "", "1", "Rent", "10", ""], ["25/10/2026", "", "2", "Bank", "", "10"]]);
+  check("slashed days go by the whole file: one past the 12th makes them all day first", slashed.ok && slashed.entries[0].date.toISOString().slice(0, 10) === "2026-10-07", JSON.stringify(slashed));
+  const both = body([["ID 7 x"], ["25/10/2026", "", "1", "Rent", "10", ""], ["10/25/2026", "", "2", "Bank", "", "10"]]);
+  check("a file that reads both ways is refused", !both.ok && /no day in it is certain/.test(both.error));
+  const inColumn = body([["2026-10-07", "41", "1", "Rent", "10", ""], ["2026-10-07", "41", "2", "Bank", "", "10"], ["2026-10-07", "42", "1", "Rent", "5", ""], ["2026-10-07", "42", "2", "Bank", "", "5"]]);
+  check("the journal's number may be in its column instead of a heading", inColumn.ok && inColumn.entries.map((e) => e.num).join() === "41,42");
+  const refused = [body([["2026-10-07", "", "1", "Rent", "10", ""]]), body([["ID 1 x"], ["", "", "", "", "10", ""]]), body([["ID 1 x"], ["2026-10-07", "", "1", "Rent", "10", ""]]), body([["ID 1 x"], ["2026-10-07", "", "1", "Rent", "10", ""], ["2026-10-08", "", "2", "Bank", "", "10"]])];
+  check("a line of no journal, an amount of no account, one side missing, or two days refuses the file", refused.every((r) => !r.ok && (r.problems ?? []).length > 0), JSON.stringify(refused));
+  check("another report is told which one to export", (() => { const r = readXeroJournal([["Profit and Loss"], ["Account", "2026"]]); return !r.ok && /Journal Report/.test(r.error); })());
+
+  const c = readXeroChart(XERO_CHART);
+  check("the chart's types are the kinds they mean, and an unknown one is reported", c.ok && c.accounts.length === 5 && c.accounts[0].kind.cash === true && c.accounts[2].kind.band === "fixedAsset" && c.accounts[3].kind.band === "longTermLiability" && c.unknownTypes.join() === "Hologram", JSON.stringify(c));
+  if (!c.ok) return;
+  const card = readXeroChart([XERO_CHART[0], ["", "Visa", "Credit Card", "", "", "", "", "", ""]]);
+  check("a card whose type was corrected in the chart file is a card, not cash", card.ok && card.accounts[0].kind.band === "card" && !card.accounts[0].kind.cash);
+  const plan = planQboImport(j.entries, c.accounts, []);
+  check("Xero's three-digit codes give way to the chart's own, each in its kind's range", plan.ok && plan.accounts.find((a) => a.name === "Business Bank Account")?.code === "1100" && plan.accounts.find((a) => a.name === "Rent")?.code === "5000" && plan.accounts.length === 3, JSON.stringify(plan));
+}
+
 const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-movein-verify";
 const OWNER = "zz-movein-verify@example.invalid";
@@ -241,7 +389,7 @@ async function withDatabase() {
   await assertLocalDatabase("verify:movein");
   const { systemDb, workspaceDb } = await import("@/lib/db");
   const { createWorkspace } = await import("@/lib/workspaces");
-  const { importGnucash, importQuickbooks } = await import("@/lib/quickbooksImport");
+  const { importGnucash, importQuickbooks, importWave, importXero } = await import("@/lib/quickbooksImport");
   const { trialBalance } = await import("@/lib/reports");
   const { endOfDay } = await import("@/lib/period");
   const cleanup = async () => {
@@ -304,6 +452,26 @@ async function withDatabase() {
     const d2 = workspaceDb((await createWorkspace({ slug: `${SLUG}-t`, name: "Verify IIF", ownerEmail: OWNER })).id);
     const whole = await importQuickbooks(d2, { journal: { name: "all.iif", bytes: bytes(LIST_IIF + TRNS_IIF.replace(/\/(19)?98\t/g, "/2024\t")) }, accounts: null }, true);
     check("an .iif that carries transactions and their accounts is the whole move", whole.ok && whole.entries === 2 && whole.newAccounts.length === 4 && (await trialBalance(d2, endOfDay(new Date("2024-12-31")))).balanced, JSON.stringify(whole));
+
+    console.log("\n— database: Wave and Xero —");
+    const w = workspaceDb((await createWorkspace({ slug: `${SLUG}-w`, name: "Verify Wave", ownerEmail: OWNER })).id);
+    const waveFile = { name: "export.zip", bytes: WAVE_ZIP };
+    const looked = await importWave(w, waveFile, false);
+    check("a preview of Wave's export writes nothing", looked.ok && !looked.imported && looked.entries === 3 && (await w.journalEntry.count()) === 0, JSON.stringify(looked));
+    const waved = await importWave(w, waveFile, true);
+    const wtb = await trialBalance(w, endOfDay(new Date("2024-12-31")));
+    check("Wave's export is the whole move, and the books balance", waved.ok && waved.entries === 3 && waved.unknownTypes.length === 0 && wtb.balanced && (await w.account.findFirstOrThrow({ where: { name: "Business Checking" } })).isCash, JSON.stringify(waved));
+    const wagain = await importWave(w, { name: "accounting.csv", bytes: bytes(WAVE_CSV) }, true);
+    check("the same ledger again, out of its .zip, adds nothing", wagain.ok && wagain.entries === 0 && wagain.alreadyThere === 3 && (await w.journalEntry.count()) === 3, JSON.stringify(wagain));
+
+    const x = workspaceDb((await createWorkspace({ slug: `${SLUG}-x`, name: "Verify Xero", ownerEmail: OWNER })).id);
+    const xj = { name: "Journal Report.csv", bytes: bytes(csv(XERO_JOURNAL)) };
+    const alone = await importXero(x, { journal: xj, accounts: null }, true);
+    check("Xero's journals with no chart to say what their accounts are are refused in Xero's words", !alone.ok && /chart of accounts from the same Xero/.test(alone.error) && (await x.journalEntry.count()) === 0, JSON.stringify(alone));
+    const xeroed = await importXero(x, { journal: xj, accounts: { name: "ChartOfAccounts.csv", bytes: bytes(csv(XERO_CHART)) } }, true);
+    check("with it, every journal comes in and the books balance", xeroed.ok && xeroed.entries === 2 && xeroed.totalCents === 620_050 && (await trialBalance(x, endOfDay(new Date("2024-12-31")))).balanced, JSON.stringify(xeroed));
+    const xagain = await importXero(x, { journal: xj, accounts: null }, true);
+    check("the same report again adds nothing, and needs no chart", xagain.ok && xagain.entries === 0 && xagain.alreadyThere === 2, JSON.stringify(xagain));
   } finally {
     await cleanup();
   }
@@ -312,6 +480,8 @@ async function withDatabase() {
 Promise.resolve()
   .then(pureIif)
   .then(pureGnucash)
+  .then(pureWave)
+  .then(pureXero)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

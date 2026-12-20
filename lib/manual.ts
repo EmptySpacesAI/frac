@@ -1,11 +1,11 @@
 import { Prisma } from "@prisma/client";
-import type { WorkspaceDb } from "@/lib/db";
+import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { createJournalEntry, type JournalLineInput } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
 import { isCashAccount, RAMP_CARD_CODE } from "@/lib/accounts";
 import { Refused, fail } from "@/lib/result";
 import { FAR_PAST } from "@/lib/period";
-import { RECLASS_PREFIX } from "@/lib/reclassify";
+import { reservedPrefix } from "@/lib/ownEntries";
 import { otherSideProblem } from "@/lib/journalEdits";
 
 // What the bank feeds cannot carry, written by hand. See docs/bookkeeping.md → "The books,
@@ -27,10 +27,11 @@ async function alreadyBooked(db: WorkspaceDb, clientReference: string | undefine
   });
 }
 
-// "reclass:" names a reclassification's correcting entry (lib/reclassify.ts);
-// a caller's own reference using it would be read as one.
+// The app's own entries are found by theirs (lib/ownEntries.ts): a caller's
+// reference like one would be read as it.
 function referenceError(clientReference: string | undefined): string | null {
-  return clientReference?.startsWith(RECLASS_PREFIX) ? `References starting with "${RECLASS_PREFIX}" are reserved — pick another.` : null;
+  const prefix = reservedPrefix(clientReference);
+  return prefix ? `References starting with "${prefix}" are reserved — pick another.` : null;
 }
 
 function isReferenceClash(e: unknown): boolean {
@@ -130,80 +131,97 @@ export type AddTransactionInput = {
  * until the company pays them back.
  */
 export async function addTransaction(db: WorkspaceDb, input: AddTransactionInput): Promise<Created> {
-  const { direction, date, description, amountCents, fundsAccountId, categoryAccountId } = input;
-  if (fundsAccountId === categoryAccountId) {
-    return { ok: false, error: "Pick a different account for what it was for." };
-  }
-  const badDate = manualDateError(date) ?? referenceError(input.clientReference);
-  if (badDate) return { ok: false, error: badDate };
+  const { categoryAccountId, amountCents, ...rest } = input;
   const before = await alreadyBooked(db, input.clientReference);
   if (before?.transaction) return { ok: true, id: before.transaction.id, repeated: true };
   if (before) return { ok: false, error: "That reference is already used by a journal entry — pick another." };
+  const reserved = referenceError(input.clientReference);
+  if (reserved) return { ok: false, error: reserved };
   try {
-    return await db.$tx(async (tx) => {
-      const locked = await lockError(tx, date);
-      if (locked) throw new Refused(locked);
-      const accounts = await tx.account.findMany({
-        where: { id: { in: [fundsAccountId, categoryAccountId] }, isArchived: false },
-        select: { id: true, type: true, code: true, name: true, isCash: true, isArchived: true, currency: true },
-      });
-      const funds = accounts.find((a) => a.id === fundsAccountId);
-      const category = accounts.find((a) => a.id === categoryAccountId);
-      if (!funds || !category) throw new Refused("One or more accounts not found.");
-      // A bank (a cash account), a card or other liability, or 2600 Due to
-      // Founders — what the dialog offers. A non-cash asset is not somewhere
-      // money moves through, and the entry would have no bank side.
-      const throughMoney =
-        (funds.type === "ASSET" && isCashAccount(funds)) || funds.type === "LIABILITY";
-      if (!throughMoney) {
-        throw new Refused("Money moves through a bank, a card, or a founder — not that account.");
-      }
-      // Money onto the Ramp card is a payment, which Ramp books itself while
-      // connected (lib/syncRamp.ts): one by hand pays the card twice (R-L49).
-      // A charge by hand is offered for merging with Ramp's (lib/duplicates.ts).
-      const ontoRampCard = category.code === RAMP_CARD_CODE || (funds.code === RAMP_CARD_CODE && direction === "IN");
-      if (ontoRampCard && (await tx.workspaceSettings.findFirst({ select: { rampClientSecret: true } }))?.rampClientSecret) {
-        throw new Refused("Ramp is connected and books its card's payments itself — this would pay the card twice.");
-      }
-      // The amount is US dollars; in a foreign-currency account — either
-      // side — it would carry no native amount, and the account would drift
-      // from the bank's own balance (A5-30).
-      const foreign = [funds, category].find((a) => (a.currency || "USD").toUpperCase() !== "USD");
-      if (foreign) {
-        throw new Refused(`${foreign.name} holds ${foreign.currency}, and this takes US dollars — let its feed bring the transaction in.`);
-      }
-      // What it was for, by the rule a category pick on a feed row obeys: not
-      // a bank whose feed is connected — "SVB → Mercury" typed here counted
-      // the money twice once Mercury's feed brought its side in.
-      const problem = await otherSideProblem(tx, category, funds.id, "MANUAL");
-      if (problem) throw new Refused(problem);
-      const lines: JournalLineInput[] =
-        direction === "OUT"
-          ? [
-              { accountId: category.id, debitCents: amountCents },
-              { accountId: funds.id, creditCents: amountCents },
-            ]
-          : [
-              { accountId: funds.id, debitCents: amountCents },
-              { accountId: category.id, creditCents: amountCents },
-            ];
-      const je = await createJournalEntry({ date, memo: description, lines, clientReference: input.clientReference }, tx);
-      const t = await tx.transaction.create({
-        data: {
-          source: "MANUAL",
-          date,
-          description,
-          amountCents: direction === "OUT" ? -amountCents : amountCents,
-          rawPayload: null,
-          journalEntryId: je.id,
-        },
-        select: { id: true },
-      });
-      return { ok: true as const, id: t.id };
-    });
+    const id = await db.$tx((tx) => addTransactionIn(tx, { ...rest, parts: [{ accountId: categoryAccountId, amountCents }] }));
+    return { ok: true, id };
   } catch (e) {
     const raced = isReferenceClash(e) ? await alreadyBooked(db, input.clientReference) : null;
     if (raced?.transaction) return { ok: true, id: raced.transaction.id, repeated: true };
     return fail(e);
   }
+}
+
+/**
+ * addTransaction inside the caller's transaction, with what it was for in one
+ * or more parts: a payment recorded against an invoice is its sales and its
+ * sales tax (lib/invoices.ts). Its reference is the app's own, so a reserved
+ * one is fine here. Returns the transaction's id; throws Refused
+ * for what it refuses.
+ */
+export async function addTransactionIn(
+  tx: TenantDb,
+  input: Omit<AddTransactionInput, "categoryAccountId" | "amountCents"> & { parts: Array<{ accountId: string; amountCents: number }> }
+): Promise<string> {
+  const { direction, date, description, fundsAccountId, parts } = input;
+  if (parts.some((p) => p.accountId === fundsAccountId)) throw new Refused("Pick a different account for what it was for.");
+  const badDate = manualDateError(date);
+  if (badDate) throw new Refused(badDate);
+  const locked = await lockError(tx, date);
+  if (locked) throw new Refused(locked);
+  const partIds = [...new Set(parts.map((p) => p.accountId))];
+  const accounts = await tx.account.findMany({
+    where: { id: { in: [fundsAccountId, ...partIds] }, isArchived: false },
+    select: { id: true, type: true, code: true, name: true, isCash: true, isArchived: true, currency: true },
+  });
+  const funds = accounts.find((a) => a.id === fundsAccountId);
+  const categories = accounts.filter((a) => a.id !== fundsAccountId);
+  if (!funds || categories.length !== partIds.length) throw new Refused("One or more accounts not found.");
+  // A bank (a cash account), a card or other liability, or 2600 Due to
+  // Founders — what the dialog offers. A non-cash asset is not somewhere
+  // money moves through, and the entry would have no bank side.
+  const throughMoney = (funds.type === "ASSET" && isCashAccount(funds)) || funds.type === "LIABILITY";
+  if (!throughMoney) {
+    throw new Refused("Money moves through a bank, a card, or a founder — not that account.");
+  }
+  // Money onto the Ramp card is a payment, which Ramp books itself while
+  // connected (lib/syncRamp.ts): one by hand pays the card twice (R-L49).
+  // A charge by hand is offered for merging with Ramp's (lib/duplicates.ts).
+  const ontoRampCard = categories.some((c) => c.code === RAMP_CARD_CODE) || (funds.code === RAMP_CARD_CODE && direction === "IN");
+  if (ontoRampCard && (await tx.workspaceSettings.findFirst({ select: { rampClientSecret: true } }))?.rampClientSecret) {
+    throw new Refused("Ramp is connected and books its card's payments itself — this would pay the card twice.");
+  }
+  // The amount is US dollars; in a foreign-currency account — either
+  // side — it would carry no native amount, and the account would drift
+  // from the bank's own balance (A5-30).
+  const foreign = [funds, ...categories].find((a) => (a.currency || "USD").toUpperCase() !== "USD");
+  if (foreign) {
+    throw new Refused(`${foreign.name} holds ${foreign.currency}, and this takes US dollars — let its feed bring the transaction in.`);
+  }
+  // What it was for, by the rule a category pick on a feed row obeys: not
+  // a bank whose feed is connected — "SVB → Mercury" typed here counted
+  // the money twice once Mercury's feed brought its side in.
+  for (const c of categories) {
+    const problem = await otherSideProblem(tx, c, funds.id, "MANUAL");
+    if (problem) throw new Refused(problem);
+  }
+  const amountCents = parts.reduce((s, p) => s + p.amountCents, 0);
+  const fundsLine: JournalLineInput = direction === "OUT" ? { accountId: funds.id, creditCents: amountCents } : { accountId: funds.id, debitCents: amountCents };
+  const partLines = parts.map((p) => (direction === "OUT" ? { accountId: p.accountId, debitCents: p.amountCents } : { accountId: p.accountId, creditCents: p.amountCents }));
+  const je = await createJournalEntry(
+    {
+      date,
+      memo: description,
+      lines: direction === "OUT" ? [...partLines, fundsLine] : [fundsLine, ...partLines],
+      clientReference: input.clientReference,
+    },
+    tx
+  );
+  const t = await tx.transaction.create({
+    data: {
+      source: "MANUAL",
+      date,
+      description,
+      amountCents: direction === "OUT" ? -amountCents : amountCents,
+      rawPayload: null,
+      journalEntryId: je.id,
+    },
+    select: { id: true },
+  });
+  return t.id;
 }
