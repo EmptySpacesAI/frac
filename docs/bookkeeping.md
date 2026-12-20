@@ -392,13 +392,14 @@ say which row is wrong.
 - **Amounts are in the account's own currency**, and on a card what is owed: a charge adds,
   a payment takes off. A pending charge isn't listed, as no statement has it.
 - **A tick is on the transaction**, or on the journal entry when no transaction is behind
-  it: both outlive a rebuild. Each bank of a matched transfer has its own half, so matching
-  and unmatching keep ticks, and merging a hand-added row into the bank's moves them
-  (`moveTicks`).
+  it: both outlive a rebuild. Each half of a matched transfer is its own bank's row, so
+  matching and unmatching keep ticks. Where one row takes another's place (a hand-added
+  one merged into the bank's, a row filed onto a bank that then sends its own, a
+  correction folded back when the books reopen), `moveTick` hands the tick over.
 - **Something reconciled that is changed or removed later** is found by comparing each tick
   with the amount and day it was finished with. The page names it, and so does the close
-  checklist, which also says when a reconciled account's statements stop short of the close
-  date. Nothing is refused: the fix is to put it back, or to undo the statement.
+  checklist, which also says when a later statement was out by the close date and isn't
+  reconciled. Nothing is refused: the fix is to put it back, or to undo the statement.
 - **Undo** opens the last finished statement again with its ticks; only the last, since the
   next one's opening balance is its. Nothing here changes a booked amount, so it all works in
   a closed period.

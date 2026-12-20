@@ -698,6 +698,8 @@ async function main() {
   const onIt: Array<{ id: string; amount: number }> = unreconciled.ok ? unreconciled.data.unreconciled : [];
   const statementTotal = Math.round(onIt.reduce((s, i) => s + i.amount, 0) * 100) / 100;
   check("get_reconciliation lists what no statement has, with ids", onIt.length > 1 && unreconciled.ok && unreconciled.data.reconciled_through === null && onIt.every((i) => /^[te]:/.test(i.id)), unreconciled);
+  const newest = await or.call("get_reconciliation", { account_code: "1010", through: "2025-12-31", limit: 1 });
+  check("a limit gives the newest, and says there are more", newest.ok && newest.data.unreconciled.length === 1 && newest.data.unreconciled[0].id === onIt[onIt.length - 1].id && /earlier/.test(newest.data.note), newest);
   const isOff = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, not_on_statement: [onIt[0].id] });
   check("reconcile_statement says how far off it is, and leaves it under way", isOff.ok && isOff.data.finished === false && Math.abs(isOff.data.difference - onIt[0].amount) < 0.005 && isOff.data.ticked === onIt.length - 1, isOff);
   const isDone = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, on_statement: onIt.map((i) => i.id) });

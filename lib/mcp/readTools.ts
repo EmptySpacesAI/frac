@@ -114,7 +114,7 @@ const asOfInput = {
 /** `now`: the company's wall clock, so "today" is the company's (R-M17). */
 const asOfDate = (value: string | undefined, now: Date): Date => endOfDay(value ? parseDay(value) : now);
 
-/** Unreconciled items in one answer: a busy month, and not a first statement's years. */
+/** Unreconciled items in one answer. An earlier `through` reaches the ones before. */
 const MAX_ITEMS = 300;
 
 // Model APIs cap an image at 5 MB of base64, which is a third bigger than the
@@ -951,6 +951,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       input: {
         account_code: AccountCode.optional().describe("One bank or card account, by code, with its items."),
         through: Day().optional().describe("With account_code: items up to this day, the statement's last. Defaults to today."),
+        limit: z.number().int().min(1).max(MAX_ITEMS).optional().describe(`With account_code: how many items, the newest. Default 100, at most ${MAX_ITEMS}.`),
       },
       kind: "read",
     },
@@ -984,11 +985,11 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       if (!args.account_code) return { accounts };
       const { account } = wanted[0];
       const items = await unreconciledItems(db, account, args.through ? parseDay(args.through) : await companyToday(db));
-      const shown = items.slice(0, MAX_ITEMS);
+      const shown = items.slice(-(args.limit ?? 100));
       return {
         ...accounts[0],
         unreconciled: shown.map((i) => ({ id: i.key, date: day(i.date), description: i.description, amount: Number(plainMoney(i.amountCents, account.currency)), ...(i.ticked ? { ticked: true } : {}) })),
-        ...(items.length > shown.length ? { note: `The ${shown.length} oldest of ${items.length}. Ask for an earlier \`through\`, or use not_on_statement, which takes the rest as ticked.` } : {}),
+        ...(items.length > shown.length ? { note: `The ${shown.length} newest of ${items.length}. For the ones before them ask again with an earlier \`through\`. reconcile_statement with not_on_statement ticks those not listed here too.` } : {}),
       };
     }
   );

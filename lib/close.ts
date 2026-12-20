@@ -9,7 +9,7 @@ import { formatUSD } from "@/lib/money";
 import { endOfDay, formatDate, startOfDay, toInputDate } from "@/lib/period";
 import { companyToday } from "@/lib/companyClock";
 import { reconciliation, OPENING_BALANCE_CODE } from "@/lib/reconcile";
-import { statementStandings } from "@/lib/statements";
+import { statementDue, statementStandings } from "@/lib/statements";
 import { needsReview } from "@/lib/transactions";
 import { manualTwins } from "@/lib/duplicates";
 import { DUE_TO_FOUNDERS_CODE } from "@/lib/categorize/decide";
@@ -136,7 +136,7 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
   // check above, and nobody is sent to do paperwork they never started.
   const reconciled = statements.filter((s) => s.finished.length > 0 && !s.account.isArchived);
   const changed = reconciled.filter((s) => s.changed.length > 0);
-  const behind = reconciled.filter((s) => s.finished[0].endDate < startOfDay(through));
+  const behind = reconciled.filter((s) => statementDue(s.finished[0].endDate, through));
   if (reconciled.length > 0) {
     checks.push({
       id: "statements",
@@ -144,7 +144,7 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
       status: changed.length + behind.length === 0 ? "ok" : "todo",
       detail:
         changed.length + behind.length === 0
-          ? `${reconciled.map((s) => s.account.name).join(", ")}: reconciled through ${formatDate(to)} or later.`
+          ? `Nothing changed since: ${reconciled.map((s) => `${s.account.name} through ${formatDate(s.finished[0].endDate)}`).join(", ")}.`
           : [
               ...changed.map((s) => `${s.account.name} has ${s.changed.length} ${s.changed.length === 1 ? "item" : "items"} changed after being reconciled.`),
               ...behind.map((s) => `${s.account.name} is reconciled through ${formatDate(s.finished[0].endDate)} only.`),

@@ -10,6 +10,7 @@ import { CARD_CHARGE_SOURCES } from "@/lib/feedSigns";
 import { Refused, fail, type Result } from "@/lib/result";
 import { moveDocuments } from "@/lib/documents";
 import { statementLines } from "@/lib/statementLines";
+import { moveTick, transactionItem } from "@/lib/statements";
 
 // A transfer between two of the company's own accounts arrives as two
 // transactions: an outflow in one feed, an inflow in another. Unpaired, the
@@ -385,6 +386,12 @@ export async function pairTransfer(
       // transfer is on no P&L, and unmatching must give each half back its own.
       await tx.transaction.update({ where: { id: mirror.id }, data: { journalEntryId: null } });
       await moveDocuments(tx, mirror.id, primary.id);
+      // A half that was filed onto the other bank was that bank's item on its
+      // statement; the bank's own row is now.
+      if (inflowBank.accountId !== outflowBank.accountId) {
+        await moveTick(tx, transactionItem(outflow.id), transactionItem(inflow.id), inflowBank.accountId);
+        await moveTick(tx, transactionItem(inflow.id), transactionItem(outflow.id), outflowBank.accountId);
+      }
       await tx.journalEntry.delete({ where: { id: mirrorEntryId } });
     });
     return { ok: true };

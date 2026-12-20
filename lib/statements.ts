@@ -56,6 +56,9 @@ export function nextStatementEnd(last: Date | null, today: Date): Date {
   return next > today ? today : next;
 }
 
+/** Whether a statement after the one that ended on `last` was out by then: nobody can reconcile a month that isn't over. */
+export const statementDue = (last: Date, by: Date): boolean => monthOn(last, 1) <= startOfDay(by);
+
 /** The last day before a statement likely starts. */
 export const dayBeforeStatement = (end: Date): Date => monthOn(end, -1);
 
@@ -74,9 +77,11 @@ export type StatementItem = {
  * statement lists what settled. Nor is an entry that moves nothing in the
  * account's own currency, like a rate difference booked in dollars alone.
  *
- * An entry's transaction is the one that points at it; for a matched transfer
- * that is one of two, and the other is this account's when the money went the
- * other way here (lib/transfers.ts pairs an outflow with an inflow).
+ * An entry's transaction is the one that points at it. A matched transfer has
+ * two, the second with no entry of its own: what it debits is the half that
+ * came in, what it credits the half that went out (lib/transfers.ts). Both can
+ * be on this account, when two accounts at one bank share it, and are two
+ * items then: the bank has two rows.
  */
 function itemsSql(a: StatementAccount): Prisma.Sql {
   const inOut =
@@ -86,9 +91,13 @@ function itemsSql(a: StatementAccount): Prisma.Sql {
                         THEN COALESCE(jl."nativeDebitCents", 0) - COALESCE(jl."nativeCreditCents", 0) ELSE 0 END)`;
   return Prisma.sql`
     side AS (
-      SELECT jl."journalEntryId" AS "entryId", ${inOut} AS "netIn"
-      FROM "JournalLine" jl WHERE jl."accountId" = ${a.id}
-      GROUP BY 1 HAVING ${inOut} <> 0
+      SELECT jl."journalEntryId" AS "entryId", own."id" AS "ownId", own."transferPairId",
+             CASE WHEN own."transferPairId" IS NOT NULL THEN sign(jl."debitCents" - jl."creditCents") END AS "way",
+             ${inOut} AS "netIn"
+      FROM "JournalLine" jl
+      LEFT JOIN "Transaction" own ON own."journalEntryId" = jl."journalEntryId"
+      WHERE jl."accountId" = ${a.id} AND own."isPending" IS NOT TRUE
+      GROUP BY 1, 2, 3, 4 HAVING ${inOut} <> 0
     ),
     item AS (
       SELECT CASE WHEN t."id" IS NULL THEN 'e:' || je."id" ELSE 't:' || t."id" END AS "key",
@@ -98,32 +107,50 @@ function itemsSql(a: StatementAccount): Prisma.Sql {
              je."id" AS "entryId"
       FROM side
       JOIN "JournalEntry" je ON je."id" = side."entryId"
-      LEFT JOIN "Transaction" own ON own."journalEntryId" = je."id"
-      LEFT JOIN "Transaction" half ON half."transferPairId" = own."transferPairId" AND half."id" <> own."id"
-        AND sign(own."amountCents") <> sign(side."netIn")
-      LEFT JOIN "Transaction" t ON t."id" = COALESCE(half."id", own."id")
-      WHERE own."id" IS NULL OR NOT own."isPending"
+      LEFT JOIN "Transaction" half ON half."transferPairId" = side."transferPairId" AND sign(half."amountCents") = side."way"
+      LEFT JOIN "Transaction" t ON t."id" = COALESCE(half."id", side."ownId")
+      -- A pending charge declined after its month was closed keeps its entry,
+      -- and a reversal takes it off: neither was ever on a statement.
+      WHERE NOT EXISTS (SELECT 1 FROM "Transaction" p WHERE p."journalEntryId" = je."reversesId" AND p."isPending")
     )`;
 }
 
-type ItemRow = { key: string; date: Date; description: string; amountCents: bigint; entryId: string };
-const asItem = (r: ItemRow): StatementItem => ({ key: r.key, date: r.date, description: r.description, amountCents: Number(r.amountCents), entryId: r.entryId });
-
-/** What could be on this statement, oldest first: everything through its end date that no finished one has. */
-async function openItems(db: TenantDb, a: StatementAccount, rec: { endDate: Date }): Promise<Array<StatementItem & { ticked: boolean }>> {
-  const rows = await db.$queryRaw<Array<ItemRow & { ticked: boolean }>>`
-    WITH ${itemsSql(a)}
-    SELECT item.*, sl."itemKey" IS NOT NULL AS "ticked"
-    FROM item
-    LEFT JOIN "StatementLine" sl ON sl."accountId" = ${a.id} AND sl."itemKey" = item."key"
-    LEFT JOIN "StatementReconciliation" r ON r."id" = sl."reconciliationId"
-    WHERE item."date" < ${dayAfter(rec.endDate)} AND (sl."itemKey" IS NULL OR r."finishedAt" IS NULL)
-    ORDER BY item."date", item."key"`;
-  return rows.map((r) => ({ ...asItem(r), ticked: r.ticked }));
+/** Everything on the account that a statement could have, oldest first. */
+async function itemsOn(db: TenantDb, a: StatementAccount): Promise<StatementItem[]> {
+  const rows = await db.$queryRaw<Array<Omit<StatementItem, "amountCents"> & { amountCents: bigint }>>`
+    WITH ${itemsSql(a)} SELECT * FROM item ORDER BY "date", "key"`;
+  return rows.map((r) => ({ ...r, amountCents: Number(r.amountCents) }));
 }
 
+type Tick = { key: string; description: string; date: Date; amountCents: number; statement: { endDate: Date; finished: boolean } };
+
+/**
+ * Every tick on the account. Matched to its items here, not in the query:
+ * Postgres has no statistics for ticks made a moment ago, took years of them
+ * for one, and went through every item again for each.
+ */
+async function ticksOn(db: TenantDb, a: StatementAccount): Promise<Map<string, Tick>> {
+  const recs = await db.statementReconciliation.findMany({ where: { accountId: a.id }, select: { id: true, endDate: true, finishedAt: true } });
+  const lines = await db.statementLine.findMany({ where: { accountId: a.id }, orderBy: [{ date: "asc" }, { itemKey: "asc" }] });
+  const byId = new Map(recs.map((r) => [r.id, { endDate: r.endDate, finished: r.finishedAt !== null }]));
+  return new Map(
+    lines.flatMap((l) => {
+      const statement = byId.get(l.reconciliationId);
+      return statement ? [[l.itemKey, { key: l.itemKey, description: l.description, date: l.date, amountCents: l.amountCents, statement }] as const] : [];
+    })
+  );
+}
+
+/** What could be on a statement that ends on `endDate`: everything through it that no finished one has. */
+function leftThrough(items: StatementItem[], ticks: Map<string, Tick>, endDate: Date): Array<StatementItem & { ticked: boolean }> {
+  const end = dayAfter(endDate);
+  return items.filter((i) => i.date < end && !ticks.get(i.key)?.statement.finished).map((i) => ({ ...i, ticked: ticks.has(i.key) }));
+}
+
+const openItems = async (db: TenantDb, a: StatementAccount, endDate: Date) => leftThrough(await itemsOn(db, a), await ticksOn(db, a), endDate);
+
 /** The account's items through a day that no finished statement has, oldest first. */
-export const unreconciledItems = (db: TenantDb, account: StatementAccount, through: Date) => openItems(db, account, { endDate: through });
+export const unreconciledItems = openItems;
 
 const dayAfter = (d: Date) => addDays(startOfDay(d), 1);
 
@@ -139,27 +166,13 @@ export type ChangedItem = {
 };
 
 /** What finished statements ticked that the books no longer say: gone, another amount, or dated after the statement. */
-async function changedSince(db: TenantDb, a: StatementAccount): Promise<ChangedItem[]> {
-  const rows = await db.$queryRaw<
-    Array<{ key: string; description: string; date: Date; amountCents: bigint; statement: Date; nowCents: bigint | null; nowDate: Date | null; entryId: string | null }>
-  >`
-    WITH ${itemsSql(a)}
-    SELECT sl."itemKey" AS "key", sl."description", sl."date", sl."amountCents", r."endDate" AS "statement",
-           item."amountCents" AS "nowCents", item."date" AS "nowDate", item."entryId"
-    FROM "StatementLine" sl
-    JOIN "StatementReconciliation" r ON r."id" = sl."reconciliationId" AND r."finishedAt" IS NOT NULL
-    LEFT JOIN item ON item."key" = sl."itemKey"
-    WHERE sl."accountId" = ${a.id}
-      AND (item."key" IS NULL OR item."amountCents" <> sl."amountCents" OR item."date" >= r."endDate" + INTERVAL '1 day')
-    ORDER BY sl."date", sl."itemKey"`;
-  return rows.map((r) => ({
-    key: r.key,
-    description: r.description,
-    date: r.date,
-    amountCents: Number(r.amountCents),
-    statement: r.statement,
-    now: r.entryId === null ? null : { amountCents: Number(r.nowCents), date: r.nowDate!, entryId: r.entryId },
-  }));
+function changedSince(items: StatementItem[], ticks: Map<string, Tick>): ChangedItem[] {
+  const byKey = new Map(items.map((i) => [i.key, i]));
+  return [...ticks.values()].flatMap((t) => {
+    const now = byKey.get(t.key);
+    if (!t.statement.finished || (now && now.amountCents === t.amountCents && now.date < dayAfter(t.statement.endDate))) return [];
+    return [{ key: t.key, description: t.description, date: t.date, amountCents: t.amountCents, statement: t.statement.endDate, now: now ? { amountCents: now.amountCents, date: now.date, entryId: now.entryId } : null }];
+  });
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────
@@ -200,7 +213,7 @@ export async function statementStandings(db: TenantDb): Promise<StatementStandin
       account,
       open: open ? { id: open.id, endDate: open.endDate, endingCents: open.endingCents } : null,
       finished,
-      changed: finished.length > 0 ? await changedSince(db, account) : [],
+      changed: finished.length > 0 ? changedSince(await itemsOn(db, account), await ticksOn(db, account)) : [],
     });
   }
   return out;
@@ -229,19 +242,21 @@ export async function statementWork(db: TenantDb, id: string): Promise<Statement
   const rec = await db.statementReconciliation.findUnique({ where: { id }, include: { account: { select: ACCOUNT_SELECT } } });
   const account = rec && asStatementAccount(rec.account);
   if (!rec || !account) return null;
-  const [previous, changed, items] = await Promise.all([
+  const [previous, onAccount, ticks, onIt] = await Promise.all([
     db.statementReconciliation.findFirst({
       where: { accountId: account.id, finishedAt: { not: null }, endDate: { lt: rec.endDate } },
       orderBy: { endDate: "desc" },
       select: { endDate: true },
     }),
-    changedSince(db, account),
+    itemsOn(db, account),
+    ticksOn(db, account),
     rec.finishedAt
       ? db.statementLine
           .findMany({ where: { reconciliationId: id }, orderBy: [{ date: "asc" }, { itemKey: "asc" }] })
           .then((ls) => ls.map((l) => ({ key: l.itemKey, date: l.date, description: l.description, amountCents: l.amountCents, entryId: "", ticked: true })))
-      : openItems(db, account, rec),
+      : null,
   ]);
+  const items = onIt ?? leftThrough(onAccount, ticks, rec.endDate);
   const tickedCents = items.reduce((s, i) => s + (i.ticked ? i.amountCents : 0), 0);
   return {
     id,
@@ -254,15 +269,18 @@ export async function statementWork(db: TenantDb, id: string): Promise<Statement
     items,
     tickedCents,
     differenceCents: rec.endingCents - rec.openingCents - tickedCents,
-    changed,
+    changed: changedSince(onAccount, ticks),
   };
 }
 
 // ── Doing it ────────────────────────────────────────────────────────────────
 
-/** The account's row held until the transaction ends: one change at a time to its statements. */
+// An account's first statement has every year before it on it.
+const WRITE_WAIT = { maxWait: 10_000, timeout: 30_000 };
+
+/** The account's row held until the transaction ends: one change at a time to its statements. NO KEY: a sync booking to it doesn't wait. */
 async function holdAccount(tx: TenantDb, accountId: string): Promise<StatementAccount> {
-  await tx.$queryRaw`SELECT 1 FROM "Account" WHERE "id" = ${accountId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT 1 FROM "Account" WHERE "id" = ${accountId} FOR NO KEY UPDATE`;
   const row = await tx.account.findUnique({ where: { id: accountId }, select: ACCOUNT_SELECT });
   const account = row && asStatementAccount(row);
   if (!account) throw new Refused("Only a bank or card account has statements to reconcile.");
@@ -365,9 +383,9 @@ export async function tickItems(db: WorkspaceDb, id: string, t: Ticks & { only?:
       const on = new Set(t.on);
       const except = new Set(t.except);
       const until = t.through && dayAfter(t.through);
-      const items = (await openItems(tx, account, rec)).filter((i) => !i.ticked && !except.has(i.key) && (on.has(i.key) || (until && i.date < until)));
+      const items = (await openItems(tx, account, rec.endDate)).filter((i) => !i.ticked && !except.has(i.key) && (on.has(i.key) || (until && i.date < until)));
       await keepLines(tx, id, account.id, items);
-    });
+    }, WRITE_WAIT);
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -392,7 +410,7 @@ export async function finishStatement(db: WorkspaceDb, id: string): Promise<Resu
   try {
     await db.$tx(async (tx) => {
       const { account, rec } = await hold(tx, id, "open");
-      const ticked = (await openItems(tx, account, rec)).filter((i) => i.ticked);
+      const ticked = (await openItems(tx, account, rec.endDate)).filter((i) => i.ticked);
       const difference = rec.endingCents - rec.openingCents - ticked.reduce((s, i) => s + i.amountCents, 0);
       if (difference !== 0) {
         throw new Refused(`It is ${formatMoney(Math.abs(difference), account.currency)} off the statement. It can be finished when the difference is zero.`);
@@ -400,7 +418,7 @@ export async function finishStatement(db: WorkspaceDb, id: string): Promise<Resu
       await tx.statementLine.deleteMany({ where: { reconciliationId: id } });
       await keepLines(tx, id, account.id, ticked);
       await tx.statementReconciliation.update({ where: { id }, data: { finishedAt: new Date() } });
-    });
+    }, WRITE_WAIT);
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -439,16 +457,30 @@ export async function discardStatement(db: WorkspaceDb, id: string): Promise<Res
   }
 }
 
+export const transactionItem = (id: string) => `t:${id}`;
+export const entryItem = (id: string) => `e:${id}`;
+
 /**
- * Hands one transaction's ticks to the row that takes its place, inside the
- * caller's transaction (lib/duplicates.ts). Where both were ticked, the old
- * row's stays behind: it was on the statement twice in these books and once at
- * the bank, which changedSince then says.
+ * Hands an item's tick to the one that takes its place, on one account or on
+ * every one, inside the transaction that replaces it: a typed payment merged
+ * into the bank's copy, a row filed onto a bank that then matches that bank's
+ * own, a correction folded into its line. Where both are ticked, the finished
+ * statement's tick is the one kept. With both on finished ones, the old stays
+ * behind: the books had it twice where the bank had it once, and changedSince
+ * then says so.
  */
-export async function moveTicks(tx: TenantDb, fromId: string, toId: string): Promise<void> {
-  const [from, to] = [`t:${fromId}`, `t:${toId}`];
-  const there = await tx.statementLine.findMany({ where: { itemKey: to }, select: { accountId: true } });
-  await tx.statementLine.updateMany({ where: { itemKey: from, accountId: { notIn: there.map((l) => l.accountId) } }, data: { itemKey: to } });
+export async function moveTick(tx: TenantDb, from: string, to: string, accountId?: string): Promise<void> {
+  const ticks = await tx.statementLine.findMany({
+    where: { itemKey: { in: [from, to] }, accountId },
+    select: { accountId: true, itemKey: true, reconciliation: { select: { finishedAt: true } } },
+  });
+  for (const old of ticks.filter((t) => t.itemKey === from)) {
+    const there = ticks.find((t) => t.itemKey === to && t.accountId === old.accountId);
+    if (there?.reconciliation.finishedAt && old.reconciliation.finishedAt) continue;
+    // One of the two goes: the one on the statement under way.
+    if (there) await tx.statementLine.deleteMany({ where: { accountId: old.accountId, itemKey: there.reconciliation.finishedAt ? from : to } });
+    if (!there?.reconciliation.finishedAt) await tx.statementLine.updateMany({ where: { accountId: old.accountId, itemKey: from }, data: { itemKey: to } });
+  }
 }
 
 /** "First Bank, Nov 30, 2026" for Activity. */

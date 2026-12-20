@@ -21,13 +21,17 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
 
 async function pure() {
   console.log("\n— dates and the migration —");
-  const { dayBeforeStatement, nextStatementEnd } = await import("@/lib/statements");
+  const { dayBeforeStatement, nextStatementEnd, statementDue } = await import("@/lib/statements");
   const next = (last: string | null, today: string) => iso(nextStatementEnd(last ? on(last) : null, on(today)));
   check("the first statement offered is the last month that is over", next(null, "2026-12-20") === "2026-11-30" && next(null, "2026-01-05") === "2025-12-31");
   check("a month's last day is followed by the next one's last", next("2026-01-31", "2026-12-20") === "2026-02-28" && next("2026-02-28", "2026-12-20") === "2026-03-31");
   check("one that ends mid-month keeps its day, or the month's last if it has no such day", next("2026-03-12", "2026-12-20") === "2026-04-12" && next("2026-01-30", "2026-12-20") === "2026-02-28");
   check("never a day to come", next("2026-11-30", "2026-12-20") === "2026-12-20");
   check("a statement starts after the one before it ended", iso(dayBeforeStatement(on("2026-11-30"))) === "2026-10-31" && iso(dayBeforeStatement(on("2026-11-12"))) === "2026-10-12");
+  check(
+    "one is due a month on from the last, and not while that month is running",
+    !statementDue(on("2026-11-30"), on("2026-12-30")) && statementDue(on("2026-11-30"), on("2026-12-31")) && !statementDue(on("2026-12-12"), on("2026-12-31"))
+  );
   const sql = readFileSync(join(__dirname, "../prisma/migrations/20261220200000_statement_reconciliation/migration.sql"), "utf8");
   check("both tables have their policy, and the lock wait is bounded", (sql.match(/ENABLE ROW LEVEL SECURITY/g) ?? []).length === 2 && (sql.match(/CREATE POLICY/g) ?? []).length === 2 && /SET lock_timeout/.test(sql));
 }
@@ -202,6 +206,91 @@ async function withDatabase() {
     w = await work(euroMay);
     check("a foreign account is in its own money, without what moved in dollars alone", w.account.currency === "EUR" && w.items.map((i) => i.amountCents).join() === "10000", w.items);
     check("an income account has no statement", refused(await st.startStatement(db, { accountId: sales.id, endDate: on("2026-05-31"), endingCents: 0 }), /bank or card account/));
+
+    console.log("\n— what takes an item's place —");
+    const finish = async (accountId: string, end: string) => {
+      const open = must(await st.startStatement(db, { accountId, endDate: on(end), endingCents: 0 })).id;
+      must(await st.tickItems(db, open, { through: on(end) }));
+      const now = await work(open);
+      must(await st.editStatement(db, open, { endDate: on(end), endingCents: now.openingCents + now.tickedCents }));
+      must(await st.finishStatement(db, open));
+      return open;
+    };
+    const changedOn = async (accountId: string) => (await standing(accountId))?.changed ?? [];
+
+    // Two accounts at one bank, one ledger account.
+    const shared = await bank("1103", "Shared Example");
+    const half = async (providerAccountId: string, date: string, cents: number) => {
+      const r = await row(date, cents < 0 ? "TO SAVINGS" : "FROM CHECKING", cents, shared);
+      await db.transaction.update({ where: { id: r.id }, data: { providerAccountId } });
+      return r;
+    };
+    const [left, came] = [await half("checking", "2026-04-30", -10_000), await half("savings", "2026-05-02", 10_000)];
+    const sharedApr = await finish(shared.id, "2026-04-30");
+    must(await pairTransfer(db, left.id, came.id));
+    const sharedMay = must(await st.startStatement(db, { accountId: shared.id, endDate: on("2026-05-31"), endingCents: 0 })).id;
+    w = await work(sharedMay);
+    check("a transfer between two accounts that share one here stays two rows", (await work(sharedApr)).changed.length === 0 && w.items.map((i) => `${i.key} ${i.amountCents}`).join() === `${came.key} 10000`, w);
+
+    // A sweep filed onto the other bank, whose own row arrives later.
+    const vault = await bank("1104", "Vault Example");
+    const sweep = await row("2026-05-20", "SWEEP TO VAULT", -50_000);
+    const sweepLines = await db.journalLine.findMany({ where: { journalEntry: { transaction: { id: sweep.id } } } });
+    must(await recategorizeLine(db, sweepLines.find((l) => l.accountId !== first.id)!.id, vault.id));
+    const vaultMay = await finish(vault.id, "2026-05-31");
+    const arrived = await row("2026-05-21", "SWEEP RECEIVED", 50_000, vault);
+    must(await pairTransfer(db, sweep.id, arrived.id));
+    check("a row filed onto a bank hands its tick to that bank's own", (await changedOn(vault.id)).length === 0 && (await work(vaultMay)).items.map((i) => i.key).join() === arrived.key, await changedOn(vault.id));
+
+    // The bank's copy of a payment already reconciled, ticked on the next statement.
+    const dup = await bank("1105", "Twice Example");
+    const hand = must(await addTransaction(db, { direction: "OUT", date: on("2026-04-28"), description: "Courier", amountCents: 2_500, fundsAccountId: dup.id, categoryAccountId: software.id }));
+    const dupApr = await finish(dup.id, "2026-04-30");
+    const copy = await row("2026-04-30", "COURIER CO", -2_500, dup);
+    const dupMay = must(await st.startStatement(db, { accountId: dup.id, endDate: on("2026-05-31"), endingCents: -2_500 })).id;
+    must(await st.tickItems(db, dupMay, { on: [copy.key] }));
+    must(await mergeManualIntoFeed(db, hand.id));
+    check("a merge keeps the finished statement's tick over the one under way", (await changedOn(dup.id)).length === 0 && (await work(dupApr)).items.map((i) => i.key).join() === copy.key && (await work(dupMay)).items.length === 0, [await changedOn(dup.id), await work(dupMay)]);
+
+    // Declined after its month was closed: hidden, its entry kept and reversed.
+    const { bookReversal } = await import("@/lib/journalEdits");
+    await charge("brex_card_pending_s3", "2026-05-04", 8_000, true);
+    const declined = await db.transaction.findFirstOrThrow({ where: { externalId: "brex_card_pending_s3" }, include: { journalEntry: { include: { lines: true } } } });
+    await db.$tx(async (tx) => {
+      await bookReversal(tx, declined.journalEntry!, on("2026-06-02"));
+      await tx.transaction.update({ where: { id: declined.id }, data: { isIgnored: true } });
+    });
+    check("a pending charge that was declined leaves nothing to tick", (await st.unreconciledItems(db, (await standing(card.id)).account, on("2026-06-30"))).length === 0, await st.unreconciledItems(db, (await standing(card.id)).account, on("2026-06-30")));
+
+    // A closed month's payment corrected onto the card, then the books reopened.
+    const { reclassifyLine } = await import("@/lib/journalEdits");
+    const paydown = await row("2026-05-25", "CARD PAYMENT", -1_500, second);
+    await setBooksLock(db, on("2026-05-31"));
+    const paydownLine = await db.journalLine.findFirstOrThrow({ where: { journalEntry: { transaction: { id: paydown.id } }, accountId: { not: second.id } } });
+    must(await reclassifyLine(db, paydownLine.id, card.id));
+    const correction = (await st.unreconciledItems(db, (await standing(card.id)).account, new Date()))[0];
+    const cardNow = await finish(card.id, iso(new Date()));
+    await setBooksLock(db, null);
+    check("a correction folded into its line hands its tick over", correction?.key.startsWith("e:") && (await changedOn(card.id)).length === 0 && (await work(cardNow)).items.map((i) => i.key).join() === paydown.key, [correction, await changedOn(card.id)]);
+
+    // A first statement with years behind it.
+    const old = await bank("1106", "Years Example");
+    const many = 20_000;
+    await db.journalEntry.createMany({ data: Array.from({ length: many }, (_, i) => ({ id: `${ws.id}-y${i}`, date: new Date(on("2015-01-01").getTime() + (i % 3650) * 86_400_000), memo: `Old row ${i}` })) });
+    for (let i = 0; i < many; i += 4_000) {
+      const part = Array.from({ length: 4_000 }, (_, k) => `${ws.id}-y${i + k}`);
+      await db.journalLine.createMany({ data: part.flatMap((journalEntryId) => [{ journalEntryId, accountId: old.id, debitCents: 100, creditCents: 0 }, { journalEntryId, accountId: sales.id, debitCents: 0, creditCents: 100 }]) });
+    }
+    // As autovacuum does within a minute of an import. Not the ticks, made a
+    // moment before they are read: matching those in SQL took minutes here.
+    const { PrismaClient } = await import("@prisma/client");
+    const owner = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+    await owner.$executeRawUnsafe('ANALYZE "JournalEntry", "JournalLine"');
+    await owner.$disconnect();
+    const years = Date.now();
+    const oldId = await finish(old.id, "2026-05-31");
+    console.log(`       ${many} rows ticked and finished in ${Date.now() - years} ms`);
+    check("years of rows can be ticked and finished at once", (await standing(old.id)).finished[0].items === many && (await work(oldId)).tickedCents === many * 100);
 
     console.log("\n— two at once —");
     must(await st.tickItems(db, euroMay, { through: on("2026-05-31") }));
