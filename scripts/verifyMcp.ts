@@ -426,6 +426,10 @@ async function main() {
     month?.money_in === figures.monthIncomeTotal / 100 && month?.money_out === figures.monthExpenseTotal / 100 && month?.profit === (figures.monthIncomeTotal - figures.monthExpenseTotal) / 100,
     month
   );
+  const tax = await or.call("get_tax_report", { year: 2025 });
+  check("get_tax_report adds up to the same net income, with what to check", tax.ok && tax.data.net_income === pnlLib.netIncome / 100 && tax.data.notes.length > 0, tax);
+  const taxAhead = await or.call("get_tax_report", { year: 2099 });
+  check("…and a year that hasn't begun is refused", !taxAhead.ok, taxAhead);
   check("P&L net income agrees", pnl.ok && pnl.data.net_income === pnlLib.netIncome / 100, pnl);
   check("P&L lists the categorised expense", pnl.ok && pnl.data.expenses.some((r: { code: string; amount: number }) => r.code === "5100" && r.amount === 200), pnl);
   const closeOut = await or.call("get_close_checklist", { through: "2025-04-30" });

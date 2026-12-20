@@ -1,10 +1,11 @@
 import Link from "next/link";
-import { fiscalYearDays, fiscalYearLabel, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
+import { fiscalYearChoice, fiscalYearDays, fiscalYearLabel, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { Download } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
+import YearNav from "@/components/YearNav";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { FORM_1099_THRESHOLD_CENTS, paymentsByPayee, yearEnd } from "@/lib/reports";
 import { closeChecks } from "@/lib/close";
@@ -35,23 +36,14 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const { db, workspace, role } = await requireWorkspace();
   const sp = single(await searchParams);
   // The company's clock: which year is this one, and its today (R-M17).
-  // The company's fiscal years, each named for the calendar year it ends in
-  // (lib/fiscalYear.ts). The years the books cover, from the first entry's to
-  // this one (to date), most recent six; default to the last full one, or
-  // this year for a company that began in it (A6-27).
+  // Its fiscal years are each named for the calendar year they end in
+  // (lib/fiscalYear.ts → fiscalYearChoice).
   const [now, fiscalStart, first] = await Promise.all([
     companyNow(db),
     fiscalStartMonth(db),
     db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),
   ]);
-  const current = fiscalYearOf(now, fiscalStart);
-  const firstYear = Math.min(Math.max(first ? fiscalYearOf(first.date, fiscalStart) : current - 1, 2000), current);
-  const latest = Math.max(current - 1, firstYear);
-  // A whole year the books cover, or the default: "2025.5" from the address
-  // bar was a year of its own, with dates no calendar has.
-  const asked = Number(sp.year);
-  const year = Number.isInteger(asked) && asked >= firstYear && asked <= current ? asked : latest;
-  const years = Array.from({ length: current - firstYear + 1 }, (_, i) => current - i).slice(0, 6);
+  const { year, years, current } = fiscalYearChoice(sp.year, now, first?.date ?? null, fiscalStart);
   const toDate = year === current;
 
   // This year's checklist and its residuals run through the company's today,
@@ -80,6 +72,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   const ws = `ws=${workspace.id}`;
   const files: Array<{ report: ExportReport; query: string; detail: string }> = [
     { report: "pnl", query: `${range}&${ws}`, detail: toDate ? `${formatDate(from)} to today` : `${formatDate(from)} – ${formatDate(to)}` },
+    { report: "tax", query: `${range}&${ws}`, detail: `Income and expenses by tax form line, ${yearName}` },
     { report: "pnl-by-month", query: `${range}&${ws}`, detail: `A column per month, ${yearName}` },
     { report: "balance-sheet", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of ${formatDate(to)}` },
     { report: "trial-balance", query: `${asOf}&${ws}`, detail: toDate ? "As of today" : `As of ${formatDate(to)}` },
@@ -97,27 +90,7 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
         title="Year-end"
         subtitle={`${workspace.name} · ${yearName}${fiscalStart === 1 ? "" : ` · ${formatDate(from)} – ${formatDate(to)}`}`}
         actions={
-          <nav aria-label="Year" className="inline-flex rounded-md border">
-            {years.map((y) => (
-              <Button
-                key={y}
-                variant="ghost"
-                size="sm"
-                asChild
-                // Underlined as well as filled: the fill alone was 1.10:1 on the page (R-L88).
-                className={
-                  y === year
-                    ? "rounded-none bg-muted font-medium underline decoration-2 underline-offset-4 first:rounded-l-md last:rounded-r-md"
-                    : "rounded-none first:rounded-l-md last:rounded-r-md"
-                }
-              >
-                <Link href={`/reports/year-end?year=${y}`} aria-current={y === year ? "page" : undefined}>
-                  {fiscalYearLabel(y, fiscalStart)}
-                  {y === current ? " to date" : ""}
-                </Link>
-              </Button>
-            ))}
-          </nav>
+          <YearNav years={years} year={year} current={current} fiscalStart={fiscalStart} href={(y) => `/reports/year-end?year=${y}`} />
         }
       />
 

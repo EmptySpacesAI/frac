@@ -7,6 +7,7 @@
 // CI's `check`. The figures need a local database (CI's db-check has one).
 // Workspaces are deleted afterwards.
 import { changeRatio, comparedAs, comparisonsFor } from "@/lib/compare";
+import { fiscalYearChoice } from "@/lib/fiscalYear";
 import { resolvePeriod, toInputDate } from "@/lib/period";
 
 let pass = 0;
@@ -44,6 +45,15 @@ function comparisons() {
   const dates = resolvePeriod("2026-10-01", "2026-10-05", undefined, "ytd", new Date(2026, 9, 5));
   check("a link's dates keep the preset they came from, and nothing else is taken for one", dates.presetId === "month" && comparedAs(dates, "qtd").presetId === "qtd" && comparedAs(dates, "nonsense").presetId === "month" && comparedAs(dates, undefined).presetId === "month");
   check("a change is a share of what was, and says nothing from zero or from a loss", changeRatio(150, 100) === 0.5 && changeRatio(50, 100) === -0.5 && changeRatio(100, 0) === null && changeRatio(100, -50) === null);
+}
+
+function years() {
+  console.log("\n— the years a report can be opened for —");
+  const now = new Date(2026, 11, 19);
+  const c = (asked: string | undefined, first: string | null, start = 1) => fiscalYearChoice(asked, now, first ? on(first) : null, start);
+  check("the last full year unless another the books cover is asked for", c(undefined, "2023-05-01").year === 2025 && c("2024", "2023-05-01").year === 2024 && c("2021", "2023-05-01").year === 2025 && c("2025.5", "2023-05-01").year === 2025);
+  check("this year for a company that began in it, and six years at most", c(undefined, "2026-05-01").year === 2026 && c(undefined, "2010-01-01").years.join() === "2026,2025,2024,2023,2022,2021");
+  check("a July company is already in fiscal 2027", c(undefined, "2025-08-01", 7).current === 2027 && c(undefined, "2025-08-01", 7).year === 2026);
 }
 
 const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
@@ -117,6 +127,41 @@ async function withDatabase() {
     const unfiled = await overviewFigures(db, onDay);
     check("a deposit nobody has categorized is counted, and said to be", unfiled.monthIncomeTotal === 5_102_500 && unfiled.monthUncategorized.in === 5_000_000, unfiled.monthUncategorized);
     await db.journalEntry.delete({ where: { id: loan.id } });
+    console.log("\n— database: the tax report —");
+    const { taxReport, taxReportNotes } = await import("@/lib/taxReport");
+    const year = { from: on("2026-01-01"), to: endOfDay(on("2026-12-31")) };
+    await spend("2026-04-02", "5600", 10_001); // meals: an odd cent, so half has to round
+    await spend("2026-04-03", "6900", 7_500); // uncategorized: no tax line
+    await spend("2026-04-04", "5900", 1_500); // bank fees: "other", one line with…
+    await spend("2026-04-05", "5000", 2_500); // …software
+    const ownPay = await db.account.create({ data: { code: "5215", name: "Own pay", type: "EXPENSE", normalBalance: "DEBIT", taxLine: "owner_pay" } });
+    await createJournalEntry({ date: on("2026-04-06"), memo: "pay", lines: [{ accountId: ownPay.id, debitCents: 20_000 }, { accountId: bank.id, creditCents: 20_000 }] }, db);
+    const t = await taxReport(db, year.from, year.to);
+    const lineOf = (l: string) => t.lines.find((x) => x.line === l);
+    check("a sole proprietor's year is on Schedule C, down the form", t.form?.id === "SCHEDULE_C" && t.lines.map((l) => l.line).join() === "line 1,line 6,line 8,line 18,line 24b,line 27b", t.lines.map((l) => l.line));
+    check("accounts that share a line are added up on it", lineOf("line 27b")?.amountCents === 4_000 && lineOf("line 27b")?.categories[0].accounts.map((a) => a.code).join() === "5000,5900", lineOf("line 27b"));
+    check("the owner's own pay is on no line of Schedule C, and says so", t.offForm.length === 1 && t.offForm[0].category === "owner_pay" && t.offForm[0].amountCents === 20_000, t.offForm);
+    check("an account with no tax line is flagged, not dropped", t.unassigned.map((a) => a.code).join() === "6900", t.unassigned);
+    const signed = (rows: Array<{ kind: string; amountCents: number }>) => rows.reduce((s, r) => s + (r.kind === "INCOME" ? r.amountCents : -r.amountCents), 0);
+    const yearPnl = await profitAndLoss(db, year.from, year.to);
+    check("everything on the P&L is on the report once", t.netIncome === yearPnl.netIncome && signed([...t.lines, ...t.offForm, ...t.unassigned]) === yearPnl.netIncome, { t: t.netIncome, p: yearPnl.netIncome });
+    const notes = taxReportNotes(t, (c) => (c / 100).toFixed(2)).join("\n");
+    check("meals stay whole, with half of them only mentioned", lineOf("line 24b")?.amountCents === 10_001 && /Meals are 100\.01 here.*50\.01.*has not been applied/.test(notes), notes);
+    await earn("2026-04-07", "4900", 300); // where the feeds book interest
+    const withInterest = await taxReport(db, year.from, year.to);
+    check("interest the feeds put in Other Income is said to belong elsewhere", !taxReportNotes(t, String).some((n) => /4900/.test(n)) && taxReportNotes(withInterest, String).some((n) => /4900.*Schedule B/.test(n)));
+    await db.journalEntry.deleteMany({ where: { date: on("2026-04-07") } });
+    const taxCsv = await exportReport(db, SLUG, "tax", year);
+    check("the CSV has the line, the account, and the flagged account", taxCsv.csv.includes("Schedule C,line 8,Advertising,Expense,5700,") && taxCsv.csv.includes("No tax line set,,Expense,6900,") && taxCsv.csv.includes("Net income"), taxCsv.csv);
+    const older = await taxReport(db, on("2025-01-01"), endOfDay(on("2025-12-31")));
+    check("a year whose form isn't the one the lines were read from says to check", taxReportNotes(older, String).some((n) => /2026 Schedule C.*2025 form/.test(n)) && !taxReportNotes(t, String).some((n) => /Check them against it/.test(n)));
+    await db.workspaceSettings.updateMany({ data: { entityType: "C_CORP" } });
+    const corp = await taxReport(db, year.from, year.to);
+    check("the same books as a C corporation go on Form 1120, owner's pay included", corp.form?.id === "FORM_1120" && corp.offForm.length === 0 && corp.lines.find((l) => l.line === "line 12")?.amountCents === 20_000, corp.lines);
+    await db.workspaceSettings.updateMany({ data: { entityType: "NONPROFIT" } });
+    const charity = await taxReport(db, year.from, year.to);
+    check("a nonprofit has no form: grouped by kind, and told why", charity.form === null && charity.noForm === "nonprofit" && charity.netIncome === t.netIncome && charity.lines.every((l) => l.line === null && l.categories.length === 1), charity);
+    await db.workspaceSettings.updateMany({ data: { entityType: "SOLE_PROP" } });
     const all = await exportReport(db, SLUG, "pnl-compared", { from: new Date(2000, 0, 1), to: march.to, presetId: "all" }).then(() => "", (e: Error) => e.message);
     check("all time is refused in words", /nothing before it/.test(all), all);
   } finally {
@@ -126,6 +171,7 @@ async function withDatabase() {
 
 Promise.resolve()
   .then(comparisons)
+  .then(years)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

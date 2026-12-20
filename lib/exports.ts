@@ -4,6 +4,8 @@ import { fiscalStartMonth } from "@/lib/settings";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
 import { ACCOUNT_TYPES } from "@/lib/types";
 import { FAR_PAST, toInputDate, type PresetId } from "@/lib/period";
+import { taxReport, taxReportNotes } from "@/lib/taxReport";
+import { formatUSD } from "@/lib/money";
 import { changeRatio, profitAndLossCompared } from "@/lib/compare";
 import { sourceLabel } from "@/lib/types";
 import { plainMoney } from "@/lib/currency";
@@ -38,6 +40,7 @@ export type ExportReport =
   | "trial-balance"
   | "general-ledger"
   | "cash-flow"
+  | "tax"
   | "journal"
   | "payees";
 
@@ -49,6 +52,7 @@ const EXPORT_REPORTS: ExportReport[] = [
   "trial-balance",
   "general-ledger",
   "cash-flow",
+  "tax",
   "journal",
   "payees",
 ];
@@ -61,6 +65,7 @@ export const EXPORT_LABEL: Record<ExportReport, string> = {
   "trial-balance": "Trial balance",
   "general-ledger": "General ledger",
   "cash-flow": "Cash flow",
+  tax: "Tax report",
   journal: "Journal",
   payees: "Payments by payee",
 };
@@ -174,6 +179,23 @@ async function exportProfitAndLossCompared(db: TenantDb, slug: string, range: Ex
   line("Expense", "", "Total expense", r.totalExpense);
   line("", "", "Net income", r.netIncome);
   return { filename: name(slug, "profit-and-loss-compared", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), csv: toCsv(rows) };
+}
+
+/** The year by tax form line: one row per account, with its line and the line's total, then what a reader has to know. */
+async function exportTaxReport(db: TenantDb, slug: string, range: ExportRange): Promise<ExportFile> {
+  const r = await taxReport(db, range.from, range.to);
+  const rows: Cell[][] = [["Form", "Line", "Category", "Section", "Code", "Account", "Amount", "Line total"]];
+  const form = r.form?.short ?? "";
+  const section = (kind: "INCOME" | "EXPENSE") => (kind === "INCOME" ? "Income" : "Expense");
+  for (const l of r.lines)
+    for (const c of l.categories)
+      for (const a of c.accounts) rows.push([form, l.line ?? "", c.label, section(l.kind), a.code, a.name, dollars(a.amountCents), dollars(l.amountCents)]);
+  for (const c of r.offForm)
+    for (const a of c.accounts) rows.push([form, "Not on the form", c.label, section(c.kind), a.code, a.name, dollars(a.amountCents), ""]);
+  for (const a of r.unassigned) rows.push([form, "No tax line set", "", section(a.kind), a.code, a.name, dollars(a.amountCents), ""]);
+  rows.push(["", "", "", "", "", "Net income", dollars(r.netIncome), ""], []);
+  for (const n of taxReportNotes(r, formatUSD)) rows.push([`Note: ${n}`]);
+  return { filename: name(slug, "tax-report", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), csv: toCsv(rows) };
 }
 
 /** An export that can't be made as asked, and the sentence that says why. */
@@ -561,6 +583,8 @@ export async function exportReport(
       return exportProfitAndLoss(db, slug, range.from, range.to);
     case "pnl-by-month":
       return exportProfitAndLossByMonth(db, slug, range.from, range.to);
+    case "tax":
+      return exportTaxReport(db, slug, range);
     case "pnl-compared":
       return exportProfitAndLossCompared(db, slug, range);
     case "balance-sheet":

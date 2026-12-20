@@ -1,5 +1,5 @@
 import { BRAND } from "@/lib/brand";
-import { FISCAL_MONTHS, fiscalYearOf, fiscalYearStart, form1099Year } from "@/lib/fiscalYear";
+import { FISCAL_MONTHS, fiscalYearChoice, fiscalYearDays, fiscalYearOf, fiscalYearStart, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { ENTITY_TYPES, INDUSTRIES, taxFormOf } from "@/lib/companyProfile";
 import { TAX_FORMS, isTaxCategory, taxCategoryLabel } from "@/lib/taxForms";
@@ -40,7 +40,8 @@ import {
 import { Refused } from "@/lib/result";
 import { BASELINE_LABEL, NO_BANK, runwayFor, runwayScenarios, type Runway } from "@/lib/runway";
 import { monthlyFlow } from "@/lib/timeseries";
-import { toCents } from "@/lib/money";
+import { formatUSD, toCents } from "@/lib/money";
+import { taxReport, taxReportNotes } from "@/lib/taxReport";
 import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import { bankSyncState } from "@/lib/setup";
 import type { SyncTarget } from "@/lib/syncWorkspace";
@@ -689,6 +690,51 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           .filter((p) => p.totalCents >= FORM_1099_THRESHOLD_CENTS)
           .map((p) => ({ payee: p.payee, total: usd(p.totalCents), payments: p.payments })),
         books_closed_through: lock ? day(lock.through) : null,
+      };
+    }
+  );
+
+  tool(
+    "get_tax_report",
+    {
+      title: "Tax report",
+      status: ["Sorting the year by tax line…", "Tax report"],
+      description:
+        "One fiscal year's income and expenses by the line each goes on, on the company's own federal form (Schedule C, " +
+        "Form 1065, 1120-S or 1120): each line's total and the accounts in it, the categories that form has no place for, " +
+        "and the accounts with no tax line set (update_account's tax_line sets one). Adds up to the P&L's net income. " +
+        "It is the books sorted for a preparer, not a return: nothing is adjusted, and `notes` says what to check " +
+        "(the meals limit, the form's year). Pass the notes on with the figures. Defaults to the last year that has ended, " +
+        "or this year to date for a company whose books began in it.",
+      input: { year: z.number().int().min(2000).max(2100).optional().describe("The fiscal year, named for the calendar year it ends in.") },
+      kind: "read",
+    },
+    async ({ year }) => {
+      const fiscalStart = await fiscalStartMonth(db);
+      const now = await companyNow(db);
+      const first = await db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } });
+      // The page's own default: this year, for a company whose books began in it.
+      const { year: usual, current } = fiscalYearChoice(undefined, now, first?.date ?? null, fiscalStart);
+      const y = year ?? usual;
+      if (y > current) throw new Refused(`${y} hasn't started yet.`);
+      const days = fiscalYearDays(y, fiscalStart);
+      const to = endOfDay(y === current ? now : days.last);
+      const r = await taxReport(db, days.first, to);
+      const category = (c: (typeof r.lines)[number]["categories"][number]) => ({
+        category: c.label,
+        amount: usd(c.amountCents),
+        accounts: c.accounts.map(rowOut),
+        ...(c.note ? { note: c.note } : {}),
+      });
+      return {
+        year: y,
+        ...periodOut({ from: days.first, to }),
+        form: r.form ? r.form.name : null,
+        lines: r.lines.map((l) => ({ line: l.line, kind: l.kind.toLowerCase(), amount: usd(l.amountCents), categories: l.categories.map(category) })),
+        not_on_the_form: r.offForm.map((c) => ({ kind: c.kind.toLowerCase(), ...category(c) })),
+        no_tax_line: r.unassigned.map((a) => ({ kind: a.kind.toLowerCase(), ...rowOut(a) })),
+        net_income: usd(r.netIncome),
+        notes: taxReportNotes(r, formatUSD),
       };
     }
   );

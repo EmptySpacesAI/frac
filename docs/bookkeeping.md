@@ -140,6 +140,13 @@ chart from it; `pnpm run verify:company` holds all of it.
   (Schedule C, 1065 and 1120-S for 2026, 1120 for 2025). Edit it on the Chart of
   accounts. A sole-proprietor landlord files Schedule E, which isn't covered: the
   lines shown are Schedule C's.
+- **Tax report** (`/reports/tax`, `lib/taxReport.ts`, `get_tax_report`, the `tax` CSV and
+  the Year-end ZIP). A fiscal year's income and expenses added up by those lines, page 1
+  first and then Schedule K. What can't go on a line is listed rather than dropped — an
+  account with no tax line, a category the form has no place for (an owner's pay on
+  Schedule C) — so it always adds up to the P&L's net income. Nothing is adjusted: meals
+  stay whole with the 50% limit mentioned beside them, and when the year goes on a newer or
+  older revision than the one the lines were read from, the report says to check them.
 - **Changing it** adds the accounts the new chart has and renames ours where a
   person never renamed them: always for the accounts that mean the same on every
   chart (`2600`, `3000`, `3050`, `3900`, `4000`, `5210`, `5850`), which keep the
@@ -235,7 +242,7 @@ chart from it; `pnpm run verify:company` holds all of it.
 - **Exports.** Every statement page has "Export CSV" (`/api/export/<report>`,
   `lib/exports.ts` — the same `lib/reports.ts` functions the pages render, so the
   two can't disagree), and the Year-end page bundles a fiscal year's — profit &
-  loss (total and by month), balance sheet, trial balance, general ledger — for the
+  loss (total and by month), tax report, balance sheet, trial balance, general ledger — for the
   tax preparer, or all of them with every receipt from the year in one ZIP
   (`/api/export/year-end?year=`, streamed a file at a time through `lib/zip.ts`, a
   stored-not-compressed writer with no dependency). The P&L also has a **By month** view (`profitAndLossByMonth`, up to 24
