@@ -192,6 +192,7 @@ async function withDatabase() {
     check("Book says the books are closed", !inClosed.ok && /closed through Jun 30, 2026/.test(inClosed.error), inClosed);
     check("one that would start in the closed months is refused", /closed through Jun 30, 2026/.test(await refusal(rent("2026-04-01", { name: "Storage" }), {}, "2026-08-01")));
     check("…a change to one already overtaken isn't", (await save(rent("2026-01-31", { lines: rent("2026-01-31").lines.map((l) => ({ ...l, debitCents: l.debitCents && 130_000, creditCents: l.creditCents && 130_000 })) }), { id: r1.id }, "2026-08-01")).due === 2);
+    check("…but a change that makes others due in the closed months is", /closed through Jun 30, 2026/.test(await refusal(accrual("2026-02-28", { frequency: "WEEKLY" }), { id: a1.id }, "2026-08-01")));
     check("nothing was written to the closed months", (await db.journalEntry.count({ where: { date: { gte: on("2026-05-01"), lte: on("2026-06-30") } } })) === 0);
     await setBooksLock(db, null);
     check("reopened, they are booked at the new amount", (await R.bookRecurring(db, at("2026-08-01"))).booked === 2 && (await entriesOf(r1.id)).slice(-3).map((e) => e.transaction?.amountCents).join() === "-130000,-130000,-120000", (await entriesOf(r1.id)).map((e) => [e.date, e.transaction?.amountCents]));
@@ -207,6 +208,10 @@ async function withDatabase() {
     check("with a last day, it ends after it", (await R.bookRecurring(db, at("2026-12-20"))).booked >= 1 && (await standing(ended.id, "2026-12-20")).next === null && days((await entriesOf(a1.id)).slice(-1).map((e) => e.date)) === "2026-07-31");
     check("a last day before the first, or before anything is due, is refused", /ends before it starts/.test(await refusal(rent("2026-08-15", { name: "x", lastOn: on("2026-08-01") }))) && /never fall due/.test(await refusal(accrual("2026-02-28", { monthEnd: true, lastOn: on("2026-06-01") }), { id: a1.id }, "2026-07-02")));
     check("a first day typed wrong doesn't book years of it", /would be due already/.test(await refusal(rent("2016-01-01", { name: "x", frequency: "WEEKLY" }))) && /Check the year/.test(await refusal(rent("1999-01-01", { name: "x" }))) && /Check the year/.test(await refusal(rent("2206-01-01", { name: "x" }))));
+    const neglected = await save(accrual("2024-06-03", { name: "Weekly count", frequency: "WEEKLY" }), {}, "2024-06-10");
+    const lots = await R.saveRecurring(db, accrual("2024-06-03", { name: "Weekly tally", frequency: "WEEKLY" }), { id: neglected.id }, at("2026-07-02"));
+    check("one left waiting for two years can still be changed, but a new one can't start that far back", lots.ok && lots.due > 100 && /would be due already/.test(await refusal(accrual("2024-01-01", { name: "x", frequency: "WEEKLY" }), {}, "2026-07-02")));
+    await R.removeRecurring(db, neglected.id);
     check("nor do lines that don't balance, or money through two banks", /Debits must equal/.test(await refusal(rent("2026-05-01", { name: "x", lines: [{ accountId: rentAccount, debitCents: 5, creditCents: 0 }, { accountId: bank, debitCents: 0, creditCents: 6 }] }))) && /one account the money moves through/.test(await refusal(rent("2026-05-01", { name: "x", lines: [{ accountId: rentAccount, debitCents: 5, creditCents: 0 }, { accountId: bank, debitCents: 0, creditCents: 3 }, { accountId: card, debitCents: 0, creditCents: 2 }] }))));
 
     console.log("\n— a connected bank, an archived account —");

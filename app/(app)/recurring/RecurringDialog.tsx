@@ -49,6 +49,7 @@ export default function RecurringDialog({
   accounts,
   funds,
   today,
+  closedThrough,
   startOpen,
   children,
 }: {
@@ -58,6 +59,8 @@ export default function RecurringDialog({
   /** The banks and cards money can move through. */
   funds: AccountOption[];
   today: string;
+  /** The last closed day: what is due by it waits, whatever is ticked here. */
+  closedThrough: string | null;
   startOpen?: boolean;
   children: React.ReactNode;
 }) {
@@ -118,7 +121,7 @@ export default function RecurringDialog({
     waiting: draft?.waiting ?? [],
   };
   const now = ledgerDay(today)!;
-  const due = outstanding(schedule, now).length;
+  const due = outstanding(schedule, now).filter((d) => !closedThrough || d > ledgerDay(closedThrough)!).length;
   const coming: Date[] = [];
   for (let d = nextAfter(schedule, schedule.handledThrough && schedule.handledThrough > now ? schedule.handledThrough : now); d && coming.length < 3; d = nextAfter(schedule, d)) coming.push(d);
 

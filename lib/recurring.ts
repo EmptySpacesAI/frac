@@ -3,7 +3,7 @@ import { bankOfAccount, isCashAccount, pickBankLine } from "@/lib/accounts";
 import { companyToday } from "@/lib/companyClock";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { validateJournalLines } from "@/lib/journal";
-import { booksLockedThrough, isLocked, lockedMessage, oneAtATime } from "@/lib/lock";
+import { booksLockedThrough, isLocked, oneAtATime } from "@/lib/lock";
 import { addTransactionIn, checkEntryAccounts, checkTransactionAccounts, createManualEntryIn } from "@/lib/manual";
 import { RECURRING_PREFIX, reservedPrefix } from "@/lib/ownEntries";
 import { FAR_PAST, formatDate, startOfDay, toInputDate } from "@/lib/period";
@@ -241,14 +241,16 @@ export async function saveRecurring(
       if (schedule.lastOn && schedule.lastOn < schedule.firstOn) throw new Refused("It ends before it starts. Pick a later last date, or none.");
       const from = opts.fromEntryId ? await tx.journalEntry.findUnique({ where: { id: opts.fromEntryId }, select: { date: true } }) : null;
       if (opts.fromEntryId && !from) throw new Refused("The entry this was made from is no longer here.");
-      const progress: Progress = before ?? { handledThrough: from && startOfDay(from.date), waiting: [] };
+      const progress: Progress = before
+        ? { handledThrough: before.handledThrough, waiting: before.waiting }
+        : { handledThrough: from && startOfDay(from.date), waiting: [] };
 
       const due = outstanding({ ...schedule, ...progress }, today);
-      if (due.length > MOST_DUE) throw new Refused(`${due.length} of these would be due already. Pick a later first date, and import what came before it.`);
+      const already = new Set(before ? outstanding(before, today).map((d) => d.getTime()) : []);
+      if (due.length > Math.max(MOST_DUE, already.size)) throw new Refused(`${due.length} of these would be due already. Pick a later first date, and import what came before it.`);
       if (due.length === 0 && !nextAfter(schedule, progress.handledThrough ?? null)) throw new Refused("It would never fall due: its last date is before the next one.");
       // One that a close overtook waits; one that starts behind it was never going to be booked.
       const lockedThrough = await booksLockedThrough(tx);
-      const already = new Set(before ? outstanding(before, today).map((d) => d.getTime()) : []);
       const closed = due.find((d) => isLocked(d, lockedThrough) && !already.has(d.getTime()));
       if (closed) throw new Refused(`It would be due on ${formatDate(closed)}, and the books are closed through ${formatDate(lockedThrough!)}. Pick a first date after that.`);
 
@@ -311,12 +313,6 @@ export async function recurringStandings(db: TenantDb, today: Date, id?: string)
       };
     })
     .sort((a, b) => Number(b.due.length > 0) - Number(a.due.length > 0) || (a.next?.getTime() ?? Infinity) - (b.next?.getTime() ?? Infinity));
-}
-
-/** "It waits because the books are closed": what the page and an assistant are told about a day. */
-export async function closedReason(db: TenantDb): Promise<string | null> {
-  const through = await booksLockedThrough(db, { view: true });
-  return through && lockedMessage(through);
 }
 
 /**

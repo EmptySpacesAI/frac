@@ -12,10 +12,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { accountOption, isCashAccount } from "@/lib/accounts";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { companyToday } from "@/lib/companyClock";
+import { booksLockedThrough } from "@/lib/lock";
 import { formatUSD } from "@/lib/money";
 import { formatDate, toInputDate } from "@/lib/period";
 import { scheduleLabel } from "@/lib/recurrence";
-import { closedReason, recurringFrom, recurringStandings, type Recurring } from "@/lib/recurring";
+import { recurringFrom, recurringStandings, type Recurring } from "@/lib/recurring";
 import { single } from "@/lib/searchParams";
 import { BookButton, RemoveButton, SkipButton } from "./RecurringButtons";
 import RecurringDialog, { type RecurringDraft } from "./RecurringDialog";
@@ -39,10 +40,10 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
   const { from } = single(await searchParams);
   const canEdit = role !== "VIEWER";
   const today = await companyToday(db);
-  const [standings, accounts, closed, source] = await Promise.all([
+  const [standings, accounts, lockedThrough, source] = await Promise.all([
     recurringStandings(db, today),
     db.account.findMany({ where: { isArchived: false, currency: "USD" }, orderBy: { code: "asc" } }),
-    closedReason(db),
+    booksLockedThrough(db, { view: true }),
     from && canEdit ? recurringFrom(db, from) : null,
   ]);
   const due = standings
@@ -54,6 +55,7 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
     accounts: accounts.map(accountOption),
     funds: accounts.filter((a) => (a.type === "ASSET" && isCashAccount(a)) || a.type === "LIABILITY").map(accountOption),
     today: toInputDate(today),
+    closedThrough: lockedThrough && toInputDate(lockedThrough),
   };
   const draft: RecurringDraft | undefined = source?.ok ? { ...source.draft, fromEntryId: from } : undefined;
   const add = canEdit && (
@@ -84,7 +86,7 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
 
       {due.length > 0 && (
         <Card className="mb-6 gap-0 overflow-hidden py-0">
-          <CardHeader className="border-b bg-muted/50 py-3">
+          <CardHeader className="gap-1 border-b bg-muted/50 px-4 py-3 [.border-b]:pb-3">
             <CardTitle as="h2" className="text-sm">
               Due and not booked
             </CardTitle>
@@ -95,7 +97,7 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
               {due.map((d) => {
                 const { id, name, auto } = d.recurring;
                 const label = `${name}, ${formatDate(d.date)}`;
-                const why = d.problem ?? (d.closed ? closed : auto ? "It books itself at the next sync, within a day." : null);
+                const why = d.problem ?? (d.closed && lockedThrough ? `The books are closed through ${formatDate(lockedThrough)}. Reopen them on the Year-end page to book it, or skip it.` : auto ? "It books itself at the next sync, within a day." : null);
                 return (
                   <li key={d.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
                     <div className="min-w-0 flex-1 basis-56">
