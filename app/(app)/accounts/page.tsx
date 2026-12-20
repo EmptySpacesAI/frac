@@ -12,6 +12,7 @@ import { isCashAccount, isReservedCode } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
 import type { AccountType } from "@/lib/types";
 import NewAccountButton from "./NewAccountButton";
+import { mayImportBooks } from "@/lib/roles";
 import ImportBooksButton from "./ImportBooksButton";
 import EditAccountButton from "./EditAccountButton";
 import RestoreAccountButton from "./RestoreAccountButton";
@@ -87,7 +88,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
     <div>
       <PageHeader title="Chart of accounts" actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {role === "OWNER" && <ImportBooksButton workspaceId={workspace.id} />}
+            {mayImportBooks(role) && <ImportBooksButton workspaceId={workspace.id} />}
             <NewAccountButton workspaceId={workspace.id} taxForm={taxForm} />
           </div>
         }

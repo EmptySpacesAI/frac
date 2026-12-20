@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
-import type { Role } from "@/lib/workspaces";
+import type { Role } from "@/lib/roles";
 import { BRAND } from "@/lib/brand";
 
 // Bearer tokens for the MCP endpoint — how a member's AI assistant gets into

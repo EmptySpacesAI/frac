@@ -11,6 +11,8 @@ import { formatUSD } from "@/lib/money";
 import { changeRatio, profitAndLossCompared } from "@/lib/compare";
 import { sourceLabel } from "@/lib/types";
 import { plainMoney } from "@/lib/currency";
+import { NO_ACCRUAL_BY_LABEL, profitAndLossByLabel, type LabelledProfitAndLoss } from "@/lib/labels";
+import { LABEL_WORDS } from "@/lib/labelKinds";
 import type { Basis } from "@/lib/accrual";
 import { QUANTITY_ONE } from "@/lib/documentMath";
 import { billSettlements, invoiceSettlements, paidByDocument } from "@/lib/settlements";
@@ -41,6 +43,8 @@ import {
 export type ExportReport =
   | "pnl"
   | "pnl-by-month"
+  | "pnl-by-class"
+  | "pnl-by-location"
   | "pnl-compared"
   | "balance-sheet"
   | "trial-balance"
@@ -56,6 +60,8 @@ export type ExportReport =
 const EXPORT_REPORTS: ExportReport[] = [
   "pnl",
   "pnl-by-month",
+  "pnl-by-class",
+  "pnl-by-location",
   "pnl-compared",
   "balance-sheet",
   "trial-balance",
@@ -72,6 +78,8 @@ const EXPORT_REPORTS: ExportReport[] = [
 export const EXPORT_LABEL: Record<ExportReport, string> = {
   pnl: "Profit & loss",
   "pnl-by-month": "Profit & loss by month",
+  "pnl-by-class": "Profit & loss by class",
+  "pnl-by-location": "Profit & loss by location",
   "pnl-compared": "Profit & loss compared",
   "balance-sheet": "Balance sheet",
   "trial-balance": "Trial balance",
@@ -264,18 +272,31 @@ async function exportProfitAndLossByMonth(db: TenantDb, slug: string, from: Date
     );
   }
   const r = await profitAndLossByMonth(db, start, to, Infinity, basis);
-  const head = r.months.map((m) => toInputDate(m).slice(0, 7));
-  const rows: Cell[][] = [["Section", "Code", "Account", ...head, "Total"]];
-  const total = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
-  for (const b of r.income) rows.push(["Income", b.code, b.name, ...b.byMonth.map(dollars), dollars(b.total)]);
-  rows.push(["Income", "", "Total income", ...r.totals.income.map(dollars), dollars(total(r.totals.income))]);
-  for (const b of r.expense) rows.push(["Expense", b.code, b.name, ...b.byMonth.map(dollars), dollars(b.total)]);
-  rows.push(["Expense", "", "Total expense", ...r.totals.expense.map(dollars), dollars(total(r.totals.expense))]);
-  rows.push(["", "", "Net income", ...r.totals.net.map(dollars), dollars(total(r.totals.net))]);
   return {
     filename: name(slug, on("profit-and-loss-by-month", basis), `${toInputDate(r.months[0] ?? from)}-to-${toInputDate(to)}`),
-    csv: toCsv(rows),
+    csv: toCsv(columnRows(r.months.map((m) => toInputDate(m).slice(0, 7)), r)),
   };
+}
+
+async function exportProfitAndLossByLabel(db: TenantDb, slug: string, { from, to, basis }: ExportRange, kind: "CLASS" | "LOCATION"): Promise<ExportFile> {
+  if (basis === "accrual") throw new ExportRefused(NO_ACCRUAL_BY_LABEL);
+  const r = await profitAndLossByLabel(db, from, to, kind);
+  return {
+    filename: name(slug, `profit-and-loss-by-${LABEL_WORDS[kind].one}`, `${toInputDate(from)}-to-${toInputDate(to)}`),
+    csv: toCsv(columnRows(r.columns.map((c) => c.name), r)),
+  };
+}
+
+/** A P&L with a column per month, class or location, and a total after them. */
+function columnRows(head: string[], r: Pick<LabelledProfitAndLoss, "income" | "expense" | "totals">): Cell[][] {
+  const rows: Cell[][] = [["Section", "Code", "Account", ...head, "Total"]];
+  const total = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
+  for (const b of r.income) rows.push(["Income", b.code, b.name, ...b.amounts.map(dollars), dollars(b.total)]);
+  rows.push(["Income", "", "Total income", ...r.totals.income.map(dollars), dollars(total(r.totals.income))]);
+  for (const b of r.expense) rows.push(["Expense", b.code, b.name, ...b.amounts.map(dollars), dollars(b.total)]);
+  rows.push(["Expense", "", "Total expense", ...r.totals.expense.map(dollars), dollars(total(r.totals.expense))]);
+  rows.push(["", "", "Net income", ...r.totals.net.map(dollars), dollars(total(r.totals.net))]);
+  return rows;
 }
 
 async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
@@ -754,6 +775,10 @@ export async function exportReport(
       return exportBudget(db, slug, range);
     case "pnl-compared":
       return exportProfitAndLossCompared(db, slug, range);
+    case "pnl-by-class":
+      return exportProfitAndLossByLabel(db, slug, range, "CLASS");
+    case "pnl-by-location":
+      return exportProfitAndLossByLabel(db, slug, range, "LOCATION");
     case "balance-sheet":
       return exportBalanceSheet(db, slug, range.to, range.basis);
     case "trial-balance":

@@ -9,7 +9,9 @@ import ReportSection from "@/components/ReportSection";
 import ExportButton, { PdfButton } from "@/components/ExportButton";
 import BasisSwitch, { AccrualNote } from "@/components/BasisSwitch";
 import { basisOf, type Basis } from "@/lib/accrual";
-import { profitAndLoss, profitAndLossByMonth, type MonthlyProfitAndLoss, type MonthlyRow } from "@/lib/reports";
+import { profitAndLoss, profitAndLossByMonth, type ColumnRow, type MonthlyProfitAndLoss } from "@/lib/reports";
+import { profitAndLossByLabel, type LabelledProfitAndLoss } from "@/lib/labels";
+import { LABEL_WORDS, NO_LABEL } from "@/lib/labelKinds";
 import { formatDate, formatMonthYear, periodParams, resolvePeriod, type Period } from "@/lib/period";
 import { changeRatio, profitAndLossCompared, type ComparedProfitAndLoss } from "@/lib/compare";
 import { companyNow } from "@/lib/companyClock";
@@ -25,7 +27,6 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Profit & loss" };
 
 type SP = Promise<{ from?: string; to?: string; period?: string; view?: string; basis?: string }>;
-type View = "total" | "month" | "compare";
 
 export default async function PnlPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
@@ -33,8 +34,12 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
   // Presets on the company's clock: "this month" at 9 pm in New York on Oct 31 is October (R-M17).
   const period = resolvePeriod(sp.from, sp.to, sp.period, "ytd", await companyNow(db), await fiscalStartMonth(db));
   // A column per month — the investor update and the board deck (S84).
-  const view: View = sp.view === "month" || sp.view === "compare" ? sp.view : "total";
+  // Or one per class or location (lib/labels.ts).
+  const view = VIEWS.find((v) => v.view === sp.view)?.view ?? "total";
   const basis = basisOf(sp.basis);
+  const kind = view === "class" ? "CLASS" : view === "location" ? "LOCATION" : null;
+  // An invoice or a bill has no class, so there is no accrual P&L by one.
+  const noSuchBasis = kind !== null && basis === "accrual";
 
   return (
     <div>
@@ -42,19 +47,21 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
         title="Profit & loss"
         subtitle={period.label}
         actions={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
             <BasisSwitch basis={basis} path="/reports/pnl" params={{ ...Object.fromEntries(periodParams(period)), ...(view === "total" ? {} : { view }) }} />
             <ViewSwitch period={period} view={view} basis={basis} />
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
-            <ExportButton
-              report={view === "month" ? "pnl-by-month" : view === "compare" ? "pnl-compared" : "pnl"}
-              workspaceId={workspace.id}
-              from={period.from}
-              to={period.to}
-              basis={basis}
-              presetId={view === "compare" ? period.presetId : undefined}
-            />
-            {/* The period's totals; by month and compared are spreadsheets' work. */}
+            {!noSuchBasis && (
+              <ExportButton
+                report={view === "total" ? "pnl" : view === "compare" ? "pnl-compared" : `pnl-by-${view}`}
+                workspaceId={workspace.id}
+                from={period.from}
+                to={period.to}
+                basis={basis}
+                presetId={view === "compare" ? period.presetId : undefined}
+              />
+            )}
+            {/* The period's totals; the other views are spreadsheets' work. */}
             {view === "total" && <PdfButton statement="pnl" workspaceId={workspace.id} from={period.from} to={period.to} />}
           </div>
         }
@@ -71,6 +78,17 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
         <Compared period={period} report={await profitAndLossCompared(db, period, basis)} />
       ) : view === "month" ? (
         <ByMonth report={await profitAndLossByMonth(db, period.from, period.to, undefined, basis)} />
+      ) : noSuchBasis ? (
+        <p className="text-sm text-muted-foreground">
+          Classes and locations are set on transactions, and an accrual profit &amp; loss is made of invoices and bills, which have
+          neither. Switch to{" "}
+          <Link href={`/reports/pnl?${new URLSearchParams([...periodParams(period), ["view", view]])}`} className="underline underline-offset-3 hover:text-foreground">
+            cash
+          </Link>{" "}
+          to see it by {LABEL_WORDS[kind].one}.
+        </p>
+      ) : kind ? (
+        <ByLabel kind={kind} period={period} report={await profitAndLossByLabel(db, period.from, period.to, kind)} />
       ) : (
         <Total report={await profitAndLoss(db, period.from, period.to, basis)} />
       )}
@@ -89,31 +107,38 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
   );
 }
 
-/** "Total" | "By month" | "Compare", as links: the view lives in the URL with the period. */
-function ViewSwitch({ period, view, basis }: { period: Period; view: View; basis: Basis }) {
+const VIEWS = [
+  { view: "total", label: "Total" },
+  { view: "month", label: "By month" },
+  { view: "compare", label: "Compare" },
+  { view: "class", label: "By class" },
+  { view: "location", label: "By location" },
+] as const;
+type View = (typeof VIEWS)[number]["view"];
+
+/** The views as links: which one lives in the URL with the period. */
+function ViewSwitch({ period, view: current, basis }: { period: Period; view: View; basis: Basis }) {
   const href = (to: View) => {
     const q = periodParams(period);
     if (to !== "total") q.set("view", to);
     if (basis === "accrual") q.set("basis", basis);
     return `/reports/pnl?${q}`;
   };
-  const item = (label: string, to: View) => (
-    <Link
-      href={href(to)}
-      aria-current={view === to ? "page" : undefined}
-      className={cn(
-        "px-2.5 py-1 text-sm transition-colors",
-        view === to ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"
-      )}
-    >
-      {label}
-    </Link>
-  );
   return (
-    <nav aria-label="Profit and loss view" className="flex border">
-      {item("Total", "total")}
-      {item("By month", "month")}
-      {item("Compare", "compare")}
+    <nav aria-label="Profit and loss view" className="flex max-w-full overflow-x-auto border">
+      {VIEWS.map(({ view, label }) => (
+        <Link
+          key={view}
+          href={href(view)}
+          aria-current={current === view ? "page" : undefined}
+          className={cn(
+            "px-2.5 py-1 text-sm whitespace-nowrap transition-colors",
+            current === view ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          {label}
+        </Link>
+      ))}
     </nav>
   );
 }
@@ -272,14 +297,69 @@ function Compared({ period, report }: { period: Period; report: ComparedProfitAn
 
 const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
 
-/** The by-month table: accounts down, months across, a total at the end. */
 function ByMonth({ report }: { report: MonthlyProfitAndLoss }) {
-  const { months, income, expense, totals, truncated } = report;
+  const { months, truncated } = report;
+  return (
+    <>
+      {truncated && (
+        <p className="mb-3 text-sm text-muted-foreground">
+          The last {months.length} months of the period — pick a shorter one to see the rest.
+        </p>
+      )}
+      <ColumnsTable caption="Profit and loss by month" report={report} columns={months.map((m) => ({ key: m.toISOString(), label: formatMonthYear(m) }))} />
+    </>
+  );
+}
+
+/** A column per class or location, the money that has none last. */
+function ByLabel({ report, kind, period }: { report: LabelledProfitAndLoss; kind: "CLASS" | "LOCATION"; period: Period }) {
+  const { one, many } = LABEL_WORDS[kind];
+  const param = kind === "CLASS" ? "class" : "location";
+  const to = (id: string | null) => {
+    const q = periodParams(period);
+    q.set(param, id ?? NO_LABEL);
+    return `/transactions?${q}`;
+  };
+  return (
+    <>
+      <p className="mb-3 max-w-3xl text-sm text-muted-foreground">
+        {report.columns.length === 1 ? (
+          <>
+            No transaction in this period has a {one}. Make a list in{" "}
+            <Link href="/classes" className="underline underline-offset-3 hover:text-foreground">
+              Classes &amp; tags
+            </Link>
+            , then set them on Transactions.{" "}
+          </>
+        ) : null}
+        The columns add up to the whole profit &amp; loss. Unassigned is every transaction without a {one}, and every journal entry
+        with no transaction behind it, which can&rsquo;t have one: those written by hand, depreciation, mileage and the like.
+        {report.noTransactionCents !== 0 ? (
+          <>
+            {" "}
+            Those come to <Money cents={report.noTransactionCents} /> of net income.
+          </>
+        ) : null}
+      </p>
+      <ColumnsTable
+        caption={`Profit and loss by ${one}`}
+        report={report}
+        columns={report.columns.map((c) => ({ key: c.id ?? NO_LABEL, label: c.name, href: to(c.id), title: `The transactions ${c.id ? `in ${c.name}` : `with none of your ${many}`}` }))}
+      />
+    </>
+  );
+}
+
+type Columns = { income: ColumnRow[]; expense: ColumnRow[]; totals: { income: number[]; expense: number[]; net: number[] } };
+
+/** Accounts down, months or classes across, a total at the end. */
+function ColumnsTable({ caption, report, columns }: { caption: string; report: Columns; columns: Array<{ key: string; label: string; href?: string; title?: string }> }) {
+  const { income, expense, totals } = report;
   const cellCls = "px-3 py-1.5 text-right font-mono tabular-nums whitespace-nowrap";
-  const section = (title: string, rows: MonthlyRow[], monthTotals: number[], label: string) => (
+  const section = (title: string, rows: ColumnRow[], columnTotals: number[], label: string) => (
     <>
       <tr className="bg-muted/50">
-        <th colSpan={months.length + 2} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <th colSpan={columns.length + 2} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
           {title}
         </th>
       </tr>
@@ -289,7 +369,7 @@ function ByMonth({ report }: { report: MonthlyProfitAndLoss }) {
             <span className="mr-2 text-muted-foreground">{r.code}</span>
             {r.name}
           </th>
-          {r.byMonth.map((v, i) => (
+          {r.amounts.map((v, i) => (
             <td key={i} className={cn(cellCls, v === 0 && "text-muted-foreground")}>
               {v === 0 ? "—" : <Money cents={v} />}
             </td>
@@ -301,12 +381,12 @@ function ByMonth({ report }: { report: MonthlyProfitAndLoss }) {
         <th scope="row" className="sticky left-0 bg-card px-4 py-1.5 text-left whitespace-nowrap">
           {label}
         </th>
-        {monthTotals.map((v, i) => (
+        {columnTotals.map((v, i) => (
           <td key={i} className={cellCls}>
             <Money cents={v} />
           </td>
         ))}
-        <td className={cellCls}><Money cents={sum(monthTotals)} /></td>
+        <td className={cellCls}><Money cents={sum(columnTotals)} /></td>
       </tr>
     </>
   );
@@ -315,58 +395,57 @@ function ByMonth({ report }: { report: MonthlyProfitAndLoss }) {
     return <p className="text-sm text-muted-foreground">Nothing booked in this period.</p>;
   }
   return (
-    <>
-      {truncated && (
-        <p className="mb-3 text-sm text-muted-foreground">
-          The last {months.length} months of the period — pick a shorter one to see the rest.
-        </p>
-      )}
-      <Card className="gap-0 overflow-hidden py-0">
-        {/* A focusable region, so the months past the edge scroll by keyboard (R-M57);
-            the outline inset, as components/ui/table.tsx draws it, since the Card clips. */}
-        <div
-          className="relative overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-          tabIndex={0}
-          role="region"
-          aria-label="Profit and loss by month, scrolls sideways"
-        >
-          <table className="w-full text-sm">
-            <caption className="sr-only">Profit and loss by month</caption>
-            <thead>
-              <tr className="border-b">
-                <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                  Account
+    <Card className="gap-0 overflow-hidden py-0">
+      {/* A focusable region, so the columns past the edge scroll by keyboard (R-M57);
+          the outline inset, as components/ui/table.tsx draws it, since the Card clips. Relative, or the hidden caption widens the page. */}
+      <div
+        className="relative overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        tabIndex={0}
+        role="region"
+        aria-label={`${caption}, scrolls sideways`}
+      >
+        <table className="w-full text-sm">
+          <caption className="sr-only">{caption}</caption>
+          <thead>
+            <tr className="border-b">
+              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                Account
+              </th>
+              {columns.map((c) => (
+                <th key={c.key} scope="col" className="px-3 py-2 text-right text-xs font-medium whitespace-nowrap text-muted-foreground">
+                  {c.href ? (
+                    <Link href={c.href} title={c.title} className="inline-block max-w-40 truncate align-bottom hover:text-foreground hover:underline">
+                      {c.label}
+                    </Link>
+                  ) : (
+                    c.label
+                  )}
                 </th>
-                {months.map((m) => (
-                  <th key={m.toISOString()} scope="col" className="px-3 py-2 text-right text-xs font-medium whitespace-nowrap text-muted-foreground">
-                    {formatMonthYear(m)}
-                  </th>
-                ))}
-                <th scope="col" className="px-3 py-2 text-right text-xs font-medium text-muted-foreground">
-                  Total
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {section("Income", income, totals.income, "Total income")}
-              {section("Expense", expense, totals.expense, "Total expense")}
-              <tr className="border-t-2 font-medium">
-                <th scope="row" className="sticky left-0 bg-card px-4 py-2 text-left whitespace-nowrap">
-                  Net income
-                </th>
-                {totals.net.map((v, i) => (
-                  <td key={i} className={cn(cellCls, "py-2", v >= 0 ? "text-positive" : "text-negative")}>
-                    <Money cents={v} />
-                  </td>
-                ))}
-                <td className={cn(cellCls, "py-2", sum(totals.net) >= 0 ? "text-positive" : "text-negative")}>
-                  <Money cents={sum(totals.net)} />
+              ))}
+              <th scope="col" className="px-3 py-2 text-right text-xs font-medium text-muted-foreground">
+                Total
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {section("Income", income, totals.income, "Total income")}
+            {section("Expense", expense, totals.expense, "Total expense")}
+            <tr className="border-t-2 font-medium">
+              <th scope="row" className="sticky left-0 bg-card px-4 py-2 text-left whitespace-nowrap">
+                Net income
+              </th>
+              {totals.net.map((v, i) => (
+                <td key={i} className={cn(cellCls, "py-2", v >= 0 ? "text-positive" : "text-negative")}>
+                  <Money cents={v} />
                 </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </Card>
-    </>
+              ))}
+              <td className={cn(cellCls, "py-2", sum(totals.net) >= 0 ? "text-positive" : "text-negative")}>
+                <Money cents={sum(totals.net)} />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }

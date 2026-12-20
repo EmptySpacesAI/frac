@@ -1,5 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { requireWorkspace } from "@/lib/auth/workspace";
+import { mayImportBooks } from "@/lib/roles";
 import { getSession } from "@/lib/auth/session";
 import { appOrigin } from "@/lib/auth/constants";
 import { revalidateBooks } from "@/lib/cache";
@@ -17,7 +18,7 @@ export const dynamic = "force-dynamic";
 // (.iif) — or with `book`, a GnuCash book, alone. `source` says which ledger
 // they are from (qbo, qbd, xero, gnucash or wave); Xero's two files go in the
 // same fields as QuickBooks', and Wave's one in `book`. Without `write=1` it only
-// previews. Owners only: it adds accounts and a company's whole history.
+// previews. Owners and accountants only: it adds accounts and a company's whole history.
 // A route, as the statement upload is: the files are past a server action's 1 MB.
 export async function POST(req: Request) {
   const origin = req.headers.get("origin");
@@ -31,7 +32,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "You've been signed out — sign in again." }, { status: 401 });
   }
   const ctx = await requireWorkspace();
-  if (ctx.role !== "OWNER") return NextResponse.json({ ok: false, error: "Only an owner can import a company's books." }, { status: 403 });
+  if (!mayImportBooks(ctx.role)) return NextResponse.json({ ok: false, error: "Only an owner or an accountant can import a company's books." }, { status: 403 });
   let form: FormData | null;
   try {
     form = await readFormData(req, maxBody);

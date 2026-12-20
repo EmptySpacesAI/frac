@@ -63,7 +63,7 @@ Anthropic:
 | For a question | |
 |---|---|
 | Sent | The question, the conversation so far, the day, and what the lookups return: balances, reports, transactions and entries with their amounts, descriptions and people's names, rules, the names of attached files, which banks are connected and how their last sync went |
-| Not sent | Who is asking, bank credentials, what is in attached files, the activity log |
+| Not sent | Who is asking, bank credentials, what is in attached files, what people wrote in notes on transactions, the activity log |
 
 | For suggestions | |
 |---|---|

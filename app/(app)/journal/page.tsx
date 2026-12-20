@@ -24,6 +24,7 @@ import { closingEntryIds } from "@/lib/balances";
 import { RETAINED_EARNINGS_CODE } from "@/lib/accounts";
 import { RECLASS_PREFIX } from "@/lib/reclassify";
 import { companyNow } from "@/lib/companyClock";
+import { canRecur } from "@/lib/recurring";
 import {
   Empty,
   EmptyDescription,
@@ -49,7 +50,8 @@ type SP = Promise<{ q?: string; from?: string; to?: string; period?: string; pag
 const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
 
 // Entries per page; each carries a menu and two dialogs to hydrate (H14).
-const PAGE_SIZE = 250;
+// A row is about 10 KB of page, and a small server takes seconds to write 250.
+const PAGE_SIZE = 100;
 
 // Every JournalEntry as its debit/credit lines — the book itself. Daily work
 // happens on /transactions (one row per bank transaction); this is where an
@@ -107,7 +109,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
               },
               orderBy: [{ debitCents: "desc" }, { creditCents: "asc" }],
             },
-            transaction: { select: { source: true, isPending: true, transferPairId: true } },
+            transaction: { select: { source: true, isPending: true, transferPairId: true, _count: { select: { notes: true } } } },
             reversedBy: { select: { id: true } },
           },
         }),
@@ -269,6 +271,8 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                               alreadyReversed={alreadyReversed}
                               isReversal={isReversal}
                               isTransfer={!!e.transaction?.transferPairId}
+                              notes={e.transaction?._count.notes}
+                              canRecur={canRecur(e)}
                               // Date and amount too: a payee's rows share its words,
                               // and every hand-written one is "Manual".
                               label={`${e.memo ?? fallbackLabel}, ${formatDate(new Date(e.date))}, ${formatUSD(e.lines.reduce((n, x) => n + x.debitCents, 0))}`}

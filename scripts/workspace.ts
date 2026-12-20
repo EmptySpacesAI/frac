@@ -6,11 +6,12 @@
 //
 //   pnpm workspace list
 //   pnpm workspace create <slug> "<name>" <owner-email>
-//   pnpm workspace add-member <slug> <email> [--owner | --viewer]
+//   pnpm workspace add-member <slug> <email> [--owner | --accountant | --viewer]
 //   pnpm workspace remove-member <slug> <email>
 //   pnpm workspace disable <email>      # locks them out of every workspace
 //   pnpm workspace enable <email>
 import { systemDb } from "../lib/db";
+import type { Role } from "../lib/roles";
 import { addMember, createWorkspace, removeMember, setUserDisabled, soleOwnerOf } from "../lib/workspaces";
 
 async function workspaceId(slug: string): Promise<string> {
@@ -19,10 +20,12 @@ async function workspaceId(slug: string): Promise<string> {
   return w.id;
 }
 
+const ROLE_FLAGS: Record<string, Role> = { "--owner": "OWNER", "--accountant": "ACCOUNTANT", "--viewer": "VIEWER" };
+
 const USAGE = `usage:
   pnpm workspace list
   pnpm workspace create <slug> "<name>" <owner-email>
-  pnpm workspace add-member <slug> <email> [--owner | --viewer]
+  pnpm workspace add-member <slug> <email> [--owner | --accountant | --viewer]
   pnpm workspace remove-member <slug> <email>
   pnpm workspace disable <email>
   pnpm workspace enable <email>`;
@@ -52,9 +55,9 @@ async function main(argv: string[]) {
     console.log(`Created ${w.slug} (${w.id}). ${ownerEmail} is invited as OWNER and joins when they accept — on /welcome, or from the banner in the app.`);
     return;
   }
-  if (cmd === "add-member" && (rest.length === 2 || (rest.length === 3 && (rest[2] === "--owner" || rest[2] === "--viewer")))) {
+  if (cmd === "add-member" && (rest.length === 2 || (rest.length === 3 && Object.hasOwn(ROLE_FLAGS, rest[2])))) {
     const [slug, email] = rest;
-    const role = rest[2] === "--owner" ? "OWNER" : rest[2] === "--viewer" ? "VIEWER" : "MEMBER";
+    const role = rest[2] ? ROLE_FLAGS[rest[2]] : "MEMBER";
     const grant = await addMember(await workspaceId(slug), email, role);
     console.log(
       grant === "role-updated"

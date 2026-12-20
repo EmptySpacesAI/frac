@@ -38,6 +38,8 @@ export const CHAT_TOOLS = [
   "get_close_checklist",
   "get_payments_by_payee",
   "list_category_rules",
+  "list_labels",
+  "get_reconciliation",
   "list_invoices",
   "list_bills",
   "list_items",

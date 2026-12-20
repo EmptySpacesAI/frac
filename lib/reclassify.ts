@@ -1,4 +1,5 @@
 import type { TenantDb } from "@/lib/db";
+import { entryItem, moveTick, transactionItem } from "@/lib/statements";
 
 // Reclassifying a closed-period transaction (S34) books a correcting entry
 // dated today; lib/journalEdits.ts → reclassifyLine writes them. This file
@@ -138,7 +139,15 @@ export async function foldReclassifications(tx: TenantDb): Promise<number> {
   const lineIds = [...new Set(refs.map((r) => reclassifiedLineId(r.clientReference)).filter((id): id is string => !!id))];
   const chains = await correctionsOf(tx, lineIds);
   for (const [lineId, chain] of chains) {
-    await tx.journalLine.update({ where: { id: lineId }, data: { accountId: chain[chain.length - 1].to.accountId } });
+    const last = chain[chain.length - 1];
+    const { journalEntry } = await tx.journalLine.update({
+      where: { id: lineId },
+      data: { accountId: last.to.accountId },
+      select: { journalEntry: { select: { id: true, transaction: { select: { id: true } } } } },
+    });
+    // On a card's statement, the correction's tick is the line's now.
+    const item = journalEntry.transaction ? transactionItem(journalEntry.transaction.id) : entryItem(journalEntry.id);
+    await moveTick(tx, entryItem(last.id), item, last.to.accountId);
     await tx.journalEntry.deleteMany({ where: { id: { in: chain.map((c) => c.id) } } });
   }
   const undone = refs.flatMap((r) => (r.reversedBy && reclassifiedLineId(r.clientReference) ? [r.id, r.reversedBy.id] : []));

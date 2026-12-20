@@ -3,6 +3,8 @@ import { companyNow } from "@/lib/companyClock";
 import { fiscalYearOf } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { yearEndYears } from "@/lib/reports";
+import { NO_LABEL } from "@/lib/labelKinds";
+import { labelByName } from "@/lib/mcp/shared";
 import { endOfDay, formatDate, parseInputDate, resolvePeriod } from "@/lib/period";
 
 // Where a figure in the chat came from: a link to the page that shows the same
@@ -45,6 +47,16 @@ async function accountByCode(db: TenantDb, code: unknown) {
   return typeof code === "string" ? db.account.findFirst({ where: { code }, select: { id: true, code: true, name: true } }) : null;
 }
 
+/** The class, location and tag a lookup filtered by, as the Transactions page's own filters. */
+async function labelParams(db: TenantDb, args: Args): Promise<Record<string, string>> {
+  const params: Record<string, string> = args.without === "class" || args.without === "location" ? { [args.without]: NO_LABEL } : {};
+  for (const [param, kind] of [["class", "CLASS"], ["location", "LOCATION"], ["tag", "TAG"]] as const) {
+    const name = text(args[param]);
+    if (name) params[param] = await labelByName(db, kind, name);
+  }
+  return params;
+}
+
 /** The Runway page, with the same what-ifs filled in. */
 function runway(args: Args): Source {
   const params = new URLSearchParams();
@@ -79,6 +91,7 @@ export async function sourcesOf(db: TenantDb, tool: string, args: Args, out: Out
           ...(account ? { account: account.id } : {}),
           ...(status ? { status } : {}),
           ...(q ? { q } : {}),
+          ...(await labelParams(db, args)),
         }),
       ];
     }
@@ -89,7 +102,7 @@ export async function sourcesOf(db: TenantDb, tool: string, args: Args, out: Out
       return account ? [report(`/accounts/${account.id}`, `${account.code} ${account.name}`, out)] : [];
     }
     case "get_profit_and_loss":
-      return [report("/reports/pnl", "Profit & loss", out, { ...(args.by_month ? { view: "month" } : args.compare ? { view: "compare" } : {}), ...onBasis(args) })];
+      return [report("/reports/pnl", "Profit & loss", out, { ...(args.by_month ? { view: "month" } : args.compare ? { view: "compare" } : args.by_label ? { view: String(args.by_label) } : {}), ...onBasis(args) })];
     case "get_cash_flow":
       return [report("/reports/cash-flow", "Cash flow", out)];
     case "get_balance_sheet":
@@ -112,6 +125,10 @@ export async function sourcesOf(db: TenantDb, tool: string, args: Args, out: Out
     }
     case "list_category_rules":
       return [{ label: "Rules", href: "/rules" }];
+    case "list_labels":
+      return [{ label: "Classes & tags", href: "/classes" }];
+    case "get_reconciliation":
+      return [{ label: "Reconcile", href: "/reconcile" }];
     case "list_invoices":
       return [{ label: "Invoices", href: "/invoices" }];
     case "list_bills":

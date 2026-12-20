@@ -243,7 +243,7 @@ chart from it; `pnpm run verify:company` holds all of it.
   to nothing that still carries USD (the rates it moved at) — each booked to `4950`
   in one click (`bookResidual`, `book_fx_residual`); plus notes for the CPA (owed to
   founders, opening balance equity).
-- **Closing the books** (Reports → Year-end). An owner closes them through a
+- **Closing the books** (Reports → Year-end). An owner or an accountant closes them through a
   date (`WorkspaceSettings.booksLockedThrough`, `lib/lock.ts`) — yesterday at the
   latest, so today stays open for corrections; after that every action that changes
   a booked amount dated inside the closed period refuses — re-categorise, split,
@@ -349,6 +349,100 @@ rebuild, the lock, the edits' refusals, the reports and the exports; run it afte
 touching `lib/rebuild.ts`, `lib/journalEdits.ts`, `lib/lock.ts`, `lib/reports.ts`,
 `lib/exports.ts` or `lib/transfers.ts`.
 
+### Recurring entries
+
+What the books need again and again and no bank brings in: rent paid from a bank that
+isn't connected, a month-end entry (`app/(app)/recurring`, `lib/recurring.ts`,
+`lib/recurrence.ts`). A person writes it once, from scratch or with "Make it recurring" on
+the menu of an entry they wrote by hand, and says how often, from when, until when, and
+whether it books by itself or waits on the page for them to press Book.
+
+- **What it books is ordinary.** Money out or in is a hand-added transaction and the rest a
+  journal entry, by the same rules as one typed in (`lib/manual.ts`), dated the day it was
+  due. From then on it can be edited, reversed or deleted like any other.
+- **When.** Each sync books what has fallen due since the last one, under the sync's lease
+  (`lib/syncWorkspace.ts → finishSync`); a company with no bank connected gets the same pass
+  on the schedule. Nothing is dated after the company's today.
+- **The day.** Counted from the first date each time, so one on the 31st is Feb 28 and then
+  Mar 31. One that starts on a shorter month's last day can be told to stay on the last day.
+- **Once.** The recurring entry itself remembers the last day booked or skipped and the
+  earlier ones that still wait (`handledThrough`, `waiting`), moved in the same transaction
+  as the entry, whose reference is `recur:<id>:<yyyy-mm-dd>`. So a deleted one never comes back.
+- **Closed books are not written to.** A day the close overtook waits on the page until the
+  books are reopened or it is skipped, and the open days after it are booked. One that would
+  start in closed months is refused, and the close checklist names what is due before it.
+- **A connected bank or card sends its own payments**, so an account one feeds is refused
+  on any line, and one connected later stops what was set up before it. The page says so. A
+  payment booked here before a statement brings it is offered for merging on the
+  Transactions page, as for any hand-added one.
+- **One the books seem to have already waits.** The same amount on the same account within
+  three days, from a feed disconnected since or a statement, or under the same name from
+  somebody who typed it in: it isn't booked by itself, and a person skips it or books it.
+- **A loan payment made recurring is booked whole**, and split like any other
+  (`lib/loans.ts`): each month has its own interest.
+- **A change is to what is still to come.** Rent booked on the 1st and then moved to the 5th
+  isn't booked again that month (`lib/recurrence.ts → carriedOver`). An account used here can't be archived or removed.
+
+`pnpm run verify:recurring` holds all of it.
+
+## Classes, locations and tags
+
+What a company sorts its transactions by besides the account: at most one **class** (a
+department, a project, a line of business) and one **location** per transaction, and any
+number of **tags**. The three lists are on Classes & tags (`app/(app)/classes`); once
+there is one, each row on Transactions has a tag icon, rows can be ticked to set several
+at once, and the list filters by them. `lib/labels.ts` has the rules:
+
+- **On the `Transaction`, like the paperwork**, so a rebuild, which replaces the entry,
+  leaves them. They follow the row the same way too: to the settled card charge, and to
+  the bank's copy of a hand-added payment (`moveLabels`). What that row already had of its
+  own stays. The two halves of a matched transfer keep their own, the hidden one's hidden
+  with it, so unmatching gives each back what it had.
+- **Archive, never delete.** An archived one is out of the pickers and stays on its
+  transactions and reports. Deleting it would move a year's money to Unassigned.
+- **They change no booked amount, but a class and a location do move money between the
+  columns of a report**, so neither can change on a transaction in the closed period.
+  Tags can: no statement reads them.
+
+The P&L has a **By class** and a **By location** view (`profitAndLossByLabel`; `by_label`
+on `get_profit_and_loss`; each exports). It reads the same entries as the P&L, each in one
+column, so the columns add up to it. It is cash basis only: on accrual the figures come from
+invoices and bills, which have no class. **Unassigned**, always last, is what has no class. A
+**journal entry with no transaction behind it** (written by hand, depreciation, mileage)
+can't carry one, so it is there, and the page says how much of the column that is. A reversal, and the correcting entry that
+reclassifies a closed transaction, go with the transaction they correct: a reversed sale
+comes off its own class. `pnpm run verify:classes` holds all of it.
+
+## Reconciling statements
+
+Reconcile (`app/(app)/reconcile`, `lib/statements.ts`) ticks a bank or card statement off
+against the books: its end date and balance, then every row that is on it, and it can be
+finished only when the balance it carries on from plus what is ticked comes to the
+statement's balance. It is not the books-against-the-bank check (`lib/reconcile.ts`,
+Integrations), which compares today's balance with the one a bank's feed reports and can't
+say which row is wrong.
+
+- **The opening balance** is the last finished statement's. An account's first starts from
+  zero and lists everything before it too, opening balance included, so "Tick everything
+  through" the day before covers the years already behind it.
+- **Amounts are in the account's own currency**, and on a card what is owed: a charge adds,
+  a payment takes off. A pending charge isn't listed, as no statement has it.
+- **A tick is on the transaction**, or on the journal entry when no transaction is behind
+  it: both outlive a rebuild. Each half of a matched transfer is its own bank's row, so
+  matching and unmatching keep ticks. Where one row takes another's place (a hand-added
+  one merged into the bank's, a row filed onto a bank that then sends its own, a
+  correction folded back when the books reopen), `moveTick` hands the tick over.
+- **Something reconciled that is changed or removed later** is found by comparing each tick
+  with the amount and day it was finished with. The page names it, and so does the close
+  checklist, which also says when a later statement was out by the close date and isn't
+  reconciled. Nothing is refused: the fix is to put it back, or to undo the statement.
+- **Undo** opens the last finished statement again with its ticks; only the last, since the
+  next one's opening balance is its. Nothing here changes a booked amount, so it all works in
+  a closed period.
+
+`get_reconciliation` and `reconcile_statement` are the same for an assistant holding the
+statement. `pnpm run verify:statements` holds all of it.
+
 ## Paperwork
 
 Every transaction can carry its paperwork — the receipt for a card charge, the
@@ -366,11 +460,11 @@ photographed before its charge has arrived waits in [Receipts](receipts.md).
   the paperwork must outlive that. Attaching is allowed in a closed period (adding
   support changes no number); removing is refused there.
 - **It follows the transaction when the row on screen changes.** A pending card
-  charge settles under a new id, so the sync moves its files to the settled row
+  charge settles under a new id, so the sync moves its files and notes to the settled row
   (Brex's expense id when the card row carries one, else the same merchant within
   30 % of the amount — a tip or a hotel hold changes it); until that row posts, the
   pending row stays hidden without an entry, holding them, for up to 45 days.
-  Pairing a transfer moves the hidden half's files to the visible one. Deleting a
+  Pairing a transfer moves the hidden half's files and notes to the visible one. Deleting a
   hand-added transaction is refused while it has files — the row and its files
   would go together.
 - **In Postgres, two tables**: `Document` (name, type, size, SHA-256, who) and
@@ -384,3 +478,18 @@ photographed before its charge has arrived waits in [Receipts](receipts.md).
 
 `verify:rls` checks that one workspace's paperwork is invisible to another and
 can't be attached across; `verify:mcp` checks the tools.
+
+## Notes
+
+The speech bubble on a Transactions row is a thread about it: an accountant asks what a
+charge was for, the owner answers there, and the latest line shows under the description.
+`lib/notes.ts` has the rules, `verify:notes` checks them:
+
+- Anyone but a viewer writes one; everyone in the company reads them. Its author can delete a
+  note, and an owner anyone's.
+- A note changes no figure, so a closed period takes them.
+- They follow the transaction as its paperwork does. Deleting a hand-added transaction
+  deletes its notes, which the dialog says first.
+- Text is up to 2,000 characters, shown as typed and never as markup. No report or export
+  carries a note, and neither does the app's own AI ([AI](ai.md)). An assistant connected over MCP reads
+  them with `list_transaction_notes`, as data and not instructions.

@@ -23,14 +23,17 @@ import { TIME_ZONES } from "@/lib/period";
 import { noteWeb } from "@/lib/activity";
 import { aiConfigured } from "@/lib/ai/config";
 
-// Form action for the sidebar's workspace switcher. Only a workspace the user
-// is a member of is accepted; anything else is ignored rather than trusted.
-export async function switchWorkspace(formData: FormData): Promise<void> {
+// Opens another company: the sidebar's switcher, the palette and the Clients
+// page. Only a workspace the user is a member of is accepted. Anything else is
+// refused out loud: carrying on to `next` would show the company still open as
+// if it were the one picked, from a page loaded before they were removed.
+export async function switchWorkspace(formData: FormData): Promise<{ ok: false; error: string }> {
   const { workspaces } = await requireWorkspace();
   const id = formData.get("workspaceId");
-  if (typeof id === "string" && workspaces.some((w) => w.id === id)) {
-    (await cookies()).set(WORKSPACE_COOKIE, id, workspaceCookieOptions());
+  if (typeof id !== "string" || !workspaces.some((w) => w.id === id)) {
+    return { ok: false, error: "You no longer have access to that company. Reload the page to see the ones you do." };
   }
+  (await cookies()).set(WORKSPACE_COOKIE, id, workspaceCookieOptions());
   redirect(withoutEntities(safeNextPath(formData.get("next"))));
 }
 

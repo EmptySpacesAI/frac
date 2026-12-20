@@ -27,6 +27,9 @@ import SplitButton from "./SplitButton";
 import EntryActions from "./EntryActions";
 import MatchTransferButton from "./MatchTransferButton";
 import UnmatchTransferButton from "./UnmatchTransferButton";
+import { LabelsButton } from "./LabelsDialog";
+import type { LabelOption } from "@/lib/labelKinds";
+import NotesButton, { type NoteItem } from "./NotesButton";
 import DocumentsButton, { type DocumentItem } from "./DocumentsButton";
 import { useIsSelected, useSelection } from "./Selection";
 import MergeTwinButton from "./MergeTwinButton";
@@ -60,8 +63,15 @@ export type Txn = {
     reversedBy: { id: string } | null;
     lines: Line[];
   } | null;
+  classId: string | null;
+  locationId: string | null;
+  tags: Array<{ labelId: string }>;
   // Details only — the files are fetched one at a time from /api/documents.
   documents: DocumentItem[];
+  /** Oldest first. */
+  notes: NoteItem[];
+  /** Added by hand, so "Make it recurring" is offered (lib/recurring.ts). */
+  canRecur: boolean;
 };
 
 type CategoryOption = { id: string; code: string; name: string; type: AccountType };
@@ -75,7 +85,9 @@ export default function TransactionRow({
   why = null,
   hasBankTwin = false,
   reclassifiedTo = null,
+  labels,
   suggestion = null,
+  canWriteNotes,
 }: {
   txn: Txn;
   isLast: boolean;
@@ -92,8 +104,12 @@ export default function TransactionRow({
   hasBankTwin?: boolean;
   /** Where a closed-period row's amount sits after "Reclassify…" (lib/reclassify.ts). */
   reclassifiedTo?: CategoryOption | null;
+  /** The company's classes, locations and tags, archived ones too; none, and the row says nothing of them. */
+  labels: LabelOption[];
   /** The model's guess for a row still in Uncategorized (lib/ai/suggest.ts). */
   suggestion?: Suggestion | null;
+  /** False for a viewer, who reads notes and writes none. */
+  canWriteNotes: boolean;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -131,6 +147,7 @@ export default function TransactionRow({
   // column of the same name (R-L76).
   const rowLabel = `${txn.description}, ${formatDate(new Date(txn.date))}, ${formatUSD(shownCents, { signed: true })}`;
   const hasLines = lines.length > 0;
+  const lastNote = txn.notes.at(-1);
   // A pending charge is replaced when it settles, so anything but its
   // category would be lost or, worse, doubled (H5). Re-categorising is fine:
   // the learned rule outlives the provisional entry.
@@ -139,10 +156,13 @@ export default function TransactionRow({
   // against its reversal — neither is re-categorised (the server refuses too).
   const isReversed = txn.journalEntry?.reversedBy != null;
   const categoryEditable = !locked && !isTransfer && !isReversed;
-  // To review's bulk mode (S55): a row with one category line it can change.
+  // Bulk mode: in To review, a row with one category line it can change (S55);
+  // elsewhere any row, for its class, location and tags.
   const selection = useSelection();
   // The same rule as the page's list of what can be ticked.
-  const selectable = selection && categoryEditable && catLines.length === 1 ? catLines[0].id : null;
+  const selectable = selection && (!selection.review || (categoryEditable && catLines.length === 1)) ? txn.id : null;
+  const labelIds = [txn.classId, txn.locationId, ...txn.tags.map((t) => t.labelId)];
+  const ownLabels = labels.filter((l) => labelIds.includes(l.id));
   const ticked = useIsSelected(selectable);
 
   return (
@@ -223,6 +243,16 @@ export default function TransactionRow({
             )}
             {txn.journalEntry?.reversedBy && <Badge variant="outline">Reversed</Badge>}
           </div>
+          {ownLabels.length > 0 && (
+            <div className="mt-0.5 max-w-90 truncate text-[11px] text-muted-foreground" title={ownLabels.map((l) => l.name).join(" · ")}>
+              {ownLabels.map((l) => (l.kind === "TAG" ? `#${l.name}` : l.name)).join(" · ")}
+            </div>
+          )}
+          {lastNote && (
+            <div className="max-w-90 truncate text-[11px] text-muted-foreground" title={lastNote.body}>
+              {lastNote.who}: {lastNote.body}
+            </div>
+          )}
         </TableCell>
         <TableCell className="py-1.5">
           <div className="flex items-center gap-1">
@@ -308,6 +338,22 @@ export default function TransactionRow({
           ) : null}
         </TableCell>
         <TableCell className="pr-4 text-right whitespace-nowrap">
+          {labels.length > 0 && (
+            <LabelsButton
+              txnId={txn.id}
+              labels={labels}
+              current={{ classId: txn.classId, locationId: txn.locationId, tagIds: txn.tags.map((t) => t.labelId) }}
+              locked={locked}
+              subject={rowLabel}
+            />
+          )}
+          <NotesButton
+            transactionId={txn.id}
+            description={txn.description}
+            subject={rowLabel}
+            notes={txn.notes}
+            canWrite={canWriteNotes}
+          />
           <DocumentsButton
             transactionId={txn.id}
             description={txn.description}
@@ -369,6 +415,8 @@ export default function TransactionRow({
                     alreadyReversed={txn.journalEntry.reversedBy !== null}
                     isReversal={txn.journalEntry.reversesId !== null}
                     isTransfer={isTransfer}
+                    notes={txn.notes.length}
+                    canRecur={txn.canRecur}
                     label={rowLabel}
                   />
                 )}

@@ -30,7 +30,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { GENERAL, NAV_FOOTER, navFor, type NavItem } from "./nav";
+import { GENERAL, NAV_FOOTER, navFor, type NavExtras, type NavItem } from "./nav";
 import { useSettingsDialog } from "./SettingsDialog";
 
 // ⌘K: one search for the app. It jumps to pages — taken from components/nav.ts, so it never offers one the
@@ -61,8 +61,8 @@ function toEntry(item: NavItem, heading: string): PageEntry {
 }
 
 // The sidebar's sections, in its order; its first has no label.
-const pageGroups = (asks: boolean): Array<{ heading: string; items: PageEntry[] }> => [
-  ...navFor(asks).map((group) => {
+const pageGroups = (extras: NavExtras): Array<{ heading: string; items: PageEntry[] }> => [
+  ...navFor(extras).map((group) => {
     // The sidebar's first section has no label; "Books" here read as the old
     // product's name (D5-27).
     const heading = group.label ?? "Pages";
@@ -295,7 +295,7 @@ function SearchPalette({
   const current = found && term === q && found.term === term ? found : null;
   const pending = q !== "" && !current;
 
-  const groups = useMemo(() => pageGroups(asks), [asks]);
+  const groups = useMemo(() => pageGroups({ asks, clients: workspaces.length > 1 }), [asks, workspaces.length]);
   // Pages are ranked on the live query: they cost no request.
   const matchedPages = useMemo(
     () =>
@@ -328,10 +328,7 @@ function SearchPalette({
     // runAction lets the redirect through and turns a dropped request into a
     // toast rather than the error page (A1-22).
     startSwitch(async () => {
-      await runAction(async () => {
-        await switchWorkspace(form);
-        return { ok: true as const };
-      });
+      await runAction(() => switchWorkspace(form));
     });
   }
 

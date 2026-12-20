@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { lockForEdit } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
@@ -207,18 +208,19 @@ export async function attachDocument(
 }
 
 /**
- * Moves every document on one transaction onto another, inside the caller's
- * transaction. For when the row a file was attached to stops being the one
- * on screen: a pending charge that settled under a new id, or the half of a
- * transfer that pairing hides. Returns how many moved.
+ * Moves what people put on one transaction, its files and its notes
+ * (lib/notes.ts), onto another, inside the caller's transaction. For when the
+ * row they were put on stops being the one on screen: a pending charge that
+ * settled under a new id, or the half of a transfer that pairing hides.
  */
-export async function moveDocuments(tx: TenantDb, fromTransactionId: string, toTransactionId: string): Promise<number> {
-  const moved = await tx.document.updateMany({
-    where: { transactionId: fromTransactionId },
-    data: { transactionId: toTransactionId },
-  });
-  return moved.count;
+export async function moveAttached(tx: TenantDb, fromTransactionId: string, toTransactionId: string): Promise<void> {
+  const move = { where: { transactionId: fromTransactionId }, data: { transactionId: toTransactionId } };
+  await tx.document.updateMany(move);
+  await tx.transactionNote.updateMany(move);
 }
+
+/** Transactions someone put a file or a note on. */
+export const HAS_ATTACHED = { OR: [{ documents: { some: {} } }, { notes: { some: {} } }] } satisfies Prisma.TransactionWhereInput;
 
 /**
  * One document with its file, for serving it. Null when it isn't this

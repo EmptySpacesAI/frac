@@ -41,7 +41,7 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { Role } from "@/lib/workspaces";
+import { ROLE_LABEL, ROLES, type Role } from "@/lib/roles";
 import { changeRole, inviteTeammate, leaveCompany, removeTeammate } from "./actions";
 import { BRAND } from "@/lib/brand";
 
@@ -58,8 +58,6 @@ type Member = {
 
 const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
 
-const ROLE_LABEL: Record<Role, string> = { OWNER: "Owner", MEMBER: "Member", VIEWER: "View only" };
-
 export default function TeamCard({
   workspaceId,
   workspaceName,
@@ -67,10 +65,13 @@ export default function TeamCard({
   currentEmail,
   isOwner,
   invitationDays,
+  emailed,
 }: {
   workspaceId: string;
   workspaceName: string;
   invitationDays: number;
+  /** Whether the invitation is emailed, or the owner has to tell them. */
+  emailed: boolean;
   members: Member[];
   currentEmail: string;
   isOwner: boolean;
@@ -186,16 +187,14 @@ export default function TeamCard({
                     >
                       <SelectTrigger
                         size="sm"
-                        className="w-28"
+                        className="w-32"
                         aria-label={`Role of ${m.name || m.email}`}
                         aria-disabled={pending}
                       >
                         <SelectValue placeholder={ROLE_LABEL[m.role]} />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="VIEWER">View only</SelectItem>
-                        <SelectItem value="MEMBER">Member</SelectItem>
-                        <SelectItem value="OWNER">Owner</SelectItem>
+                        <RoleItems />
                       </SelectContent>
                     </Select>
                   ) : (
@@ -284,9 +283,7 @@ export default function TeamCard({
                 <SelectValue placeholder={ROLE_LABEL[role]} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="VIEWER">View only</SelectItem>
-                <SelectItem value="MEMBER">Member</SelectItem>
-                <SelectItem value="OWNER">Owner</SelectItem>
+                <RoleItems />
               </SelectContent>
             </Select>
             {/* Never disabled for an empty address: the browser says what's
@@ -296,8 +293,9 @@ export default function TeamCard({
               Add
             </Button>
             <p className="basis-full text-xs text-muted-foreground">
-              {BRAND.name} doesn&rsquo;t email the invitation — tell them to sign in with that address (Google,
-              GitHub, or email and password) and accept it there, within {invitationDays} days.
+              {emailed
+                ? `We email them how to join. They sign in with that address (Google, GitHub, or email and password) and accept it there, within ${invitationDays} days.`
+                : `${BRAND.name} doesn't email the invitation — tell them to sign in with that address (Google, GitHub, or email and password) and accept it there, within ${invitationDays} days.`}
             </p>
           </form>
         </CardFooter>
@@ -329,6 +327,15 @@ export default function TeamCard({
       </CardFooter>
     </Card>
   );
+}
+
+/** The four roles, least reach first. */
+function RoleItems() {
+  return [...ROLES].reverse().map((r) => (
+    <SelectItem key={r} value={r}>
+      {ROLE_LABEL[r]}
+    </SelectItem>
+  ));
 }
 
 /**

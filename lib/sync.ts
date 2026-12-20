@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import {
   brex,
@@ -6,11 +7,12 @@ import {
   type BrexCashTxn,
   type BrexExpense,
 } from "@/lib/brex";
-import { createJournalEntry, type JournalLineInput } from "@/lib/journal";
+import { createJournalEntry, lockForEdit, type JournalLineInput } from "@/lib/journal";
 import { buildCategorizer, type Categorizer } from "@/lib/categorize";
 import { bookFeedTransaction, bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
 import { merchantKey } from "@/lib/categorize/normalize";
-import { moveDocuments } from "@/lib/documents";
+import { HAS_ATTACHED, moveAttached } from "@/lib/documents";
+import { moveLabels } from "@/lib/labels";
 import { bankDay } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
@@ -288,7 +290,10 @@ export async function existingExternalIds(db: TenantDb, externalIds: string[]): 
 // pruned. Before that filter, a deleted pending charge came back on the next
 // sync as an entry with no visible row (deep review C1); and one still
 // pending at Brex, booked again under the tombstone's externalId, failed on
-// the unique key at every sync, with the database's words on the row.
+// the unique key at every sync, with the database's words on the row. Except
+// the ones settlePendingCardRows hid to hold somebody's files or labels: if
+// Brex still lists the charge (it was disconnected and came back, or a failed
+// pull aged it out), the row returns with what it holds.
 async function syncPendingCardExpenses(
   db: WorkspaceDb,
   token: string,
@@ -321,7 +326,7 @@ async function syncPendingCardExpenses(
   }
 
   const existing = await db.transaction.findMany({
-    where: { source: "BREX_CARD", isPending: true, isIgnored: false },
+    where: { source: "BREX_CARD", isPending: true, AND: { OR: [{ isIgnored: false }, HELD] } },
     select: { id: true, externalId: true, journalEntryId: true, amountCents: true, date: true, description: true },
   });
   const priorByExternalId = new Map(existing.map((t) => [t.externalId!, t]));
@@ -387,6 +392,7 @@ async function syncPendingCardExpenses(
             currency,
             rawPayload: JSON.stringify(e),
             journalEntryId: je.id,
+            isIgnored: false,
           },
         });
         if (prior.journalEntryId) {
@@ -439,12 +445,22 @@ export async function settlePendingCardRows(
   // S29). With none — declined, cancelled — the closed period keeps it, and a
   // reversal dated today takes it off the books, as any correction there is
   // made; the row is hidden, keeping its files (R-M35).
+  //
+  // `taken`: settled rows that took a pending one's place in this run. Two
+  // rides of one price, settled together, are two rows, each due its own
+  // class and files.
+  const taken = new Set<string>();
   for (const [externalId, prior] of priorByExternalId) {
     if (stillPending.has(externalId)) continue;
+    let replacedBy: string | undefined;
     try {
       await db.$tx(async (tx) => {
+        const twin = await settledTwinOf(tx, { ...prior, externalId }, taken);
+        replacedBy = twin?.id;
+        // Both held, so a class being set on either right now is waited for, not lost.
+        await lockForEdit(tx, { transactionIds: [prior.id, ...(twin ? [twin.id] : [])] });
         const lockedThrough = await booksLockedThrough(tx);
-        if (isLocked(prior.date, lockedThrough) && !(await settledTwinOf(tx, { ...prior, externalId }))) {
+        if (isLocked(prior.date, lockedThrough) && !twin) {
           const today = await companyToday(tx);
           const locked = await lockError(tx, today);
           if (locked) throw new Refused(locked);
@@ -455,9 +471,9 @@ export async function settlePendingCardRows(
           await tx.transaction.update({ where: { id: prior.id }, data: { isIgnored: true } });
           return;
         }
-        const files = await tx.document.count({ where: { transactionId: prior.id } });
-        if (files > 0) {
-          const twin = await settledTwinOf(tx, { ...prior, externalId });
+        // Files, notes, or a class, location or tag someone put on it (lib/labels.ts).
+        const kept = await tx.transaction.count({ where: { id: prior.id, ...HOLDS_WORK } });
+        if (kept > 0) {
           if (!twin) {
             await tx.transaction.update({
               where: { id: prior.id },
@@ -468,41 +484,46 @@ export async function settlePendingCardRows(
             }
             return;
           }
-          await moveDocuments(tx, prior.id, twin);
+          await moveAttached(tx, prior.id, twin.id);
+          if (twin.sure) await moveLabels(tx, prior.id, twin.id);
         }
         await tx.transaction.delete({ where: { id: prior.id } });
         if (prior.journalEntryId) {
           await tx.journalEntry.delete({ where: { id: prior.journalEntryId } });
         }
       });
+      if (replacedBy) taken.add(replacedBy);
       res.pendingRemoved++;
     } catch (err) {
       res.errors.push(`pending prune ${externalId}: ${publicMessage(err, `[sync] brex pending prune ${externalId}`)}`);
     }
   }
 
-  // Tombstones from the step above, still holding files: the settled row may
-  // have posted since. Give up after 45 days (a declined charge never posts);
-  // the files then stay on the hidden row, recoverable by an operator.
+  // Tombstones from the step above, still holding files, notes or labels: the
+  // settled row may have posted since. Give up after 45 days (a declined charge
+  // never posts); they then stay on the hidden row, recoverable by an operator.
   const orphans = await db.transaction.findMany({
     where: {
       source: "BREX_CARD",
       isPending: true,
-      isIgnored: true,
-      journalEntryId: null,
       date: { gte: new Date(now.getTime() - 45 * DAY_MS) },
-      documents: { some: {} },
+      ...HELD,
     },
     select: { id: true, externalId: true, amountCents: true, date: true, description: true },
   });
   for (const orphan of orphans) {
+    let replacedBy: string | undefined;
     try {
       await db.$tx(async (tx) => {
-        const twin = await settledTwinOf(tx, { ...orphan, externalId: orphan.externalId ?? "" });
+        const twin = await settledTwinOf(tx, { ...orphan, externalId: orphan.externalId ?? "" }, taken);
         if (!twin) return;
-        await moveDocuments(tx, orphan.id, twin);
+        replacedBy = twin.id;
+        await lockForEdit(tx, { transactionIds: [orphan.id, twin.id] });
+        await moveAttached(tx, orphan.id, twin.id);
+        if (twin.sure) await moveLabels(tx, orphan.id, twin.id);
         await tx.transaction.delete({ where: { id: orphan.id } });
       });
+      if (replacedBy) taken.add(replacedBy);
     } catch (err) {
       res.errors.push(`pending files ${orphan.externalId}: ${publicMessage(err, `[sync] brex pending files ${orphan.externalId}`)}`);
     }
@@ -511,18 +532,30 @@ export async function settlePendingCardRows(
 
 const DAY_MS = 86_400_000;
 
+/** A pending charge with something of a person's on it, which the settled row must get. */
+const HOLDS_WORK = {
+  OR: [...HAS_ATTACHED.OR, { classId: { not: null } }, { locationId: { not: null } }, { tags: { some: {} } }],
+} satisfies Prisma.TransactionWhereInput;
+
+/** One hidden until its settled row posts, holding that. Nobody can delete a pending charge, so a hidden one with work on it is only ever this. */
+const HELD = { isIgnored: true, journalEntryId: null, ...HOLDS_WORK } satisfies Prisma.TransactionWhereInput;
+
 /**
  * The settled card transaction a pending charge became, or null when none can
  * be told apart. Brex gives the settled row a new id and posts it at the
  * posting date, often for a different amount (a tip, a hotel hold), so the
  * match is: the expense id when the card row carries one; otherwise the same
  * merchant within 30 % of the amount, closest first; otherwise the only
- * settled charge of exactly that amount in the window.
+ * settled charge of exactly that amount in the window. `sure` is false for
+ * that last one more than a week off: it may be another purchase altogether.
+ * A file or a note can be moved off it again; a class would have moved money on a report.
+ * Of one merchant's, a row not in `taken` comes first, however close the amounts.
  */
 async function settledTwinOf(
   tx: TenantDb,
-  pending: { externalId: string; amountCents: number; date: Date; description: string }
-): Promise<string | null> {
+  pending: { externalId: string; amountCents: number; date: Date; description: string },
+  taken: ReadonlySet<string>
+): Promise<{ id: string; sure: boolean } | null> {
   const expenseId = pending.externalId.replace(/^brex_card_pending_/, "");
   const candidates = await tx.transaction.findMany({
     where: {
@@ -546,7 +579,7 @@ async function settledTwinOf(
       return false;
     }
   });
-  if (byExpense) return byExpense.id;
+  if (byExpense) return { id: byExpense.id, sure: true };
 
   const key = merchantKey(pending.description);
   const tolerance = Math.max(100, Math.round(pending.amountCents * 0.3));
@@ -555,14 +588,15 @@ async function settledTwinOf(
         .filter((c) => merchantKey(c.description) === key && Math.abs(c.amountCents - pending.amountCents) <= tolerance)
         .sort(
           (a, b) =>
+            Number(taken.has(a.id)) - Number(taken.has(b.id)) ||
             Math.abs(a.amountCents - pending.amountCents) - Math.abs(b.amountCents - pending.amountCents) ||
             Math.abs(a.date.getTime() - pending.date.getTime()) - Math.abs(b.date.getTime() - pending.date.getTime())
         )
     : [];
-  if (sameMerchant.length > 0) return sameMerchant[0].id;
+  if (sameMerchant.length > 0) return { id: sameMerchant[0].id, sure: true };
 
   const exact = candidates.filter((c) => c.amountCents === pending.amountCents);
-  return exact.length === 1 ? exact[0].id : null;
+  return exact.length === 1 ? { id: exact[0].id, sure: Math.abs(exact[0].date.getTime() - pending.date.getTime()) <= 7 * DAY_MS } : null;
 }
 
 export async function syncBrex(db: WorkspaceDb, token: string, opts: SyncOptions = {}): Promise<SyncResult> {

@@ -8,7 +8,9 @@ import { formatMoney } from "@/lib/currency";
 import { formatUSD } from "@/lib/money";
 import { endOfDay, formatDate, startOfDay, toInputDate } from "@/lib/period";
 import { companyToday } from "@/lib/companyClock";
+import { recurringStandings } from "@/lib/recurring";
 import { reconciliation, OPENING_BALANCE_CODE } from "@/lib/reconcile";
+import { statementDue, statementStandings } from "@/lib/statements";
 import { needsReview } from "@/lib/transactions";
 import { manualTwins } from "@/lib/duplicates";
 import { DUE_TO_FOUNDERS_CODE } from "@/lib/categorize/decide";
@@ -66,12 +68,13 @@ async function balancesAt(db: TenantDb, through: Date) {
 export async function closeChecks(db: TenantDb, from: Date, through: Date): Promise<CloseCheck[]> {
   const to = endOfDay(through);
   const range = `from=${toInputDate(from)}&to=${toInputDate(to)}`;
-  const [review, pending, recon, { accounts, usdOf, nativeOf }, twins] = await Promise.all([
+  const [review, pending, recon, { accounts, usdOf, nativeOf }, twins, statements] = await Promise.all([
     db.transaction.count({ where: { AND: [needsReview(null), { date: { gte: from, lte: to } }] } }),
     db.transaction.count({ where: { isPending: true, isIgnored: false, date: { gte: from, lte: to } } }),
     reconciliation(db),
     balancesAt(db, to),
     manualTwins(db),
+    statementStandings(db),
   ]);
   const checks: CloseCheck[] = [];
 
@@ -130,6 +133,27 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
         }
   );
 
+  // Only for a company that reconciles statements: the others are told by the
+  // check above, and nobody is sent to do paperwork they never started.
+  const reconciled = statements.filter((s) => s.finished.length > 0 && !s.account.isArchived);
+  const changed = reconciled.filter((s) => s.changed.length > 0);
+  const behind = reconciled.filter((s) => statementDue(s.finished[0].endDate, through));
+  if (reconciled.length > 0) {
+    checks.push({
+      id: "statements",
+      label: "Statements reconciled",
+      status: changed.length + behind.length === 0 ? "ok" : "todo",
+      detail:
+        changed.length + behind.length === 0
+          ? `Nothing changed since: ${reconciled.map((s) => `${s.account.name} through ${formatDate(s.finished[0].endDate)}`).join(", ")}.`
+          : [
+              ...changed.map((s) => `${s.account.name} has ${s.changed.length} ${s.changed.length === 1 ? "item" : "items"} changed after being reconciled.`),
+              ...behind.map((s) => `${s.account.name} is reconciled through ${formatDate(s.finished[0].endDate)} only.`),
+            ].join(" "),
+      href: "/reconcile",
+    });
+  }
+
   // Booked once a month is over, by a sync or an import; with neither since,
   // the period would close without it and the next one take it twice.
   const today = await companyToday(db);
@@ -141,6 +165,18 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
       status: "todo",
       detail: `${due} ${due === 1 ? "month of depreciation isn't" : "months of depreciation aren't"} booked yet. Book ${due === 1 ? "it" : "them"} on Assets before closing.`,
       href: "/assets",
+    });
+  }
+
+  // Closed over, one that is due waits for the books to be reopened.
+  const waiting = (await recurringStandings(db, today)).reduce((s, r) => s + r.due.filter((d) => !d.closed && d.date <= to).length, 0);
+  if (waiting > 0) {
+    checks.push({
+      id: "recurring",
+      label: "Recurring entries booked",
+      status: "todo",
+      detail: `${waiting} recurring ${waiting === 1 ? "entry is" : "entries are"} due and not booked. Book or skip ${waiting === 1 ? "it" : "them"} on Recurring before closing.`,
+      href: "/recurring",
     });
   }
 

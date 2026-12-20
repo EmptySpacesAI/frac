@@ -301,6 +301,18 @@ async function main() {
   await rejects("a trip in A can't be booked in B's entry", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { journalEntryId: B.entry.id } }), /foreign key/i);
   await rejects("the database refuses a trip of no miles", () => dbA.mileageTrip.update({ where: { id: tripA.id }, data: { milesTenths: 0 } }), /check constraint/i);
 
+  console.log("\n— recurring entries: A's stay A's, on A's accounts —");
+  const recurringData = { name: "Rent", frequency: "MONTHLY", firstOn: day, auto: true };
+  const recurringA = await dbA.recurringEntry.create({ data: recurringData });
+  const recurringB = await dbB.recurringEntry.create({ data: recurringData });
+  const recurringLine = { recurringId: recurringA.id, position: 0, accountId: A.expense.id, debitCents: 100 };
+  const rentLineA = await dbA.recurringLine.create({ data: recurringLine });
+  check("B sees none of A's, nor can change one, nor does an unscoped read", (await dbB.recurringEntry.updateMany({ where: { id: recurringA.id }, data: { name: "x" } })).count === 0 && (await dbB.recurringLine.count()) === 0 && (await systemDb.recurringEntry.count()) === 0 && (await systemDb.recurringLine.count()) === 0);
+  await rejects("a line in A can't be on B's account", () => dbA.recurringLine.update({ where: { id: rentLineA.id }, data: { accountId: B.expense.id } }), /foreign key/i);
+  await rejects("…nor on B's recurring entry", () => dbA.recurringLine.update({ where: { id: rentLineA.id }, data: { recurringId: recurringB.id } }), /foreign key/i);
+  await rejects("the database refuses a line that is both a debit and a credit", () => dbA.recurringLine.update({ where: { id: rentLineA.id }, data: { creditCents: 100 } }), /check constraint/i);
+  await rejects("…and one that ends before it starts", () => dbA.recurringEntry.update({ where: { id: recurringA.id }, data: { lastOn: new Date(day.getTime() - 86_400_000) } }), /check constraint/i);
+
   console.log("\n— home offices: A's stay A's —");
   const homeA = await dbA.homeOffice.create({ data: { year: 2025, basis: "SCHEDULE_C", method: "SIMPLIFIED", officeSqft: 100 } });
   check("B sees none of A's, nor can change it, nor does an unscoped read", (await dbB.homeOffice.count()) === 0 && (await dbB.homeOffice.updateMany({ where: { id: homeA.id }, data: { officeSqft: 1 } })).count === 0 && (await systemDb.homeOffice.count()) === 0);
@@ -388,6 +400,32 @@ async function main() {
   check("B can't remove A's document", !(await removeDocument(dbB, docId)).ok && (await dbA.document.count()) === 1);
   check("an HTML file is refused whatever it's called", !(await attachDocument(dbA, { transactionId: A.txn.id, filename: "r.pdf", bytes: new TextEncoder().encode("<html><script>"), uploadedByUserId: null })).ok);
 
+  console.log("\n— classes, locations and tags: A's lists stay A's —");
+  const [labelA, labelB] = await Promise.all([dbA.label.create({ data: { kind: "CLASS", name: "Retail" } }), dbB.label.create({ data: { kind: "CLASS", name: "Retail" } })]);
+  await dbA.transactionTag.create({ data: { transactionId: A.txn.id, labelId: labelA.id } });
+  check("both companies may have one of the same name, each seeing its own", (await dbA.label.count()) === 1 && (await dbB.label.findMany())[0].id === labelB.id);
+  check("B sees no tag of A's", (await dbB.transactionTag.count()) === 0);
+  await dbB.transactionTag.create({ data: { transactionId: B.txn.id, labelId: labelB.id } });
+  const crossFk = /Foreign key constraint|violates foreign key/i;
+  await rejects("a transaction in A cannot take B's class", () => dbA.transaction.updateMany({ where: { id: A.txn.id }, data: { classId: labelB.id } }), crossFk);
+  await rejects("…nor B's tag", () => dbA.transactionTag.create({ data: { transactionId: A.txn.id, labelId: labelB.id } }), crossFk);
+  await rejects("…nor A tag B's transaction", () => dbA.transactionTag.create({ data: { transactionId: B.txn.id, labelId: labelA.id } }), crossFk);
+  await dbA.transaction.update({ where: { id: A.txn.id }, data: { classId: labelA.id } });
+  await dbA.label.delete({ where: { id: labelA.id } });
+  const unlabelled = await dbA.transaction.findUniqueOrThrow({ where: { id: A.txn.id } });
+  check("deleting a label clears the column and leaves the transaction its company's", unlabelled.classId === null && unlabelled.workspaceId === a.id);
+
+  console.log("\n— statements: A's reconciling stays A's —");
+  const statement = (db: WorkspaceDb, accountId: string) =>
+    db.statementReconciliation.create({ data: { accountId, endDate: new Date("2026-01-31"), openingCents: 0, endingCents: 100 } });
+  const [stA, stB] = [await statement(dbA, A.cash.id), await statement(dbB, B.cash.id)];
+  const tick = (reconciliationId: string, accountId: string) => ({ data: { reconciliationId, accountId, itemKey: "t:x", date: new Date("2026-01-02"), description: "x", amountCents: 100 } });
+  await dbA.statementLine.create(tick(stA.id, A.cash.id));
+  await dbB.statementLine.create(tick(stB.id, B.cash.id));
+  check("each sees its own statement and tick", (await dbA.statementReconciliation.findMany()).map((r) => r.id).join() === stA.id && (await dbB.statementLine.findMany()).map((l) => l.reconciliationId).join() === stB.id);
+  await rejects("a statement in A can't be for B's account", () => dbA.statementReconciliation.update({ where: { id: stA.id }, data: { accountId: B.cash.id } }), crossFk);
+  await rejects("…nor a tick in A go on B's statement", () => dbA.statementLine.updateMany({ data: { reconciliationId: stB.id } }), crossFk);
+
   console.log("\n— invoices: A's customers and what they owe stay A's —");
   const bill = async (db: WorkspaceDb, name: string, accountId: string, transactionId: string) => {
     const c = await db.customer.create({ data: { name } });
@@ -467,7 +505,7 @@ async function main() {
     () => systemDb.account.create({ data: { workspaceId: a.id, code: "9998", name: "unscoped", type: "ASSET", normalBalance: "DEBIT" } }),
     /row-level security/i
   );
-  const [acc, lines, txns, settings, rules, budgets, parties, docs, files] = await Promise.all([
+  const [acc, lines, txns, settings, rules, budgets, parties, docs, files, labels, tags, statements, ticks] = await Promise.all([
     systemDb.account.count(),
     systemDb.journalLine.count(),
     systemDb.transaction.count(),
@@ -477,6 +515,10 @@ async function main() {
     systemDb.taxParty.count(),
     systemDb.document.count(),
     systemDb.documentContent.count(),
+    systemDb.label.count(),
+    systemDb.transactionTag.count(),
+    systemDb.statementReconciliation.count(),
+    systemDb.statementLine.count(),
   ]);
   const billing =
     (await systemDb.customer.count()) + (await systemDb.invoice.count()) + (await systemDb.invoiceLine.count()) +
@@ -485,8 +527,8 @@ async function main() {
   check("nor any customer, invoice, bill or item, nor anything on one", billing === 0, String(billing));
   check(
     "the unscoped client sees no ledger rows at all",
-    acc + lines + txns + settings + rules + budgets + parties + docs + files === 0,
-    `${acc}/${lines}/${txns}/${settings}/${rules}/${budgets}/${parties}/${docs}/${files}`
+    acc + lines + txns + settings + rules + budgets + parties + docs + files + labels + tags + statements + ticks === 0,
+    `${acc}/${lines}/${txns}/${settings}/${rules}/${budgets}/${parties}/${docs}/${files}/${labels}/${tags}/${statements}/${ticks}`
   );
 
   console.log("\n— interactive transactions —");

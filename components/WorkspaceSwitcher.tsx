@@ -47,10 +47,7 @@ export default function WorkspaceSwitcher({
     // lets the redirect through and turns a dropped request into a toast
     // rather than the error page (A1-22).
     start(async () => {
-      await runAction(async () => {
-        await switchWorkspace(form);
-        return { ok: true as const };
-      });
+      await runAction(() => switchWorkspace(form));
     });
   }
 

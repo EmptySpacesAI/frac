@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import type { PendingInvitation } from "@/lib/workspaces";
 
-const ROLE: Record<string, string> = { OWNER: "an owner", MEMBER: "a member", VIEWER: "a viewer (read-only)" };
+const ROLE: Record<string, string> = { OWNER: "an owner", ACCOUNTANT: "the accountant", MEMBER: "a member", VIEWER: "a viewer (read-only)" };
 
 /**
  * The invitations waiting for the signed-in person, each saying who sent it,

@@ -4,10 +4,10 @@ import { slidingWindow } from "@/lib/slidingWindow";
 import { clientIp } from "@/lib/oauthHttp";
 import { LINK_MINUTES } from "./constants";
 
-// The emails password sign-in sends, through Resend's HTTP API (no SDK: one
-// POST): a link to create an account (lib/auth/signUp.ts), a link to reset a
-// password, and — to an address that already has an account, instead of either
-// — a note saying how it signs in. RESEND_API_KEY is the key — in production a
+// The emails Frac sends, through Resend's HTTP API (no SDK: one POST): a link
+// to create an account (lib/auth/signUp.ts), a link to reset a password, to an
+// address that already has an account, instead of either, a note saying how it
+// signs in; and an invitation to a company (lib/invite.ts). RESEND_API_KEY is the key — in production a
 // send-only one, limited to notify.usefrac.app, the domain verified in Resend
 // (DNS in Cloudflare). EMAIL_FROM overrides the sender. See docs/sign-in.md.
 //
@@ -231,4 +231,95 @@ async function setPasswordEmail(user: { id: string; email: string }, url: string
       `If you didn't ask for this, ignore this email: nothing has changed.`,
     ],
   };
+}
+
+/** Whether an invitation is emailed (lib/invite.ts). Without a key the owner tells them, in development too. */
+export function emailsInvitations(): boolean {
+  return Boolean(process.env.RESEND_API_KEY);
+}
+
+// Invitations are counted apart from the sign-in links above, so that nobody
+// can spend an inbox's links, or everyone's, by inviting. An inviter is a
+// signed-in person, but accounts are free: hence the ceiling on all of them.
+const DAY_MS = 86_400_000;
+const INVITES_PER_INBOX_PER_DAY = 3;
+const INVITES_PER_INVITER_PER_DAY = 10;
+// A day's, and low: counted apart or not, every email goes out on one Resend
+// account, whose own daily allowance the sign-in links need. Past it nobody is
+// stuck, since the owner is told to pass the invitation on.
+const ALL_INVITES_PER_DAY = 60;
+const invitesToInbox = slidingWindow(INVITES_PER_INBOX_PER_DAY, DAY_MS);
+const invitesByInviter = slidingWindow(INVITES_PER_INVITER_PER_DAY, DAY_MS);
+const allInvites = slidingWindow(ALL_INVITES_PER_DAY, DAY_MS);
+
+/**
+ * Someone's address as a mail about them may print it, or null. Checked or not,
+ * an address is words its owner picked, and me+your-account-is-locked@…,
+ * account.is.locked@… or me@call-us.example is a sentence coming from us: its
+ * +tag is dropped, and one that is long, holds a number to call (555-0100 and
+ * 555.0100 included), has a hyphen in its domain, or has more than two words
+ * before the @ or three labels after it goes unnamed. Stricter than an invoice's
+ * (lib/invoiceEmail.ts), whose reader should be told who wants their money.
+ */
+function plainAddress(email: string): string | null {
+  const m = /^([a-z0-9]+(?:[._-][a-z0-9]+)?)(?:\+[^@]*)?@([a-z0-9]+(?:\.[a-z0-9]+){1,2})$/i.exec(email);
+  return m && m[1].length <= 30 && m[2].length <= 40 && !/\d{5}/.test((m[1] + m[2]).replace(/[._-]/g, "")) ? `${m[1]}@${m[2]}` : null;
+}
+
+/**
+ * Tells someone they were invited to a company's books. Awaited, unlike the
+ * links above: the inviter is told whether it went, and has to pass it on
+ * themselves if it didn't. False when a limit is spent or Resend refused it.
+ *
+ * The mail goes to whatever address the inviter typed, from Frac's own domain,
+ * so it must say nothing they wrote: a company named "Your account is locked,
+ * call 555-0100", or a person, would be Frac sending that sentence. It names
+ * the inviter by the one thing about them that is checked, their address, if it
+ * is a plain one, and never repeats the address it was sent to, whose +tag the
+ * inviter typed. The company and the inviter's name are shown after sign-in
+ * (InvitationList). The link is Frac's own sign-in page and grants nothing.
+ */
+export async function sendInvitationEmail(input: {
+  to: string;
+  inviter: { userId: string; email: string };
+  /** /login on this app. */
+  url: string;
+  days: number;
+}): Promise<boolean> {
+  const { to, inviter, url, days } = input;
+  const who = plainAddress(inviter.email);
+  const taken: Array<() => void> = [];
+  const take = (w: ReturnType<typeof slidingWindow>, key: string) => {
+    if (!w.take(key)) return false;
+    taken.push(() => w.refund(key));
+    return true;
+  };
+  const giveBack = () => taken.forEach((undo) => undo());
+  if (!take(invitesByInviter, inviter.userId) || !take(invitesToInbox, inbox(to)) || !take(allInvites, ALL)) {
+    giveBack();
+    console.error("[auth] invitation not emailed: a limit on invitations is spent.");
+    return false;
+  }
+  try {
+    await deliver({
+      to,
+      subject: `You're invited to a company's books on ${BRAND.name}`,
+      action: `Open ${BRAND.name}`,
+      url,
+      lines: [
+        `${who ?? "Someone"} invited you to work with them in ${BRAND.name}, where they keep their company's books. ` +
+          `Sign in with the address this came to, to see which company it is, and to accept or decline.`,
+        `The invitation is open for ${days} days. Nothing happens until you accept.`,
+        `If you don't know ${who ?? "who this is"}, ignore this email. ${BRAND.name} will never ask you for a password or a payment by email.`,
+      ],
+    });
+    return true;
+  } catch (e) {
+    // Only the inbox's: nothing reached it. The inviter's and everyone's stay
+    // spent, or refused addresses would be unlimited calls on the key the
+    // sign-in links need.
+    invitesToInbox.refund(inbox(to));
+    console.error("[auth] invitation not emailed:", e instanceof Error ? e.message : e);
+    return false;
+  }
 }

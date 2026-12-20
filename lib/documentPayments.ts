@@ -327,6 +327,8 @@ export type PaymentRow = {
   /** Of that, what the processor kept. */
   feeCents: number;
   recorded: boolean;
+  /** On the transaction, which taking off a recorded payment deletes. */
+  notes: number;
   locked: boolean;
 };
 
@@ -336,10 +338,14 @@ export async function paymentsOn(k: DocumentKind, db: TenantDb, id: string): Pro
   const recorded = new Set(
     (await db.journalEntry.findMany({ where: { id: { in: entries }, clientReference: { startsWith: k.recorded } }, select: { id: true } })).map((e) => e.id)
   );
+  const notes = new Map(
+    (await db.transactionNote.groupBy({ by: ["transactionId"], where: { transactionId: { in: settled.map((s) => s.transaction.id) } }, _count: { _all: true } })).map((n) => [n.transactionId, n._count._all])
+  );
   return settled.map((s) => ({
     id: s.paymentId, transactionId: s.transaction.id, date: s.date, description: s.transaction.description,
     matchedCents: s.matchedCents, amountCents: s.amountCents, feeCents: s.amountCents - s.bankCents,
     recorded: s.transaction.source === "MANUAL" && recorded.has(s.transaction.journalEntry?.id ?? ""),
+    notes: notes.get(s.transaction.id) ?? 0,
     locked: isLocked(s.date, lockedThrough),
   }));
 }

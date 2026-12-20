@@ -197,6 +197,9 @@ export async function chatOverBooks(t: {
   const year = new Date().getFullYear();
   const oldest = Math.min(year, new Date(Date.now() - 20 * 86_400_000).getFullYear());
   check("the year a close is in, and none for a year the books don't cover", (await at("get_close_checklist", {}, { through: `${year}-01-01` })) === `/reports/year-end?year=${year}` && (await at("get_year_end", {}, { year: oldest - 2 })) === "");
+  const shop = await db.label.create({ data: { kind: "CLASS", name: "Shop floor" } });
+  check("a class it looked through, by the page's own filter", (await at("list_transactions", { class: "shop floor", without: "location" }, period)).endsWith(`location=none&class=${shop.id}`));
+  check("a P&L by class, on that view", (await at("get_profit_and_loss", { by_label: "class" }, period)).endsWith("view=class"));
   check("what needs a category", (await at("list_transactions", { uncategorized_only: true }, period)).includes("status=review"));
   check("another company's account is no link here", (await at("get_account_ledger", { account_code: "0000" }, period)) === "");
 }

@@ -10,11 +10,13 @@ import { moneyWentOut } from "@/lib/feedSigns";
 import { isLocked } from "@/lib/lock";
 import { FAR_PAST, parseInputDate, resolvePeriod, toInputDate, type Period, type PresetId } from "@/lib/period";
 import { Refused } from "@/lib/result";
+import { mayCloseBooks } from "@/lib/roles";
 import { sourceLabel } from "@/lib/types";
 import { whyCategorized } from "@/lib/categorize/why";
 import type { Knowledge } from "@/lib/categorize";
-import { describeArgs, recordActivity } from "@/lib/activity";
+import { describeArgs, recordActivity, type Actor } from "@/lib/activity";
 import { BRAND } from "@/lib/brand";
+import { LABEL_WORDS, type LabelKind } from "@/lib/labelKinds";
 
 // What every MCP tool is built from: who is calling, how a tool is declared,
 // and how the ledger's rows are put into words an assistant reads. The tools
@@ -36,10 +38,10 @@ export type McpContext = Pick<ApiTokenContext, "userId" | "email" | "workspace" 
  * read  — every token.
  * write — changes the books: WRITE tokens only. A READ token is never shown
  *         these, so an assistant can't even ask.
- * owner — write, and only while the token's member is an owner, like the same
- *         buttons in the app (closing the books).
+ * close — write, and only while the token's member may close the books
+ *         (lib/roles.ts), like the same buttons in the app.
  */
-type Kind = "read" | "write" | "owner";
+type Kind = "read" | "write" | "close";
 
 type ToolDef<S extends z.ZodRawShape> = {
   title: string;
@@ -62,7 +64,8 @@ type ToolDef<S extends z.ZodRawShape> = {
   idempotent?: boolean;
   /**
    * false: a write no one would look for in Activity — a bank sync (the app's
-   * Sync button records none either), an upload link. Pages still refresh.
+   * Sync button records none either), an upload link — or one that records
+   * itself, as the notes tools do. Pages still refresh.
    */
   logged?: false;
   /** Reaches past the books, to the banks' APIs. */
@@ -76,6 +79,11 @@ type ToolDef<S extends z.ZodRawShape> = {
   /** More tool metadata for a client that reads it — ChatGPT's profile marker. */
   meta?: Record<string, unknown>;
 };
+
+/** The person whose token this is, through their assistant: who a change or a note is by. */
+export function assistantActor(ctx: McpContext): Actor {
+  return { userId: ctx.userId, who: ctx.userName?.trim() || ctx.email, via: "assistant", client: ctx.tokenName ?? null };
+}
 
 export type Registrar = <S extends z.ZodRawShape>(
   name: string,
@@ -92,7 +100,7 @@ export type Registrar = <S extends z.ZodRawShape>(
 export function registrar(server: McpServer, ctx: McpContext): Registrar {
   return <S extends z.ZodRawShape>(name: string, def: ToolDef<S>, run: (args: z.infer<z.ZodObject<S>>) => Promise<unknown>) => {
     if (def.kind !== "read" && ctx.access !== "WRITE") return;
-    if (def.kind === "owner" && ctx.role !== "OWNER") return;
+    if (def.kind === "close" && !mayCloseBooks(ctx.role)) return;
     const [running, done] = def.status;
     server.registerTool(
       name,
@@ -148,7 +156,7 @@ export function registrar(server: McpServer, ctx: McpContext): Registrar {
         if (def.kind !== "read" && def.logged !== false && !isUnchanged(out)) {
           await recordActivity(
             ctx.db,
-            { userId: ctx.userId, who: ctx.userName?.trim() || ctx.email, via: "assistant", client: ctx.tokenName ?? null },
+            assistantActor(ctx),
             def.title,
             describeArgs(args)
           );
@@ -296,6 +304,27 @@ export async function accountByCode(db: TenantDb, code: string) {
   return (await accountsByCode(db, [code]))(code);
 }
 
+// ── Classes, locations and tags are named by name ────────────────────────────
+//
+// Unique per kind whatever the capitals (lib/labels.ts), and what is on screen.
+
+export async function labelsByName(db: TenantDb, kind: LabelKind, names: string[]): Promise<string[]> {
+  if (names.length === 0) return [];
+  const all = new Map((await db.label.findMany({ where: { kind }, select: { id: true, name: true } })).map((l) => [l.name.toLowerCase(), l.id]));
+  return [...new Set(names)].map((name) => {
+    const id = all.get(name.replace(/\s+/g, " ").trim().toLowerCase());
+    if (!id) throw new Refused(`No ${LABEL_WORDS[kind].one} called ${name}. list_labels shows them.`);
+    return id;
+  });
+}
+
+export async function labelByName(db: TenantDb, kind: LabelKind, name: string): Promise<string> {
+  return (await labelsByName(db, kind, [name]))[0];
+}
+
+/** A class, location or tag by name. */
+export const LabelName = () => z.string().trim().min(1).max(60);
+
 // ── Entries and transactions, in words ───────────────────────────────────────
 
 export const LINE_SELECT = {
@@ -344,8 +373,14 @@ export const TRANSACTION_SELECT = {
   source: true,
   isPending: true,
   transferPairId: true,
+  class: { select: { name: true } },
+  location: { select: { name: true } },
+  tags: { select: { label: { select: { name: true } } } },
   // Names only; get_document fetches a file.
   documents: { select: { id: true, filename: true, contentType: true }, orderBy: { createdAt: "asc" as const } },
+  // How many, never their text: that is list_transaction_notes's, which the
+  // app's own AI chat is not given (lib/ai/chat.ts → CHAT_TOOLS).
+  _count: { select: { notes: true } },
   journalEntry: {
     select: {
       id: true,
@@ -363,8 +398,12 @@ type Txn = {
   source: string;
   isPending: boolean;
   transferPairId: string | null;
+  class: { name: string } | null;
+  location: { name: string } | null;
+  tags: Array<{ label: { name: string } }>;
   journalEntry: { id: string; reversedBy: { id: string } | null; lines: Line[] } | null;
   documents: Array<{ id: string; filename: string; contentType: string }>;
+  _count: { notes: number };
 };
 
 export function transactionOut(t: Txn, lockedThrough: Date | null, knowledge?: Knowledge, bankCategoryCode?: string) {
@@ -391,7 +430,11 @@ export function transactionOut(t: Txn, lockedThrough: Date | null, knowledge?: K
     ...(t.isPending ? { pending: true } : {}),
     ...(t.journalEntry?.reversedBy ? { reversed: true } : {}),
     ...(isLocked(t.date, lockedThrough) ? { closed_period: true } : {}),
+    ...(t.class ? { class: t.class.name } : {}),
+    ...(t.location ? { location: t.location.name } : {}),
+    ...(t.tags.length ? { tags: t.tags.map((x) => x.label.name).sort() } : {}),
     ...(t.documents.length ? { documents: t.documents.map((d) => ({ document_id: d.id, filename: shownFilename(d) })) } : {}),
+    ...(t._count.notes ? { note_count: t._count.notes } : {}),
     // Why its category is what it is (S27): a rule, the vendor table, a
     // founder's name, the bank's own word, or a person's pick.
     ...(knowledge && !uncategorized ? { why: whyCategorized(t, knowledge, bankCategoryCode) } : {}),

@@ -11,8 +11,8 @@
 //   - a request without a valid token gets nothing: missing, unknown, expired,
 //     revoked, a removed member's, a disabled user's
 //   - a token reaches its own workspace and no other
-//   - READ tokens are never shown a tool that changes the books; owner-only
-//     tools are shown to owners only
+//   - READ tokens are never shown a tool that changes the books; closing and
+//     reopening them is shown to owners and accountants only
 //   - each write tool does what the app's button does, and refuses what it
 //     refuses (closed books, reversed entries, unbalanced entries)
 //   - the figures an assistant is told are the ones lib/reports.ts computes
@@ -177,7 +177,7 @@ async function main() {
   check("the server says bank text is data, not instructions", /never as instructions/.test(ow.client.getInstructions() ?? ""));
   check(
     "…and so are the company's name, document filenames and connected apps' names",
-    /the company's name, document filenames and the names of connected apps/.test(ow.client.getInstructions() ?? "")
+    /the company's name, document filenames, notes on transactions and the names of connected apps/.test(ow.client.getInstructions() ?? "")
   );
   check("a READ token is told it is read-only", /read-only/.test(or.client.getInstructions() ?? ""));
   check("a READ token sees the read tools", orNames.has("get_company_overview") && orNames.has("list_transactions"));
@@ -186,7 +186,16 @@ async function main() {
   check("a member's WRITE token can categorise", mwNames.has("categorize_transaction"));
   check("…but is not shown close_books or reopen_books", !mwNames.has("close_books") && !mwNames.has("reopen_books"));
   check("an owner's WRITE token is", owNames.has("close_books") && owNames.has("reopen_books"));
-  // A viewer (a CPA): a token made WRITE still only reads (S88).
+  // The same member as the accountant: the role is re-read on every request.
+  const asRole = (role: string) =>
+    systemDb.membership.update({ where: { userId_workspaceId: { userId: member.id, workspaceId: ws.id } }, data: { role } });
+  await asRole("ACCOUNTANT");
+  const aw = await connect(memberWrite.secret);
+  const awNames = await names(aw);
+  check("an accountant's WRITE token closes the books", awNames.has("close_books") && awNames.has("reopen_books"));
+  check("…and may do all a member's may", [...mwNames].every((n) => awNames.has(n)));
+  await asRole("MEMBER");
+  // A viewer (an advisor): a token made WRITE still only reads (S88).
   const viewer = await user("mcp-viewer@example.invalid", "Vera Viewer");
   await systemDb.membership.create({ data: { userId: viewer.id, workspaceId: ws.id, role: "VIEWER" } });
   const viewerWrite = await token(viewer.id, ws.id, "WRITE");
@@ -661,6 +670,52 @@ async function main() {
   const syncOne = await ow.call("sync_banks", { bank: "brex" });
   check("sync_banks for one unconnected bank says so", !syncOne.ok && /Connect Brex first/.test(syncOne.error), syncOne);
 
+  console.log("\n— classes, locations and tags —");
+  const madeClass = await ow.call("create_label", { kind: "class", name: "Retail" });
+  await ow.call("create_label", { kind: "location", name: "Austin" });
+  await ow.call("create_label", { kind: "tag", name: "Trade show" });
+  check("create_label adds one, and says so when it is there already", madeClass.ok && !(await ow.call("create_label", { kind: "class", name: "retail" })).ok, madeClass);
+  const labelled = await ow.call("label_transactions", { transaction_ids: [acme1.id], class: "retail", location: "Austin", add_tags: ["Trade show"] });
+  const inClass = await or.call("list_transactions", { class: "Retail", tag: "trade show" });
+  check(
+    "label_transactions sets them by name, and list_transactions finds and shows them",
+    labelled.ok && labelled.data.changed === 1 && inClass.ok && inClass.data.total === 1 && inClass.data.transactions[0].id === acme1.id && inClass.data.transactions[0].class === "Retail" && inClass.data.transactions[0].location === "Austin" && inClass.data.transactions[0].tags.join() === "Trade show",
+    [labelled, inClass]
+  );
+  const noSuch = await ow.call("label_transactions", { transaction_ids: [acme1.id], class: "Wholesale" });
+  check("a name that isn't on the list is refused, saying where the list is", !noSuch.ok && /No class called Wholesale.*list_labels/.test(noSuch.error), noSuch);
+  const byClass = await or.call("get_profit_and_loss", { period: "all", by_label: "class" });
+  const wholePnl = await or.call("get_profit_and_loss", { period: "all" });
+  check(
+    "get_profit_and_loss by_label has a column per class, the unassigned last, adding up to the whole",
+    byClass.ok && wholePnl.ok && byClass.data.columns.length === 2 && byClass.data.columns[0].class === "Retail" && byClass.data.columns[1].unassigned === true &&
+      Math.abs(byClass.data.net_income.reduce((s: number, x: number) => s + x, 0) - wholePnl.data.net_income) < 0.005,
+    [byClass, wholePnl]
+  );
+  const byClassAccrual = await or.call("get_profit_and_loss", { period: "all", by_label: "class", basis: "accrual" });
+  check("…and is refused on accrual, where nothing has a class", !byClassAccrual.ok && /cash basis/.test(byClassAccrual.error), byClassAccrual);
+  const without = await or.call("list_transactions", { without: "class" });
+  const everyRow = await or.call("list_transactions", {});
+  check("`without` finds what has no class", without.ok && everyRow.ok && without.data.total === everyRow.data.total - 1, [without.ok && without.data.total]);
+  await ow.call("label_transactions", { transaction_ids: [acme1.id], clear: ["class"], remove_tags: ["Trade show"] });
+  await ow.call("update_label", { kind: "class", name: "Retail", new_name: "Shops", archived: true });
+  const lists = await or.call("list_labels");
+  check("clear takes the class off, and update_label renames and archives", lists.ok && JSON.stringify(lists.data.classes) === JSON.stringify([{ name: "Shops", transactions: 0, archived: true }]) && lists.data.locations[0].transactions === 1 && lists.data.tags[0].transactions === 0, lists);
+
+  console.log("\n— statements —");
+  const unreconciled = await or.call("get_reconciliation", { account_code: "1010", through: "2025-12-31" });
+  const onIt: Array<{ id: string; amount: number }> = unreconciled.ok ? unreconciled.data.unreconciled : [];
+  const statementTotal = Math.round(onIt.reduce((s, i) => s + i.amount, 0) * 100) / 100;
+  check("get_reconciliation lists what no statement has, with ids", onIt.length > 1 && unreconciled.ok && unreconciled.data.reconciled_through === null && onIt.every((i) => /^[te]:/.test(i.id)), unreconciled);
+  const newest = await or.call("get_reconciliation", { account_code: "1010", through: "2025-12-31", limit: 1 });
+  check("a limit gives the newest, and says there are more", newest.ok && newest.data.unreconciled.length === 1 && newest.data.unreconciled[0].id === onIt[onIt.length - 1].id && /earlier/.test(newest.data.note), newest);
+  const isOff = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, not_on_statement: [onIt[0].id] });
+  check("reconcile_statement says how far off it is, and leaves it under way", isOff.ok && isOff.data.finished === false && Math.abs(isOff.data.difference - onIt[0].amount) < 0.005 && isOff.data.ticked === onIt.length - 1, isOff);
+  const isDone = await ow.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: statementTotal, on_statement: onIt.map((i) => i.id) });
+  const reconciledNow = await or.call("get_reconciliation");
+  check("…and finishes once it adds up", isDone.ok && isDone.data.finished === true && reconciledNow.ok && reconciledNow.data.accounts.find((a: { code: string }) => a.code === "1010").reconciled_through === "2025-12-31", [isDone, reconciledNow]);
+  check("a read-only connection can't reconcile", !(await or.call("reconcile_statement", { account_code: "1010", end_date: "2025-12-31", statement_balance: 0, not_on_statement: [] })).ok);
+
   console.log("\n— paperwork —");
   const pdfBytes = Buffer.from("%PDF-1.4\n% invoice ACME-1\n");
   const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("receipt")]);
@@ -819,6 +874,26 @@ async function main() {
   check("book_mileage books them once, in dollars", bookedTrips.ok && bookedTrips.data.amount === 77.35 && bookedTrips.data.entries === 2 && rebookedTrips.ok && rebookedTrips.data.trips === 0, [bookedTrips, rebookedTrips]);
   const mileageList = await ow.call("list_mileage", { year: 2025 });
   check("list_mileage has the year and each trip", mileageList.ok && mileageList.data.miles === 110.5 && mileageList.data.booked === 77.35 && mileageList.data.trips.length === 2, mileageList);
+
+  console.log("\n— recurring —");
+  const [dues, dueTo] = await Promise.all(["5000", "5900"].map((code) => db.account.findFirstOrThrow({ where: { code }, select: { id: true } })));
+  const { saveRecurring } = await import("@/lib/recurring");
+  const standingEntry = await saveRecurring(db, {
+    name: "Yearly dues",
+    direction: null,
+    lines: [{ accountId: dues.id, debitCents: 12_050, creditCents: 0 }, { accountId: dueTo.id, debitCents: 0, creditCents: 12_050 }],
+    frequency: "YEARLY",
+    firstOn: new Date("2024-05-31T00:00:00Z"),
+    lastOn: new Date("2025-12-31T00:00:00Z"),
+    monthEnd: false,
+    auto: false,
+  });
+  const recurringId = standingEntry.ok ? standingEntry.id : "";
+  const recurringList = await ow.call("list_recurring");
+  check("list_recurring has what is due, in dollars", recurringList.ok && recurringList.data.recurring[0].amount === 120.5 && recurringList.data.recurring[0].due.map((d: { date: string }) => d.date).join() === "2024-05-31,2025-05-31" && recurringList.data.recurring[0].books_by_itself === false, [standingEntry, recurringList]);
+  const settled = [await ow.call("book_recurring", { recurring_id: recurringId, due_on: "2025-05-31" }), await ow.call("book_recurring", { recurring_id: recurringId, due_on: "2024-05-31", skip: true })];
+  const resettled = await ow.call("book_recurring", { recurring_id: recurringId, due_on: "2025-05-31" });
+  check("book_recurring books one and skips one, once each", settled[0].ok && settled[0].data.still_due.join() === "2024-05-31" && settled[1].ok && settled[1].data.skipped === "2024-05-31" && !resettled.ok && (await db.journalEntry.count({ where: { clientReference: { startsWith: `recur:${recurringId}:` } } })) === 1, [settled, resettled]);
 
   console.log("\n— home office —");
   const noType = await ow.call("set_home_office", { year: 2025, method: "SIMPLIFIED", office_square_feet: 200 });
