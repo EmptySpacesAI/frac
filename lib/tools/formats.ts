@@ -74,6 +74,8 @@ export type ToolDef = {
   where: string;
   /** How the bank writes this tool's payouts, or its payroll debits, as whole words (lib/categorize/normalize.ts → containsPhrase). */
   bank: string[];
+  /** Days from a sale to the payout it is in, at least and at most; a payroll's withdrawal, before and after the pay day. Left out, the kind's own (lib/tools/deposits.ts). */
+  lag?: { least: number; most: number };
   /** A balance that is spent from as well: a negative row that isn't a refund is a purchase. */
   wallet?: boolean;
 };
@@ -85,12 +87,12 @@ export const TOOLS = [
   { id: "square", name: "Square", kind: "sales", where: "Dashboard, Transactions, Export, Transactions CSV.", bank: ["square", "squareup", "sq"] },
   { id: "clover", name: "Clover", kind: "sales", where: "Dashboard, Transactions, Payments, Export.", bank: ["clover"] },
   { id: "toast", name: "Toast", kind: "sales", where: "Toast Web, Reports, Payments, then export; or PaymentDetails.csv from the nightly data export.", bank: ["toast", "toasttab", "toast inc"] },
-  { id: "shopify", name: "Shopify", kind: "sales", where: "Settings, Payments, View payouts, View transactions, Export.", bank: ["shopify"] },
-  { id: "stripe", name: "Stripe", kind: "sales", where: "Reports, Balance, Balance change from activity, Download, Itemized.", bank: ["stripe"] },
-  { id: "paypal", name: "PayPal", kind: "sales", where: "Activity, Statements, Activity download, with “Balance affecting” transactions, as CSV.", bank: ["paypal"], wallet: true },
-  { id: "venmo", name: "Venmo", kind: "sales", where: "Statements, pick the month, Download CSV.", bank: ["venmo"], wallet: true },
-  { id: "amazon", name: "Amazon", kind: "sales", where: "Seller Central, Payments, Reports Repository, Date range report, Transaction.", bank: ["amazon", "amzn"] },
-  { id: "etsy", name: "Etsy", kind: "sales", where: "Shop Manager, Finances, Monthly statements, Download CSV.", bank: ["etsy"] },
+  { id: "shopify", name: "Shopify", kind: "sales", where: "Settings, Payments, View payouts, View transactions, Export.", bank: ["shopify"], lag: { least: 2, most: 7 } },
+  { id: "stripe", name: "Stripe", kind: "sales", where: "Reports, Balance, Balance change from activity, Download, Itemized.", bank: ["stripe"], lag: { least: 2, most: 7 } },
+  { id: "paypal", name: "PayPal", kind: "sales", where: "Activity, Statements, Activity download, with “Balance affecting” transactions, as CSV.", bank: ["paypal"], lag: { least: 0, most: 14 }, wallet: true },
+  { id: "venmo", name: "Venmo", kind: "sales", where: "Statements, pick the month, Download CSV.", bank: ["venmo"], lag: { least: 0, most: 14 }, wallet: true },
+  { id: "amazon", name: "Amazon", kind: "sales", where: "Seller Central, Payments, Reports Repository, Date range report, Transaction.", bank: ["amazon", "amzn"], lag: { least: 14, most: 21 } },
+  { id: "etsy", name: "Etsy", kind: "sales", where: "Shop Manager, Finances, Monthly statements, Download CSV.", bank: ["etsy"], lag: { least: 3, most: 10 } },
   { id: "jobber", name: "Jobber", kind: "sales", where: "Reports, Invoices, Export.", bank: ["jobber"] },
   { id: "housecall", name: "Housecall Pro", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["housecall", "housecallpro", "hcp"] },
   { id: "servicetitan", name: "ServiceTitan", kind: "sales", where: "Any report of payments or paid invoices, exported.", bank: ["servicetitan"] },

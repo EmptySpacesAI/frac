@@ -43,7 +43,7 @@ export async function moveDeposits(input: z.infer<typeof Move>) {
   const r = await moveToClearing(auth.ctx.db, tool, parsed.data.lineIds, parsed.data.search);
   // Even when refused: some may have moved before the one that was.
   revalidateBooks();
-  if (r.ok) await noteWeb(auth.ctx, `Matched ${tool.name}'s bank transactions`, `${r.moved + r.more} filed against what was imported`);
+  if (r.ok) await noteWeb(auth.ctx, `Matched ${tool.name}'s bank transactions`, `${r.moved} filed against what was imported`);
   return r;
 }
 

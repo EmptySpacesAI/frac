@@ -173,6 +173,8 @@ type Row = {
   n: number;
   day: Date;
   id: string;
+  /** The sale this refund was written onto. A sale has one, so another date or amount is the same refund, changed. */
+  refundOf?: string;
   type: string;
   text: string;
   is: Treatment;
@@ -292,7 +294,7 @@ export const toolPrefix = (toolId: string) => `${TOOL_REFERENCE_PREFIX}${toolId}
 function referencesFor(toolId: string, readBy: string, rows: Array<{ r: Row; amounts: PlannedEntry["amounts"] }>): Array<{ rowKey: string; reference: string }> {
   const seen = new Map<string, number>();
   return rows.map(({ r, amounts }) => {
-    const rowKey = `${toolPrefix(toolId)}${readBy}:${hash(r.id, r.day.toISOString().slice(0, 10))}`;
+    const rowKey = `${toolPrefix(toolId)}${readBy}:${r.refundOf ? hash("refund", r.refundOf) : hash(r.id, r.day.toISOString().slice(0, 10))}`;
     const base = `${rowKey}:${hash(Object.entries(amounts).sort(([a], [b]) => (a < b ? -1 : 1)))}`;
     const n = seen.get(base) ?? 0;
     seen.set(base, n + 1);
@@ -329,7 +331,8 @@ export function openFile(tool: ToolDef, file: string[][], choices: Choices) {
   const refuse = (error: string) => ({ ok: false as const, error });
   const at = findHeadings(tool, rows);
   if (at < 0) return refuse("There are no columns to read in that file. Export it again as CSV or Excel, with its headings.");
-  const headings = rows[at].slice(0, MAX_COLUMNS);
+  // Without the blank ones at the end, which a spreadsheet adds under a cell that was pushed past them.
+  const headings = rows[at].slice(0, MAX_COLUMNS).join("\0").replace(/[\0\s]+$/, "").split("\0");
   const preset = presetFor(tool.id, headings);
   const other = preset ? null : recognise(headings);
   if (other && other.id !== tool.id) return refuse(`That is ${other.name}'s export, not ${tool.name}'s. Pick ${other.name} above, then import it.`);
@@ -466,7 +469,8 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     if (skip) return leave(skip.why, amount);
     if (counts === "out") return leave(`${status || "No status"}`, amount);
     // A payout is the bank's to show. What the tool charged for sending it isn't.
-    const charged = is === "out" && money.gross !== 0 && money.fees !== 0 && !!raw && !bad;
+    // Not on a type the person left out themselves: that is the whole row.
+    const charged = is === "out" && !own(choices.types, type) && money.gross !== 0 && money.fees !== 0 && !!raw && !bad;
     if (is === "out") {
       leave(type || "No type", charged ? money.gross : amount);
       if (!charged) return;
@@ -491,7 +495,8 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     }
     if (blank) return;
     if (preset?.total) {
-      const total = toolCents(other(r, preset.total));
+      const written = other(r, preset.total);
+      const total = written ? toolCents(written) : null;
       if (total !== null && total !== money.gross + money.tips) unequal.push({ where, got: money.gross + money.tips, total });
     }
     if (preset?.refund) {
@@ -500,7 +505,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
       const none = {} as Row["money"];
       for (const k of MONEY as Money[]) none[k] = 0;
       if (back[0] || back[1]) {
-        read.push({ n: i + 1, day: toolDay(other(r, date), order) ?? day, id, type: "Refund", text, is: is ?? "sale", money: { ...none, gross: back[0] || 0, tips: back[1] || 0 } });
+        read.push({ n: i + 1, day: toolDay(other(r, date), order) ?? day, id, refundOf: id, type: "Refund", text, is: is ?? "sale", money: { ...none, gross: back[0] || 0, tips: back[1] || 0 } });
       }
     }
     // An unanswered type or status is asked about below; until then its rows read as sales.

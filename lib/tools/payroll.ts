@@ -81,9 +81,10 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
   const all = { rows: 0, gross: 0, net: 0 };
   let since = { rows: 0, gross: 0, net: 0 };
   let lastDay = "";
+  let lastWho = "";
   body.forEach((r, i) => {
     const start = (r.find((c) => c.trim() !== "") ?? "").trim();
-    const who = cell(r, "employee");
+    const named = cell(r, "employee");
     if (!start) return;
     const where = `row ${i + 1}`;
     const money = {} as Pay["money"];
@@ -101,16 +102,21 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     // A sum of the rows over it: counted, it would double them. Most say so. One
     // with nobody's name on it is told by its figures, and one that has a name
     // and such figures is a person, as far as this can tell, and is pointed out.
+    const raw = cell(r, "date");
+    // Nobody's name, and a pay date of its own: the person above, paid again.
+    const again = !!mapping.employee && !named && !!lastWho && !!raw && raw !== lastDay;
+    const who = again ? lastWho : named;
     const nameless = !!mapping.employee && !who;
-    const isSum = [all, since].some((s) => s.rows >= (nameless ? 1 : 2) && s.gross === money.gross && s.net === money.net);
-    if (!nothing && !bad && (TOTAL.test(start) || TOTAL.test(who) || (isSum && !who))) {
+    const sumOf = (least: number) => [all, since].some((s) => s.rows >= least && s.gross === money.gross && s.net === money.net);
+    const isSum = !again && sumOf(nameless ? 1 : 2);
+    const label = TOTAL.test(start) || TOTAL.test(named) || (/\btotal/i.test(`${start} ${named}`) && sumOf(1));
+    if (!nothing && !bad && (label || (isSum && !who))) {
       since = { rows: 0, gross: 0, net: 0 };
       return void totals.push(money.net);
     }
-    if (TOTAL.test(start) || TOTAL.test(who)) return;
+    if (label) return;
     if (nameless && !nothing && !bad) return void unnamed.push(where);
     if (isSum && !nothing) same.push(where);
-    const raw = cell(r, "date");
     // A heading between people ("Department 100"), or one who wasn't paid.
     if (nothing) {
       lastDay = raw || lastDay;
@@ -119,6 +125,7 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     if (bad) return void unread.push(`${where}: ${bad}`);
     // Some reports write the date on the first row of a payroll only.
     if (raw) lastDay = raw;
+    lastWho = who;
     const day = typedDay ?? toolDay(lastDay, order);
     if (!day) return void undated.push(where);
     rows.push({ n: i + 1, day, who, money });

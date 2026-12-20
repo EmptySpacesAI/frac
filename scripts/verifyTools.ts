@@ -264,6 +264,11 @@ function knownExports() {
   check("a Toast refund is on the day it was given", toast.entries.some((e) => e.date.toISOString().slice(0, 10) === "2026-07-05" && e.amounts.returns === 1000 && e.amounts.clearing === -1200));
   const earlier = read("toast", fixture("toast").replace("PARTIAL,7/5/26 9:00 AM,10.00,2.00", ",,,"));
   check("…so a month exported again after a refund adds the refund and nothing else", earlier.entries.every((e) => toast.entries.some((t) => t.reference === e.reference)) && earlier.entries.length === toast.entries.length - 1);
+  const second = read("toast", fixture("toast").replace("7/5/26 9:00 AM,10.00,2.00", "7/9/26 9:00 AM,15.00,2.00"));
+  const refundOf = (x: ToolFile) => x.entries.find((e) => e.amounts.returns)!;
+  check("a second refund on one payment is that refund changed, not another beside it", refundOf(second).rowKey === refundOf(toast).rowKey && refundOf(second).reference !== refundOf(toast).reference);
+  check("a Toast file with no Total to check against still reads", read("toast", fixture("toast").replace("Gratuity,Total,", "Gratuity,Sum,")).problems.length === 0);
+  check("a type left out by hand is left out whole, fee and all", read("shopify", fixture("shopify").replace(",refund,#1001,visa,online,paid,2026-07-05,2026-07-05,-20.00,0.00,-20.00", ",adjustment,,,,paid,2026-07-05,2026-07-05,-20.00,15.00,-35.00"), { types: { adjustment: "out" } }).entries.length === 1);
   check("a gratuity inside Toast's amount already is caught by its total", read("toast", fixture("toast").replace("100.00,18.00,5.00,123.00", "105.00,18.00,5.00,123.00")).problems.some((p) => /Toast's own|own Total/.test(p)));
   check("what a column says is only noted when it says it", !read("square", square).notes.some((n) => /Other Tender/.test(n)) && read("square", square.replace("$10.80,$0.00,$0.00,,", "$0.00,$0.00,$10.80,Gift,")).notes.some((n) => /Other Tender/.test(n)));
   const hand = read("stripe", "Date,Type,Amount\r\n2026-07-01,charge,5.00");
@@ -335,6 +340,7 @@ function pure() {
   const ranOn = read("housecall", csv("Date,Customer,Amount", "2026-07-01,Ada,10.00", '2026-07-02,"27in Monitor,20.00', "2026-07-03,Cleo,30.00", "2026-07-04,Dov,40.00"));
   check("a quote never closed is named, not its rows lost", ranOn.problems.some((p) => /row 2 .*line up/.test(p) || /line up.*row 2/.test(p)), ranOn.problems);
   check("…and so is a comma that moved the cells along", read("housecall", csv("Date,Customer,Amount", "2026-07-01,Smith,120,5.00")).problems.some((p) => /line up/.test(p)));
+  check("…even when a spreadsheet gave it a heading with no name", read("housecall", csv("Date,Customer,Amount,", "2026-07-01,Smith,120,5.00")).problems.some((p) => /line up/.test(p)));
   check("a number that only looks like a rounded one is an ID", read("housecall", csv("Date,Transaction ID,Amount", "2026-07-01,4e81207,10.00")).problems.length === 0);
   const short = read("housecall", PAYMENTS.replace("219.15", "218.15"));
   check("a row that doesn't add up to the file's net stops the import and is named", short.problems.length === 1 && /A row doesn't add up/.test(short.problems[0]) && /row 1 \(2026-07-01, 1001\) comes to \$219\.15, the file says \$218\.15/.test(short.problems[0]), short.problems);
@@ -396,6 +402,10 @@ function payroll() {
   );
   const minus = read("adp", REGISTER.replace(",400.00,150.00,", ",-400.00,-150.00,").replace(",180.00,0.00,", ",-180.00,0.00,").replace(",60.00,0.00,", ",-60.00,0.00,"));
   check("withheld amounts written as a minus read the same", minus.problems.length === 0 && same(totals(minus), totals(r)), [minus.problems, totals(minus)]);
+  const dept = read("adp", csv("Employee,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,1000.00,200.00,800.00", "Total Department 100,,1000.00,200.00,800.00", "Total Counter Staff,,1000.00,200.00,800.00"));
+  check("a subtotal of one person is a subtotal, however it is called", totals(dept).wages === 100000 && dept.leftOut[0]?.rows === 2, [totals(dept), dept.leftOut]);
+  const grouped = read("adp", csv("Employee,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/03/2026,1000.00,200.00,800.00", ",07/10/2026,1000.00,200.00,800.00", ",07/17/2026,1000.00,200.00,800.00"));
+  check("a person's later pay days under one name are pay, not totals", grouped.entries.length === 3 && grouped.problems.length === 0 && grouped.entries[2].memo === "ADP payroll, 1 person", [grouped.problems, grouped.entries.length]);
   const silent = read("adp", `${REGISTER.replace("Grand Total", "")}`);
   check("a total that doesn't say so is told by its figures, and listed", silent.problems.length === 0 && same(totals(silent), totals(r)) && silent.leftOut[0]?.rows === 2, [silent.problems, silent.leftOut]);
   const rewards = read("adp", csv("Department,Employee,Check Date,Gross Pay,Net Pay", "Total Rewards,A. Park,07/02/2026,100.00,100.00", "Total Rewards,B. Ortiz,07/02/2026,90.00,90.00", "Ops,,07/02/2026,55.00,55.00"));
@@ -429,7 +439,7 @@ async function withDatabase() {
   const { createJournalEntry } = await import("@/lib/journal");
   const { importedTools } = await import("@/lib/tools/status");
   const { profitAndLoss, trialBalance } = await import("@/lib/reports");
-  const { closeBooks } = await import("@/lib/lock");
+  const { closeBooks, setBooksLock } = await import("@/lib/lock");
   const { reverseEntry } = await import("@/lib/journalEdits");
   const { withSyncLock } = await import("@/lib/syncWorkspace");
   const { endOfDay } = await import("@/lib/period");
@@ -453,7 +463,7 @@ async function withDatabase() {
       return Number(s._sum.debitCents ?? 0) - Number(s._sum.creditCents ?? 0);
     };
 
-    check("a tab-separated file with commas in it is read by its tabs", toolRows(input("Date\tCustomer\tAmount\nJul 1, 2026\tDoe, Jane\t1,200.00\n", "sales.tsv"))[1].join("|") === "Jul 1, 2026|Doe, Jane|1,200.00");
+    check("a tab-separated file with commas in it is read by its tabs", toolRows(hcp, input("Date\tCustomer\tAmount\nJul 1, 2026\tDoe, Jane\t1,200.00\n", "sales.tsv"))[1].join("|") === "Jul 1, 2026|Doe, Jane|1,200.00");
 
     console.log("\n— database: looking first —");
     const before = await db.account.count();
@@ -550,11 +560,17 @@ async function withDatabase() {
     const ids = twice1!.rows.filter((r) => !r.outside).map((r) => r.lineId);
     const movedNow = await moveToClearing(sdb, square, ids);
     const after = await toolBank(sdb, square);
-    check("moved, the clearing account is at zero and nothing is counted twice", movedNow.ok && movedNow.moved === 2 && movedNow.more === 0 && after?.leftCents === 0 && after.twiceCents === 0 && after.rows.length === 2, [movedNow, after]);
-    const rule = await sdb.categoryRule.findFirst({ where: { account: { name: "Square Clearing" } } });
-    check("the next deposit goes to clearing on its own", rule?.direction === "IN" && /square/.test(rule.matchKey), rule);
+    check("moved, the clearing account is at zero and nothing is counted twice", movedNow.ok && movedNow.moved === 2 && after?.leftCents === 0 && after.twiceCents === 0 && after.rows.length === 2, [movedNow, after]);
     const june = await sdb.journalLine.findFirstOrThrow({ where: { journalEntry: { date: day("2026-06-20") }, accountId: { not: checking.id } }, include: { account: true } });
-    check("…and one from before the import is left where it was: nothing else books its sales", june.account.code === "4990");
+    check(
+      "no rule is taught while an older deposit is uncategorized under that name: the rule would take it out of income",
+      movedNow.ok && !movedNow.taught && june.account.code === "4990" && (await sdb.categoryRule.count({ where: { account: { name: "Square Clearing" } } })) === 0
+    );
+    await sdb.journalLine.update({ where: { id: june.id }, data: { accountId: await acct("4000") } });
+    await bankRow("2026-07-03", "SQUARE INC DES:SQ0703B", 10, "4000");
+    const again2 = await moveToClearing(sdb, square, (await toolBank(sdb, square))!.rows.filter((r) => !r.outside).map((r) => r.lineId));
+    const rule = await sdb.categoryRule.findFirst({ where: { account: { name: "Square Clearing" } } });
+    check("with that one filed, the next deposit goes to clearing on its own", again2.ok && again2.taught && rule?.direction === "IN" && /square/.test(rule.matchKey), [again2, rule]);
     check("a row that isn't the tool's can't be moved by its id", !(await moveToClearing(sdb, square, [june.id])).ok);
     await bankRow("2026-07-02", "BANKCARD DEP 1234", 100, "4990");
     check("a bank that writes it another way is searched by its words", (await toolBank(sdb, square, "bankcard dep"))?.rows.length === 1 && (await toolBank(sdb, square))?.rows.length === 2);
@@ -565,20 +581,36 @@ async function withDatabase() {
     await bankRow("2026-07-08", "GUSTO 70003", -16760, "5200");
     await bankRow("2026-07-05", "GUSTO FEE 70004", -4600, "5200");
     await bankRow("2026-06-23", "GUSTO NET 50001", -50000, "5200");
+    await bankRow("2026-07-06", "GUSTO CND 80005", -30000, "5300");
+    await bankRow("2026-07-06", "GUSTO 401K 80006", -500, "5200");
     await importToolFile(sdb, tool("gusto"), input(JOURNAL), true);
     const pays = await toolBank(sdb, tool("gusto"));
     check(
-      "a payroll's withdrawals are found from before the pay day; the fee stays a cost, and taxes are told by their words or amount",
-      pays?.rows.map((r) => `${r.cents} ${r.to}`).join("|") === "92070 Gusto Clearing|21408 Payroll Taxes Payable|69880 Gusto Clearing|16760 Payroll Taxes Payable" && pays.twiceCents === 200118 && pays.leftCents === 161950,
+      "a payroll's withdrawals are found from before the pay day; a fee and a contractor stay costs, and taxes are told by their words or amount",
+      pays?.rows.map((r) => `${r.cents} ${r.to}`).join("|") === "92070 Gusto Clearing|21408 Payroll Taxes Payable|500 Payroll Deductions Payable|69880 Gusto Clearing|16760 Payroll Taxes Payable" && pays.twiceCents === 200618 && pays.leftCents === 161950,
       pays
     );
     await moveToClearing(sdb, tool("gusto"), pays!.rows.map((r) => r.lineId));
+    const learned = (await sdb.categoryRule.findMany({ where: { matchKey: { startsWith: "gusto" } }, include: { account: true } })).map((r) => `${r.matchKey} ${r.account.name}`).sort();
+    check("a name the bank gives net pay and taxes alike teaches no rule; names of their own do", learned.join("|") === "gusto 401k Payroll Deductions Payable|gusto net Gusto Clearing|gusto tax Payroll Taxes Payable" || learned.join("|") === "gusto net Gusto Clearing|gusto tax Payroll Taxes Payable", learned);
     const paidOff = await toolBank(sdb, tool("gusto"));
     const taxLeft = await sdb.journalLine.aggregate({ where: { account: { name: "Payroll Taxes Payable" } }, _sum: { debitCents: true, creditCents: true } });
     check("moved, net pay and taxes are paid off, and wages are what people earned", paidOff?.leftCents === 0 && paidOff.rows.length === 0 && Number(taxLeft._sum.debitCents) === Number(taxLeft._sum.creditCents), [paidOff, taxLeft]);
+    const gap = KNOWN[0].file.replace(/2026-07-0/g, "2026-09-0").replace(/txA/g, "txS").replace(/payA/g, "payS");
+    await importToolFile(sdb, square, input(gap), true);
+    await bankRow("2026-08-12", "SQUARE INC DES:SQ0812", 7700, "4000");
+    const gapped = (await toolBank(sdb, square))?.rows.find((r) => r.date === "2026-08-12");
+    check("a deposit in a month nobody imported, between two that were, isn't counted twice", gapped?.outside === true, gapped);
+    await removeToolEntries(sdb, square, day("2026-09-01"), day("2026-09-30"));
+    await sdb.account.update({ where: { workspaceId_code: { workspaceId: shop.id, code: "1210" } }, data: { name: "Card sales in transit", code: "1150" } });
+    check("a clearing account recoded anywhere is still found", (await toolBank(sdb, square))?.clearing.code === "1150");
     await closeBooks(sdb, day("2026-07-31"));
     const shut = await toolBank(sdb, square);
     check("in a closed month what is counted twice is still shown, and can't be moved", shut?.rows.length === 2 && shut.rows.every((r) => r.stuck === "closed") && !(await moveToClearing(sdb, square, shut.rows.map((r) => r.lineId))).ok, shut);
+
+    await setBooksLock(sdb, null);
+    const gone2 = await removeToolEntries(sdb, square, day("2026-07-01"), day("2026-07-31"));
+    check("with the last of a tool's entries gone, its deposits are sales again", gone2.ok && gone2.forgot === 1 && (await toolBank(sdb, square)) === null, gone2);
 
     console.log("\n— database: refusals —");
     const short = await importToolFile(db, hcp, input(PAYMENTS.replace("219.15", "218.15").replace(/1001/g, "2001")), true);

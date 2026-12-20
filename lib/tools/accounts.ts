@@ -3,7 +3,7 @@ import type { TaxCategory } from "@/lib/taxForms";
 import type { AccountType } from "@/lib/types";
 import { CASH_ON_HAND_CODE, isRevenueCode, isWiseAccountCode } from "@/lib/accounts";
 import { toolPrefix, type Slot } from "@/lib/tools/read";
-import type { ToolDef } from "@/lib/tools/formats";
+import type { ToolDef, ToolKind } from "@/lib/tools/formats";
 
 // Which account each part of an imported sale or payroll books to. A company's own
 // account for it is used when there is one — a shop's "Sales Tax Payable", a
@@ -27,10 +27,24 @@ type Wanted = {
 const named = (pattern: RegExp) => (a: { name: string }) => pattern.test(a.name);
 const coded = (code: string) => (a: { code: string }) => a.code === code;
 
-/** What a payroll's net pay line says. Its clearing account is found again by it, whatever it is called by then. */
-export const NET_PAY = "Net pay";
-/** And the line for the taxes on it, which the bank pays on their own (lib/tools/deposits.ts). */
-export const TAXES_OWED = "Withheld and employer taxes";
+/**
+ * What an entry's line says it is. The accounts an import uses are found again
+ * by these (clearingAccountOf, lib/tools/deposits.ts), whatever they are
+ * called or coded by then.
+ */
+export const LINE: Record<ToolKind, Partial<Record<Slot, string>>> = {
+  sales: { clearing: "Payout due" },
+  payroll: {
+    clearing: "Net pay",
+    wages: "Gross pay",
+    tipsPaid: "Tips paid out",
+    reimbursed: "Reimbursements",
+    employerTaxes: "Employer taxes",
+    benefits: "Employer benefits",
+    taxesOwed: "Withheld and employer taxes",
+    deductionsOwed: "Deductions and employer benefits",
+  },
+};
 
 /** 1210–1299: current assets that aren't banks, clear of 1200 Treasury and of the codes a QuickBooks import hands out (1100–1199 banks, 1300 and up). */
 const CLEARING = { code: 1210, to: 1299 };
@@ -154,9 +168,8 @@ type Existing = { id: string; code: string; name: string; type: string; isArchiv
 export async function clearingAccountOf(db: TenantDb, tool: ToolDef): Promise<{ id: string; code: string; name: string } | null> {
   const line = await db.journalLine.findFirst({
     where: {
-      ...(tool.kind === "sales"
-        ? { account: { type: "ASSET", isCash: false, isArchived: false, code: { gte: "1200", lte: "1499" } } }
-        : { account: { type: "LIABILITY", isArchived: false }, memo: NET_PAY }),
+      memo: LINE[tool.kind].clearing,
+      account: { isArchived: false },
       journalEntry: { clientReference: { startsWith: toolPrefix(tool.id) } },
     },
     select: { account: { select: { id: true, code: true, name: true } } },

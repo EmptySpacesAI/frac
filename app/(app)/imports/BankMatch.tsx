@@ -64,8 +64,8 @@ export default function BankMatch({ workspaceId, tool, name, kind, bank, canEdit
           </AlertTitle>
           <AlertDescription>
             {sales
-              ? `These deposits are filed as income, and the sales in them were imported. Move them to ${shown.clearing.name}. From then on ${name}'s deposits go there on their own, and its sales count when you import them.`
-              : `These withdrawals are filed as an expense, and the payroll they paid was imported. Move them to what they paid off. From then on ${name}'s withdrawals go there on their own, and its payrolls count when you import them.`}
+              ? `These deposits are filed as income, and the sales in them were imported. Move them to ${shown.clearing.name}. Once ${name}'s deposits go there, its sales count when you import them, not when the bank is paid.`
+              : `These withdrawals are filed as an expense, and the payroll they paid was imported. Move them to what they paid off. Once ${name}'s withdrawals go there, its payrolls count when you import them, not when the bank pays.`}
           </AlertDescription>
         </Alert>
       )}
@@ -172,7 +172,7 @@ function Rows({
               <TableCell className="min-w-40 whitespace-normal">
                 {r.description}
                 {(r.stuck || r.outside) && (
-                  <span className="block text-xs text-muted-foreground">{r.stuck ? STUCK[r.stuck] : "Probably for days that weren’t imported"}</span>
+                  <span className="block text-xs text-muted-foreground">{r.stuck ? STUCK[r.stuck] : "Probably for something that wasn’t imported"}</span>
                 )}
               </TableCell>
               <TableCell className="text-muted-foreground">{r.from}</TableCell>
@@ -196,7 +196,11 @@ function Rows({
                 start(async () => {
                   const r = await runAction(() => moveDeposits({ ws: workspaceId, tool, lineIds: [...picked], ...(search ? { search } : {}) }));
                   if (!r.ok || !("moved" in r)) return;
-                  toast.success(`Moved ${r.moved} ${r.moved === 1 ? what : `${what}s`}${r.more ? `, and ${r.more} more like ${r.moved === 1 ? "it" : "them"}` : ""}.`);
+                  toast.success(`Moved ${r.moved} ${r.moved === 1 ? what : `${what}s`}.`, {
+                    description: r.taught
+                      ? `${name}'s next ones will go there on their own.`
+                      : `No rule was made of it, as others like ${r.moved === 1 ? "it" : "them"} belong elsewhere or are still uncategorized. Look here again after the next ones arrive.`,
+                  });
                 });
               }}
             >

@@ -6,10 +6,10 @@ import { lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { fail, Refused } from "@/lib/result";
 import { withSyncLock } from "@/lib/syncWorkspace";
-import { accountsFor, NET_PAY, TAXES_OWED, type SlotAccount } from "@/lib/tools/accounts";
+import { accountsFor, clearingAccountOf, LINE, type SlotAccount } from "@/lib/tools/accounts";
 import type { ToolDef } from "@/lib/tools/formats";
 import { readPayrollFile } from "@/lib/tools/payroll";
-import { MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
+import { findHeadings, MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
 import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 
 // Books a tool's export as journal entries, one a sale (lib/tools/read.ts) or
@@ -39,20 +39,20 @@ export type ToolPreview = Omit<ToolFile, "entries"> & {
 export type ToolImportResult = ToolPreview | { ok: false; error: string; partial?: { entries: number } };
 
 /** A file's rows, CSV or Excel. Cut off at the limit, the last payroll or day in it would be half there, so a longer one is refused. */
-export function toolRows(file: { name: string; bytes: Uint8Array }): string[][] {
-  const rows = rowsOf(file);
+export function toolRows(tool: ToolDef, file: { name: string; bytes: Uint8Array }): string[][] {
+  const rows = rowsOf(tool, file);
   if (rows.length > READ_ROWS) {
     throw new Refused(`That file has more than ${MAX_TOOL_ROWS.toLocaleString("en-US")} rows. Export a shorter period at a time and import each; they can overlap.`);
   }
   return rows;
 }
 
-function rowsOf(file: { name: string; bytes: Uint8Array }): string[][] {
+function rowsOf(tool: ToolDef, file: { name: string; bytes: Uint8Array }): string[][] {
   if (looksLikeXlsx(file.bytes)) {
     try {
-      const rows = readXlsx(file.bytes, READ_ROWS);
-      // A sheet's row ends at its last filled cell. Full width, so an empty last column isn't a row out of line.
-      const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+      const rows = readXlsx(file.bytes, READ_ROWS + 1);
+      // A sheet's row ends at its last filled cell. Brought up to the headings' width, an empty last column isn't a row out of line.
+      const width = rows[findHeadings(tool, rows)]?.length ?? 0;
       return rows.map((r) => (r.length < width ? [...r, ...Array<string>(width - r.length).fill("")] : r));
     } catch (e) {
       if (e instanceof NotASpreadsheet) throw new Refused(`${file.name} couldn't be read as an Excel file. Export it again, or as CSV.`);
@@ -85,7 +85,7 @@ const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
 async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput, write: boolean): Promise<ToolImportResult> {
   const payroll = tool.kind === "payroll";
-  const file = (payroll ? readPayrollFile : readSalesFile)(tool, toolRows(input), input.choices);
+  const file = (payroll ? readPayrollFile : readSalesFile)(tool, toolRows(tool, input), input.choices);
   if (!file.ok) return file;
   const { entries: planned, ...shown } = file;
   const days = planned.map((e) => e.date.getTime());
@@ -148,17 +148,6 @@ const ORDER: Slot[] = [
   "wages", "tipsPaid", "reimbursed", "employerTaxes", "benefits", "taxesOwed", "deductionsOwed",
   "clearing",
 ];
-/** What a payroll's lines say, as one entry has them all. */
-const LINE_MEMO: Partial<Record<Slot, string>> = {
-  wages: "Gross pay",
-  tipsPaid: "Tips paid out",
-  reimbursed: "Reimbursements",
-  employerTaxes: "Employer taxes",
-  benefits: "Employer benefits",
-  taxesOwed: TAXES_OWED,
-  deductionsOwed: "Deductions and employer benefits",
-};
-
 /**
  * Which planned entries are new, which are in the books already, which are
  * there with other figures, and the days that were imported from a file read
@@ -230,7 +219,7 @@ async function book(
           for (const [slot, cents] of Object.entries(e.amounts) as Array<[Slot, number]>) {
             const id = idOf(slot);
             byAccount.set(id, (byAccount.get(id) ?? 0) + cents);
-            const memo = slot === "clearing" && tool.kind === "payroll" ? NET_PAY : LINE_MEMO[slot];
+            const memo = LINE[tool.kind][slot];
             if (memo && !memos.has(id)) memos.set(id, memo);
           }
           const lines = [...byAccount].filter(([, cents]) => cents !== 0);
@@ -271,12 +260,13 @@ export async function removeToolEntries(
   tool: ToolDef,
   from: Date,
   to: Date
-): Promise<{ ok: true; removed: number; reversed: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; removed: number; reversed: number; forgot: number } | { ok: false; error: string }> {
   try {
     const done = await withSyncLock(db, async () => {
       const where = { clientReference: { startsWith: toolPrefix(tool.id) }, date: { gte: from, lte: to } };
       const oldest = await db.journalEntry.findFirst({ where, orderBy: { date: "asc" }, select: { date: true } });
       if (!oldest) throw new Refused(`Nothing was imported from ${tool.name} between ${isoDay(from)} and ${isoDay(to)}.`);
+      const clearing = await clearingAccountOf(db, tool);
       const reversed = await db.journalEntry.count({ where: { ...where, reversedBy: { isNot: null } } });
       let removed = 0;
       for (;;) {
@@ -290,7 +280,11 @@ export async function removeToolEntries(
         removed += n;
         if (n === 0) break;
       }
-      return { removed, reversed };
+      // With nothing of the tool's left, its deposits are sales again. A rule
+      // that still sent them to clearing would keep them out of income for good.
+      const left = await db.journalEntry.count({ where: { clientReference: { startsWith: toolPrefix(tool.id) } } });
+      const forgot = left || !clearing ? 0 : (await db.categoryRule.deleteMany({ where: { accountId: clearing.id } })).count;
+      return { removed, reversed, forgot };
     });
     if (done.busy) return { ok: false, error: "A sync or another import is running for this company. Try again in a minute." };
     return { ok: true, ...done.value };

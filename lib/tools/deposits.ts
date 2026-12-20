@@ -1,10 +1,10 @@
-import { pickBankLine } from "@/lib/accounts";
-import { containsPhrase, normalizeText, searchText } from "@/lib/categorize/normalize";
+import { pickBankLine, UNCATEGORIZED_CODES } from "@/lib/accounts";
+import { containsPhrase, merchantKey, normalizeText, searchText } from "@/lib/categorize/normalize";
 import { INFLOW_VENDORS } from "@/lib/categorize/vendors";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { recategorizeLine } from "@/lib/journalEdits";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
-import { clearingAccountOf, TAXES_OWED } from "@/lib/tools/accounts";
+import { clearingAccountOf, LINE } from "@/lib/tools/accounts";
 import type { ToolDef } from "@/lib/tools/formats";
 import { toolPrefix } from "@/lib/tools/read";
 
@@ -14,15 +14,16 @@ import { toolPrefix } from "@/lib/tools/read";
 // the two cancel. The categorizer can't know that a company imports (the vendor
 // table files "STRIPE TRANSFER" as revenue, and for a company that doesn't
 // import it is right), so this finds those rows, and moves the ones the person
-// picks. Moving teaches the rule every other category pick does, so the tool's
+// picks. Moving teaches the rule any other category pick does, so the tool's
 // next payouts go to clearing on their own.
 
 const DAY = 86_400_000;
+const dayOf = (d: Date) => Math.floor(d.getTime() / DAY);
 const daysFrom = (d: Date, days: number) => new Date(d.getTime() + days * DAY);
-/** How far around the imported days to look: payouts land after the sale, and a payroll is collected before the pay day. */
-const LOOK = { sales: { before: 0, after: 10 }, payroll: { before: 5, after: 3 } };
-/** Over a weekend and a holiday, a payout is this late at most. One later still pays out sales from after the import. */
-const PAYOUT_DAYS = 4;
+/** Most tools pay out the next working day: over a weekend and a holiday, four days. */
+const PAYOUT = { least: 1, most: 4 };
+/** A payroll is collected before its pay day, and a paper check clears after it. */
+const COLLECTED = { before: 5, after: 3 };
 export const MAX_MOVED = 300;
 
 export type BankRow = {
@@ -35,7 +36,7 @@ export type BankRow = {
   to: string;
   /** Why it can't be moved here. */
   stuck: "closed" | "split" | null;
-  /** Most likely for sales from before the first imported day or after the last, which nothing else books. */
+  /** Most likely for something that wasn't imported, and so in the books once: listed, not counted and not picked. */
   outside: boolean;
 };
 export type ToolBank = {
@@ -47,39 +48,70 @@ export type ToolBank = {
   twiceCents: number;
 };
 
-type Found = Omit<BankRow, "to"> & { toId: string; learn: boolean };
+type Account = { id: string; code: string; name: string };
+type Found = Omit<BankRow, "to"> & { to: Account; key: string; learn: boolean };
 
 /** Words that say a deposit from a processor isn't a payout: a refund from them, a loan. */
 const NOT_A_PAYOUT = INFLOW_VENDORS[0].unless ?? [];
-const FEE = /\b(fees?|invoice|billing|subscription)\b/;
+/** A payroll company's own charge, and what it pays to people who aren't on the payroll. Costs of their own. */
+const NOT_PAYROLL = /\b(fees?|invoice|billing|subscription|contractors?|cnd|1099)\b/;
 const TAX = /\b(tax|taxes)\b/;
+const BENEFIT = /\b(401k|401 k|retirement|benefits?|insurance|hsa|fsa|garnish\w*)\b/;
 
 /** `search` is what the person says their bank writes, when it isn't the tool's name ("BANKCARD DEP"). */
 async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
-  const imported = { clientReference: { startsWith: toolPrefix(tool.id) } };
-  const [span, clearing] = await Promise.all([
-    db.journalEntry.aggregate({ where: { ...imported, reversedBy: { is: null } }, _min: { date: true }, _max: { date: true } }),
-    clearingAccountOf(db, tool),
-  ]);
-  const first = span._min.date;
-  if (!first || !clearing) return null;
-  const last = span._max.date!;
   const sales = tool.kind === "sales";
-  const look = LOOK[tool.kind];
+  const memo = LINE[tool.kind];
+  const prefix = toolPrefix(tool.id);
+  const [clearing, dates, lines] = await Promise.all([
+    clearingAccountOf(db, tool),
+    // The days something is due from: not a refund's, which can be months
+    // after its sale. Told apart by the database, since a year is a line a sale.
+    db.$queryRaw<Array<{ date: Date }>>`
+      SELECT DISTINCT e."date" FROM "JournalEntry" e
+      JOIN "JournalLine" l ON l."journalEntryId" = e."id" AND l."memo" = ${memo.clearing}
+      WHERE e."clientReference" LIKE ${`${prefix}%`}
+        AND (CASE WHEN ${sales} THEN l."debitCents" ELSE l."creditCents" END) > 0
+        AND NOT EXISTS (SELECT 1 FROM "JournalEntry" r WHERE r."reversesId" = e."id")`,
+    sales
+      ? []
+      : db.journalLine.findMany({
+          where: {
+            memo: { in: [memo.clearing!, memo.wages!, memo.employerTaxes!, memo.taxesOwed!, memo.deductionsOwed!] },
+            journalEntry: { clientReference: { startsWith: prefix }, reversedBy: { is: null } },
+          },
+          select: { memo: true, creditCents: true, account: { select: { id: true, code: true, name: true } } },
+        }),
+  ]);
+  if (!clearing || dates.length === 0) return null;
+  const said = (what: string | undefined) => lines.filter((l) => l.memo === what);
+  const due = new Set(dates.map((d) => dayOf(d.date)));
+  const { least, most } = tool.lag ?? PAYOUT;
+  const near = (from: number, to: number) => {
+    for (let d = from; d <= to; d++) if (due.has(d)) return true;
+    return false;
+  };
+  const covered = (d: number) => (sales ? near(d - most, d - least) : near(d - COLLECTED.after, d + COLLECTED.before));
 
-  // A payroll's taxes leave the bank on their own, for an amount the import knows.
-  const taxLines = sales
-    ? []
-    : await db.journalLine.findMany({ where: { memo: TAXES_OWED, journalEntry: imported, account: { type: "LIABILITY" } }, select: { accountId: true, creditCents: true, account: { select: { code: true, name: true } } } });
-  const taxes = taxLines[0] && { id: taxLines[0].accountId, code: taxLines[0].account.code, name: taxLines[0].account.name };
-  const taxCents = new Set(taxLines.map((l) => Number(l.creditCents)));
+  const taxes: Account | undefined = said(memo.taxesOwed)[0]?.account;
+  const deductions: Account | undefined = said(memo.deductionsOwed)[0]?.account;
+  const centsOf = (what: string | undefined) => new Set(said(what).map((l) => Number(l.creditCents)));
+  const taxCents = centsOf(memo.taxesOwed);
+  const netCents = centsOf(memo.clearing);
+  const wageCodes = new Set(["5200", ...UNCATEGORIZED_CODES, ...[...said(memo.wages), ...said(memo.employerTaxes)].map((l) => l.account.code)]);
 
   const typed = normalizeText(search ?? "");
   const phrases = typed.length >= 3 ? [typed] : tool.bank;
+  // A loop, not Math.min(...): a year of sales is a year of days, but a search reads them all.
+  let [first, last] = [Infinity, -Infinity];
+  for (const d of due) [first, last] = [Math.min(first, d), Math.max(last, d)];
   const [txns, lockedThrough] = await Promise.all([
     db.transaction.findMany({
       where: {
-        date: { gte: daysFrom(first, -look.before), lt: daysFrom(last, look.after + 1) },
+        date: {
+          gte: new Date((first - (sales ? 0 : COLLECTED.before)) * DAY),
+          lt: daysFrom(new Date(last * DAY), (sales ? most + 7 : COLLECTED.after) + 1),
+        },
         amountCents: sales ? { gt: 0 } : { lt: 0 },
         isPending: false,
         isIgnored: false,
@@ -107,16 +139,25 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
   const rows = txns.flatMap((t): Found[] => {
     const text = searchText(t.description);
     if (!phrases.some((p) => containsPhrase(text, p))) return [];
-    if (sales ? NOT_A_PAYOUT.some((w) => containsPhrase(text, w)) : FEE.test(text)) return [];
-    const lines = (t.journalEntry?.lines ?? []).map((l) => ({ ...l, debitCents: Number(l.debitCents), creditCents: Number(l.creditCents) }));
-    const bank = pickBankLine(t.source, lines, Number(t.amountCents));
-    const counted = lines.filter((l) => l !== bank && l.account.type === (sales ? "INCOME" : "EXPENSE"));
+    if (sales ? NOT_A_PAYOUT.some((w) => containsPhrase(text, w)) : NOT_PAYROLL.test(text)) return [];
+    const parts = (t.journalEntry?.lines ?? []).map((l) => ({ ...l, debitCents: Number(l.debitCents), creditCents: Number(l.creditCents) }));
+    const bank = pickBankLine(t.source, parts, Number(t.amountCents));
+    const counted = parts.filter((l) => l !== bank && l.account.type === (sales ? "INCOME" : "EXPENSE"));
     if (counted.length === 0) return [];
     const total = Math.abs(Number(t.amountCents));
-    // Told by its words, or else by its amount, which teaches nothing: the bank writes both the same way.
-    const says = !sales && !!taxes && TAX.test(text);
-    const isTax = says || (!sales && !!taxes && taxCents.has(total));
-    const to = isTax ? taxes! : clearing;
+    // A payroll's taxes and deductions leave the bank on their own. Told by
+    // the words, or else by an amount the import knows.
+    let to: Account = clearing;
+    let byAmount = false;
+    if (!sales) {
+      if (taxes && TAX.test(text)) to = taxes;
+      else if (BENEFIT.test(text)) {
+        if (!deductions) return [];
+        to = deductions;
+      } else if (taxes && taxCents.has(total) && !netCents.has(total)) [to, byAmount] = [taxes, true];
+    }
+    // Filed by a person to something other than pay, and for no amount that was imported: their word stands.
+    const pay = sales || to !== clearing || netCents.has(total) || wageCodes.has(counted[0].account.code);
     return [
       {
         lineId: counted[0].id,
@@ -124,29 +165,31 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
         description: t.description,
         cents: counted.reduce((n, l) => n + Math.abs(l.debitCents - l.creditCents), 0),
         from: `${counted[0].account.code} ${counted[0].account.name}`,
-        stuck: isLocked(t.date, lockedThrough) ? "closed" : lines.length !== 2 ? "split" : null,
-        outside: sales && (t.date < daysFrom(first, 1) || t.date >= daysFrom(last, PAYOUT_DAYS + 1)),
-        toId: to.id,
-        learn: !isTax || says,
+        stuck: isLocked(t.date, lockedThrough) ? "closed" : parts.length !== 2 ? "split" : null,
+        outside: !covered(dayOf(t.date)) || !pay,
+        to,
+        key: merchantKey(t.description),
+        learn: !byAmount,
       },
     ];
   });
-  // What a rule may not sweep along: the bank's rows from before anything was imported.
-  const since = sales ? daysFrom(first, 1) : daysFrom(first, -look.before);
-  return { clearing, taxes, since, rows };
+  // A bank that writes net pay and taxes the same way: one rule can't send each to its own account.
+  const goes = new Map<string, Set<string>>();
+  for (const r of rows) goes.set(r.key, (goes.get(r.key) ?? new Set()).add(r.to.id));
+  return { clearing, rows: rows.map((r) => ({ ...r, learn: r.learn && goes.get(r.key)!.size === 1 })) };
 }
 
 /** What a tool's clearing account has left on it, and the bank's rows that count an import a second time. */
 export async function toolBank(db: TenantDb, tool: ToolDef, search?: string | null): Promise<ToolBank | null> {
   const found = await find(db, tool, search);
   if (!found) return null;
-  const { clearing, taxes, rows } = found;
+  const { clearing, rows } = found;
   const sum = await db.journalLine.aggregate({ where: { accountId: clearing.id }, _sum: { debitCents: true, creditCents: true } });
   const debit = Number(sum._sum.debitCents ?? 0) - Number(sum._sum.creditCents ?? 0);
   return {
     clearing,
     leftCents: tool.kind === "sales" ? debit : -debit || 0,
-    rows: rows.map(({ toId, learn: _, ...r }) => ({ ...r, to: toId === clearing.id ? clearing.name : taxes!.name })),
+    rows: rows.map(({ lineId, date, description, cents, from, to, stuck, outside }) => ({ lineId, date, description, cents, from, to: to.name, stuck, outside })),
     twiceCents: rows.filter((r) => !r.outside).reduce((n, r) => n + r.cents, 0),
   };
 }
@@ -155,39 +198,38 @@ export async function toolBank(db: TenantDb, tool: ToolDef, search?: string | nu
  * Moves the picked rows to where they belong, each as a category pick is
  * (lib/journalEdits.ts): refused in a closed period, and learned. The ids come
  * from the browser, so only rows this finds itself are moved.
+ *
+ * Nothing is learned while a row that wasn't picked is uncategorized under the
+ * same name: a rule files every one of those, now and at each sync, and one
+ * from before the first import pays out sales nothing else books (`taught`
+ * false says so).
  */
 export async function moveToClearing(
   db: WorkspaceDb,
   tool: ToolDef,
   lineIds: string[],
   search?: string | null
-): Promise<{ ok: true; moved: number; more: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; moved: number; taught: boolean } | { ok: false; error: string }> {
   const found = await find(db, tool, search);
   const picked = new Set(lineIds);
   const rows = (found?.rows ?? []).filter((r) => picked.has(r.lineId) && !r.stuck).slice(0, MAX_MOVED);
   if (!found || rows.length === 0) return { ok: false, error: "Those bank transactions have been changed since. Reload the page." };
+  const open = await db.transaction.findMany({
+    where: {
+      amountCents: tool.kind === "sales" ? { gt: 0 } : { lt: 0 },
+      journalEntry: { is: { lines: { some: { account: { code: { in: [...UNCATEGORIZED_CODES] } }, id: { notIn: rows.map((r) => r.lineId) } } } } },
+    },
+    select: { description: true },
+  });
+  const waiting = new Set(open.map((t) => merchantKey(t.description)));
   let moved = 0;
-  let more = 0;
+  let taught = true;
   for (const r of rows) {
-    const done = await recategorizeLine(db, r.lineId, r.toId, { learn: r.learn });
+    const learn = r.learn && !waiting.has(r.key);
+    const done = await recategorizeLine(db, r.lineId, r.to.id, { learn });
     if (!done.ok) return { ok: false, error: moved ? `${done.error} ${moved} of ${rows.length} were moved before that.` : done.error };
     moved++;
-    // The rule sweeps up uncategorized rows from the same counterparty. Ones
-    // from before the first import pay out sales nothing else books: they go back.
-    const swept = done.undo?.swept ?? [];
-    // A picked one swept up is only one of them, reached before its turn.
-    more += swept.filter((s) => !picked.has(s.id)).length;
-    for (const from of new Set(swept.map((s) => s.from))) {
-      const { count } = await db.journalLine.updateMany({
-        where: {
-          id: { in: swept.filter((s) => s.from === from).map((s) => s.id) },
-          accountId: r.toId,
-          journalEntry: { date: { lt: found.since } },
-        },
-        data: { accountId: from },
-      });
-      more -= count;
-    }
+    if (!learn) taught = false;
   }
-  return { ok: true, moved, more };
+  return { ok: true, moved, taught };
 }
