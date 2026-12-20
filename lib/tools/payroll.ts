@@ -82,6 +82,7 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
   let since = { rows: 0, gross: 0, net: 0 };
   let lastDay = "";
   let lastWho = "";
+  const starts = new Set<string>();
   body.forEach((r, i) => {
     const start = (r.find((c) => c.trim() !== "") ?? "").trim();
     const named = cell(r, "employee");
@@ -109,18 +110,20 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     const nameless = !!mapping.employee && !who;
     const sumOf = (least: number) => [all, since].some((s) => s.rows >= least && s.gross === money.gross && s.net === money.net);
     const isSum = sumOf(nameless ? 1 : 2);
-    // Beside a person's name, only a first cell that ends in "total" makes a
-    // total of them: "Total Fitness LLC" is who they work for.
+    // "Total Fitness LLC" in the first cell of every row is who they work for,
+    // so beside a name it takes a label not seen yet, over figures that add up.
+    const labelled = !named || start === named;
     const label =
       TOTAL.test(named) ||
-      (named && start !== named ? /\btotals?:?$/i.test(start) : TOTAL.test(start)) ||
-      ((nameless || again || start === named) && /\btotal/i.test(start) && sumOf(1));
-    if (!nothing && !bad && (label || (isSum && !named))) {
+      (labelled ? TOTAL.test(start) : /\btotals?:?$/i.test(start)) ||
+      (sumOf(1) && (/\btotal/i.test(named) || (!starts.has(start) && (labelled ? /\btotal/i : TOTAL).test(start))));
+    if (!nothing && !bad && (label || (isSum && !named && !again))) {
       since = { rows: 0, gross: 0, net: 0 };
       return void totals.push(money.net);
     }
     if (label) return;
-    if (nameless && !nothing && !bad) return void unnamed.push(where);
+    // A day of its own says a payday, its figures a total: the person has to say.
+    if ((nameless || (again && sumOf(2))) && !nothing && !bad) return void unnamed.push(where);
     if (!nothing && (isSum || (again && sumOf(1)))) same.push(where);
     // A heading between people ("Department 100"), or one who wasn't paid.
     if (nothing) {
@@ -131,6 +134,7 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     // Some reports write the date on the first row of a payroll only.
     if (raw) lastDay = raw;
     lastWho = who;
+    starts.add(start);
     const day = typedDay ?? toolDay(lastDay, order);
     if (!day) return void undated.push(where);
     rows.push({ n: i + 1, day, who, money });
@@ -143,7 +147,7 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
   if (misread.length) out.problems.push(misreadProblem(misread));
   if (totals.length) out.leftOut.push({ why: "Totals of the rows above them", rows: totals.length, cents: totals.reduce((a, b) => a + b, 0) });
   if (same.length) out.notes.push(`Paid exactly what the people above come to together, so check it is a person and not a subtotal: ${some(same, String)}.`);
-  if (unnamed.length) out.problems.push(`These rows have amounts and no employee, so they may be subtotals: ${some(unnamed, String)}. Take them out of the file, or pick another column for Employee.`);
+  if (unnamed.length) out.problems.push(`These rows have amounts and no employee, so they may be subtotals: ${some(unnamed, String)}. Take them out of the file if they are, write the name in if they aren't, or pick another column for Employee.`);
   if (undated.length) out.problems.push(`These rows have no pay date that can be read: ${some(undated, String)}.`);
   if (unread.length) out.problems.push(`These amounts can't be read: ${some(unread, String)}.`);
 

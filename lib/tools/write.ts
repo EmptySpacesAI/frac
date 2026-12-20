@@ -21,6 +21,7 @@ import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 export const MAX_TOOL_FILE_BYTES = 10 * 1024 * 1024;
 /** Entries written per database transaction, as a ledger import has (lib/quickbooksImport.ts). */
 const BATCH = 100;
+const REMOVE_BATCH = 1000;
 const WRITE_WAIT = { maxWait: 10_000, timeout: 30_000 };
 /** Room above the row limit for a title and a glossary over the headings. */
 const READ_ROWS = MAX_TOOL_ROWS + 100;
@@ -275,7 +276,7 @@ export async function removeToolEntries(
   tool: ToolDef,
   from: Date,
   to: Date
-): Promise<{ ok: true; removed: number; reversed: number; forgot: number } | { ok: false; error: string; partial?: { removed: number } }> {
+): Promise<{ ok: true; removed: number; reversed: number; forgot: number; kept: string[] } | { ok: false; error: string; partial?: { removed: number } }> {
   let removed = 0;
   try {
     const done = await withSyncLock(db, async () => {
@@ -288,29 +289,31 @@ export async function removeToolEntries(
         ? (await db.journalLine.findMany({ where: { memo: { in: owedMemos }, journalEntry: { clientReference: { startsWith: toolPrefix(tool.id) } } }, select: { accountId: true }, distinct: ["accountId"] })).map((l) => l.accountId)
         : [];
       const reversed = await db.journalEntry.count({ where: { ...where, reversedBy: { isNot: null } } });
-      for (;;) {
+      const kept: string[] = [];
+      let forgot = 0;
+      for (let more = true; more; ) {
         const n = await db.$tx(async (tx) => {
           const locked = await lockError(tx, oldest.date);
           if (locked) throw new Refused(locked);
-          const ids = (await tx.journalEntry.findMany({ where: { ...where, reversedBy: { is: null } }, select: { id: true }, take: 1000 })).map((e) => e.id);
-          if (ids.length === 0) return 0;
-          return (await tx.journalEntry.deleteMany({ where: { id: { in: ids }, reversedBy: { is: null } } })).count;
+          const ids = (await tx.journalEntry.findMany({ where: { ...where, reversedBy: { is: null } }, select: { id: true }, take: REMOVE_BATCH })).map((e) => e.id);
+          const gone = ids.length ? (await tx.journalEntry.deleteMany({ where: { id: { in: ids }, reversedBy: { is: null } } })).count : 0;
+          more = ids.length === REMOVE_BATCH;
+          // With nothing of the tool's left, its deposits are sales again, and
+          // its withdrawals wages. A rule that still sent them to clearing, or
+          // to what was owed, would keep them out of the profit and loss for good.
+          if (more || (await tx.journalEntry.count({ where: { clientReference: { startsWith: toolPrefix(tool.id) }, reversedBy: { is: null } } }))) return gone;
+          const rules = await tx.categoryRule.findMany({ where: { accountId: { in: [...(clearing ? [clearing.id] : []), ...owed] } }, select: { id: true, matchKey: true, accountId: true } });
+          // Only this tool uses its clearing account. What is owed is shared, with
+          // another payroll's rules and the person's own, so one there that
+          // doesn't have the tool's name is told of and not deleted.
+          const its = rules.filter((r) => r.accountId === clearing?.id || tool.bank.some((p) => containsPhrase(r.matchKey, p)));
+          kept.push(...rules.filter((r) => !its.includes(r)).map((r) => r.matchKey));
+          forgot = (await tx.categoryRule.deleteMany({ where: { id: { in: its.map((r) => r.id) } } })).count;
+          return gone;
         }, WRITE_WAIT);
         removed += n;
-        if (n === 0) break;
       }
-      // With nothing of the tool's left, its deposits are sales again, and its
-      // withdrawals wages. A rule that still sent them to clearing, or to what
-      // was owed, would keep them out of the profit and loss for good.
-      const left = await db.journalEntry.count({ where: { clientReference: { startsWith: toolPrefix(tool.id) }, reversedBy: { is: null } } });
-      let forgot = 0;
-      if (!left) {
-        const rules = await db.categoryRule.findMany({ where: { accountId: { in: [...(clearing ? [clearing.id] : []), ...owed] } }, select: { id: true, matchKey: true, accountId: true } });
-        // Only this tool uses its clearing account; what is owed is shared with any other payroll's.
-        const its = rules.filter((r) => r.accountId === clearing?.id || tool.bank.some((p) => containsPhrase(r.matchKey, p)));
-        forgot = (await db.categoryRule.deleteMany({ where: { id: { in: its.map((r) => r.id) } } })).count;
-      }
-      return { removed, reversed, forgot };
+      return { removed, reversed, forgot, kept };
     });
     if (done.busy) return { ok: false, error: "A sync or another import is running for this company. Try again in a minute." };
     return { ok: true, ...done.value };

@@ -91,7 +91,9 @@ withdrawal to its clearing account or to Payroll Taxes Payable.
   of its own and isn't listed. One you filed to something other than pay is
   listed but not picked, unless its amount is an imported one.
 - When everything imported from a tool is removed, its rules go too, and its
-  next deposits are income again.
+  next deposits are income again. A rule onto Payroll Taxes Payable or Payroll
+  Deductions Payable that doesn't have the tool's name may be your own: it is
+  named, and left for you to forget.
 - Transactions in a closed period and split ones are listed and counted, and
   can't be moved here.
 - If your bank writes something else than the tool's name ("BANKCARD DEP" for

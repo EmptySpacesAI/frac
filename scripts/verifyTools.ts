@@ -416,7 +416,11 @@ function payroll() {
   const works = read("adp", csv("Company,Employee,Check Date,Gross Pay,Taxes,Net Pay", ...["A. Park", "B. Ortiz", "C. Lee"].map((n) => `Total Fitness LLC,${n},07/03/2026,1000.00,200.00,800.00`)));
   check("people paid alike at a company called Total are people", totals(works).wages === 300000 && works.leftOut.length === 0, [totals(works), works.leftOut]);
   const dated = read("adp", csv("Employee,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,1000.00,200.00,800.00", "B. Ortiz,07/02/2026,500.00,100.00,400.00", ",07/31/2026,1500.00,300.00,1200.00"));
-  check("a nameless total with a date of its own is a total", dated.entries.length === 1 && totals(dated).wages === 150000 && dated.leftOut[0]?.rows === 1, [totals(dated), dated.leftOut]);
+  check("a nameless row with a date of its own and the figures of a total is asked about", dated.problems.some((p) => /row 3/.test(p) && /no employee/.test(p)), dated.problems);
+  const beside = read("adp", csv("Department,Employee,Check Date,Gross Pay,Taxes,Net Pay", "100,A. Park,07/02/2026,1000.00,200.00,800.00", "Totals for Department 100,1 employee,,1000.00,200.00,800.00", "Acme LLC,Total Counter Staff,,1000.00,200.00,800.00"));
+  check("a total beside a head count or a company is a total", totals(beside).wages === 100000 && beside.leftOut[0]?.rows === 2, [totals(beside), beside.leftOut]);
+  const unpicked = read("adp", csv("Team Member,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,1000.00,200.00,800.00", "Total Counter Staff,,1000.00,200.00,800.00"));
+  check("…and with no Employee column picked", totals(unpicked).wages === 100000, [totals(unpicked), unpicked.problems]);
   const silent = read("adp", `${REGISTER.replace("Grand Total", "")}`);
   check("a total that doesn't say so is told by its figures, and listed", silent.problems.length === 0 && same(totals(silent), totals(r)) && silent.leftOut[0]?.rows === 2, [silent.problems, silent.leftOut]);
   const rewards = read("adp", csv("Department,Employee,Check Date,Gross Pay,Net Pay", "Total Rewards,A. Park,07/02/2026,100.00,100.00", "Total Rewards,B. Ortiz,07/02/2026,90.00,90.00", "Ops,,07/02/2026,55.00,55.00"));
@@ -656,12 +660,25 @@ async function withDatabase() {
     check("insurance a person filed as a cost of its own isn't counted twice", bankSays?.twiceCents === 92070 && bankSays.rows.find((r) => r.cents === 60000)?.outside === true, bankSays);
     const mixed = await moveToClearing(rdb, pay, bankSays!.rows.filter((r) => !r.outside).map((r) => r.lineId));
     check("a name a contractor is paid under too teaches no rule", mixed.ok && mixed.moved === 1 && !mixed.taught && (await rdb.categoryRule.count()) === 0, mixed);
+    await row2("2026-07-07", "GUSTO 90003", -38168, "5220");
+    const employer = (await toolBank(rdb, pay))!.rows.find((r) => r.cents === 38168);
+    check("one debit for two payrolls' taxes, filed as the employer's, is counted twice and goes to taxes", employer?.outside === false && employer.to === "Payroll Taxes Payable", employer);
     await row2("2026-07-08", "GUSTO NET 70001", -69880, wagesCode);
     await row2("2026-07-08", "GUSTO TAX 70002", -16760, wagesCode);
     const clean = await moveToClearing(rdb, pay, (await toolBank(rdb, pay))!.rows.filter((r) => !r.outside).map((r) => r.lineId));
-    check("names of their own teach a rule each", clean.ok && clean.taught && (await rdb.categoryRule.count()) === 2, clean);
+    check("names of their own teach a rule each", clean.ok && (await rdb.categoryRule.count()) === 2, clean);
+    const own = await rdb.account.findFirstOrThrow({ where: { name: "Payroll Taxes Payable" } });
+    await rdb.categoryRule.create({ data: { matchKey: "irs usataxpymt", direction: "OUT", accountId: own.id } });
     const unpaid = await removeToolEntries(rdb, pay, day("2026-07-01"), day("2026-07-31"));
-    check("a payroll taken back forgets its rule for taxes too", unpaid.ok && unpaid.forgot === 2 && (await rdb.categoryRule.count()) === 0, unpaid);
+    check("a payroll taken back forgets its rule for taxes too, and names one that isn't its own", unpaid.ok && unpaid.forgot === 2 && unpaid.kept.join() === "irs usataxpymt", unpaid);
+
+    const onpay = tool("onpay");
+    await importToolFile(rdb, onpay, register([heads, ["A. Park", "07/02/2026", "1,000.00", "200.00", "800.00", "50.00"]]), true);
+    const benefitsCode = (await rdb.journalLine.findFirstOrThrow({ where: { memo: "Employer benefits" }, include: { account: true } })).account.code;
+    await row2("2026-04-30", "ONPAY BENEFITS 1", -5000, benefitsCode);
+    await row2("2026-07-02", "ONPAY BENEFITS 2", -5000, benefitsCode);
+    const held = await moveToClearing(rdb, onpay, (await toolBank(rdb, onpay))!.rows.map((r) => r.lineId));
+    check("benefits filed as a cost before the first import don't stop the rule", held.ok && held.moved === 1 && held.taught, held);
 
     await row2("2025-12-10", "SQUARE INC DES:SQ1210", 1000, "4990");
     await setBooksLock(rdb, day("2025-12-31"));

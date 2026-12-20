@@ -101,6 +101,7 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
   const deductionCents = centsOf(memo.deductionsOwed);
   const codesOf = (what: string | undefined) => said(what).map((l) => l.account.code);
   const wageCodes = new Set(["5200", ...UNCATEGORIZED_CODES, ...codesOf(memo.wages)]);
+  const taxCodes = new Set(codesOf(memo.employerTaxes).filter((c) => !wageCodes.has(c)));
   const benefitCodes = new Set([...wageCodes, ...codesOf(memo.benefits)]);
 
   /** Where the words of a bank line send it, or null: a cost of its own, or nothing the import booked. */
@@ -158,11 +159,11 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
     if (counted.length === 0) return [];
     const total = Math.abs(Number(t.amountCents));
     // A payroll's taxes leave the bank on their own. Not told by the words,
-    // they are by an amount the import knows.
-    let byAmount = false;
-    if (!sales && to === clearing && taxes && taxCents.has(total) && !netCents.has(total)) [to, byAmount] = [taxes, true];
-    // Filed by a person to something other than pay, and for no amount that was imported: their word stands.
+    // they are by an amount the import knows, or by being filed as the employer's taxes.
     const filed = counted[0].account.code;
+    let byWord = true;
+    if (!sales && to === clearing && taxes && !netCents.has(total) && (taxCents.has(total) || taxCodes.has(filed))) [to, byWord] = [taxes, false];
+    // Filed by a person to something other than pay, and for no amount that was imported: their word stands.
     const pay =
       sales ||
       to === taxes ||
@@ -178,16 +179,20 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
         outside: !covered(dayOf(t.date)) || !pay,
         to,
         key: merchantKey(t.description),
-        learn: !byAmount,
+        learn: byWord,
       },
     ];
   });
   // A bank that writes net pay and taxes the same way: one rule can't send each to its own account.
   const goes = new Map<string, Set<string>>();
   for (const r of rows) goes.set(r.key, (goes.get(r.key) ?? new Set()).add(r.to.id));
-  /** Whether a rule sending this bank line to `to` would be right, going by its words and where it is filed. */
-  const agrees = (text: string, at: { id: string; code: string; type: string }, to: Account): boolean =>
-    byWords(text)?.id === to.id && (at.id === to.id || (sales ? at.type === "INCOME" : wageCodes.has(at.code) || (to === taxes && at.type === "EXPENSE")));
+  /** Whether a rule sending this bank line to `to` would be right, going by its words and, unless it was split, by where it is filed. */
+  const agrees = (text: string, at: { id: string; code: string; type: string } | null, to: Account): boolean => {
+    if (byWords(text)?.id !== to.id) return false;
+    if (!at || at.id === to.id) return true;
+    if (sales) return at.type === "INCOME";
+    return to === taxes ? at.type === "EXPENSE" : (to === deductions ? benefitCodes : wageCodes).has(at.code);
+  };
   return { clearing, phrases, agrees, rows: rows.map((r) => ({ ...r, learn: r.learn && goes.get(r.key)!.size === 1 })) };
 }
 
@@ -259,13 +264,13 @@ export async function moveToClearing(
     const parts = (t.journalEntry?.lines ?? []).map((l) => ({ ...l, debitCents: Number(l.debitCents), creditCents: Number(l.creditCents) }));
     const bank = pickBankLine(t.source, parts, Number(t.amountCents));
     const text = searchText(t.description);
-    const fits = parts.every(
-      (l) =>
-        l === bank ||
-        moving.has(l.id) ||
-        // Not a closed period's, which no rule touches.
-        (found.agrees(text, l.account, to) && (!UNCATEGORIZED_CODES.has(l.account.code) || isLocked(t.date, lockedThrough)))
-    );
+    const side = parts.filter((l) => l !== bank);
+    // A split is nothing a rule rewrites or repeats.
+    const at = parts.length === 2 ? side[0] : null;
+    if (side.some((l) => moving.has(l.id))) continue;
+    // Nor does one touch a closed period.
+    const open = side.some((l) => UNCATEGORIZED_CODES.has(l.account.code)) && !isLocked(t.date, lockedThrough);
+    const fits = found.agrees(text, at && at.account, to) && !open;
     if (!fits) teaches.set(key, false);
   }
   let moved = 0;

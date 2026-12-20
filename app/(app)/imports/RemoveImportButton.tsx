@@ -78,7 +78,10 @@ export default function RemoveImportButton({ workspaceId, tool, name, from, to }
                 if (!r.ok || !("removed" in r)) return;
                 toast.success(
                   `Removed ${r.removed.toLocaleString("en-US")} ${r.removed === 1 ? "entry" : "entries"} imported from ${name}.` +
-                    (r.reversed ? ` ${r.reversed} that had been reversed ${r.reversed === 1 ? "was" : "were"} left.` : "")
+                    (r.reversed ? ` ${r.reversed} that had been reversed ${r.reversed === 1 ? "was" : "were"} left.` : ""),
+                  r.kept.length
+                    ? { description: `Rules still file these to what payroll owes: ${r.kept.slice(0, 5).join(", ")}${r.kept.length > 5 ? "…" : ""}. If they came from this import, forget them under Rules.` }
+                    : undefined
                 );
               })
             }

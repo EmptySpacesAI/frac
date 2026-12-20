@@ -208,6 +208,8 @@ export async function accountsFor(
     const own =
       (slot === "clearing" && clearing && all.find((a) => a.id === clearing.id)) ||
       (slot === main && intoId && all.find((a) => a.id === intoId)) ||
+      // The one at the usual code first: another can have its name.
+      all.find((a) => a.type === w.type && !a.isArchived && a.code === String(w.code) && w.is(a)) ||
       all.find((a) => a.type === w.type && !a.isArchived && w.is(a)) ||
       // Fees go to 5900, which every chart has, when no account is for them alone.
       (slot === "fees" && all.find((a) => a.code === "5900" && a.type === "EXPENSE" && !a.isArchived));
