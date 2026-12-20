@@ -65,6 +65,36 @@ function makeClient() {
       billPayment: {
         amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
       },
+      budgetLine: {
+        monthlyCents: { needs: { monthlyCents: true }, compute: (l) => Number(l.monthlyCents) },
+      },
+      loan: {
+        amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
+        paymentCents: {
+          needs: { paymentCents: true },
+          compute: (l) => (l.paymentCents === null ? null : Number(l.paymentCents)),
+        },
+        openingBalanceCents: {
+          needs: { openingBalanceCents: true },
+          compute: (l) => (l.openingBalanceCents === null ? null : Number(l.openingBalanceCents)),
+        },
+      },
+      homeOffice: {
+        carriedInCents: { needs: { carriedInCents: true }, compute: (h) => Number(h.carriedInCents) },
+        incomeCents: { needs: { incomeCents: true }, compute: (h) => (h.incomeCents === null ? null : Number(h.incomeCents)) },
+      },
+      fixedAsset: {
+        costCents: { needs: { costCents: true }, compute: (a) => Number(a.costCents) },
+        salvageCents: { needs: { salvageCents: true }, compute: (a) => Number(a.salvageCents) },
+        openingDepreciationCents: { needs: { openingDepreciationCents: true }, compute: (a) => Number(a.openingDepreciationCents) },
+        proceedsCents: {
+          needs: { proceedsCents: true },
+          compute: (a) => (a.proceedsCents === null ? null : Number(a.proceedsCents)),
+        },
+      },
+      loanPayment: {
+        interestCents: { needs: { interestCents: true }, compute: (p) => Number(p.interestCents) },
+      },
     },
   });
 }
@@ -148,6 +178,15 @@ const TENANT_TABLES = [
   "BillLine",
   "BillPayment",
   "BillFile",
+  "BudgetLine",
+  "TaxParty",
+  "Loan",
+  "LoanPayment",
+  "FixedAsset",
+  "MileageTrip",
+  "HomeOffice",
+  "AiSuggestion",
+  "AiUsage",
 ] as const;
 
 // Global tables that carry a workspaceId anyway — who belongs where, and the
@@ -192,6 +231,15 @@ export type TenantDb = Pick<
   | "billLine"
   | "billPayment"
   | "billFile"
+  | "budgetLine"
+  | "taxParty"
+  | "loan"
+  | "loanPayment"
+  | "fixedAsset"
+  | "mileageTrip"
+  | "homeOffice"
+  | "aiSuggestion"
+  | "aiUsage"
   | "$queryRaw"
   | "$executeRaw"
 >;
@@ -301,10 +349,13 @@ export function assertRlsInForce(): Promise<void> {
     }));
 }
 
-/** Why RLS would not apply to `client`'s role — empty `problems` when it would. */
+/**
+ * Why RLS would not apply to `client`'s role — empty `problems` when it would.
+ * `unlisted`: tables with a workspaceId that this code names nowhere, isolated or not.
+ */
 export async function rlsProblems(
   client: { $queryRaw: TxClient["$queryRaw"] }
-): Promise<{ role: string; problems: string[] }> {
+): Promise<{ role: string; problems: string[]; unlisted: string[] }> {
   const rows = await client.$queryRaw<
     Array<{
       role: string;
@@ -338,8 +389,23 @@ export async function rlsProblems(
 
   // From the catalog, not the list above: a new table with a workspaceId
   // column, missing from both lists, has no policy anyone checked for (R-M11).
-  const unlisted = await client.$queryRaw<Array<{ relname: string }>>`
-    SELECT c.relname
+  //
+  // One that does have the policy is the next release's: its migration runs
+  // before its code does, and for good if that code is rolled back. Refusing it
+  // here took every company's books down the next time this release restarted.
+  // So what counts is the isolation itself, read from the catalog: RLS on, and
+  // every policy held to the current workspace. verify:rls still fails on a
+  // table nobody listed (`unlisted`), which is where forgetting is caught.
+  const found = await client.$queryRaw<Array<{ relname: string; isolated: boolean }>>`
+    SELECT c.relname,
+           c.relrowsecurity
+             AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
+             AND NOT EXISTS (
+               SELECT 1 FROM pg_policy p
+               WHERE p.polrelid = c.oid
+                 AND (regexp_replace(COALESCE(pg_get_expr(p.polqual, p.polrelid), ''), '[()" ]|public\.', '', 'g') <> 'workspaceId=current_workspace_id'
+                   OR regexp_replace(COALESCE(pg_get_expr(p.polwithcheck, p.polrelid), ''), '[()" ]|public\.', '', 'g') NOT IN ('', 'workspaceId=current_workspace_id'))
+             ) AS isolated
     FROM pg_class c
     JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'workspaceId' AND NOT a.attisdropped
     WHERE c.relnamespace = current_schema()::regnamespace
@@ -347,11 +413,12 @@ export async function rlsProblems(
       AND c.relname NOT IN (${Prisma.join([...TENANT_TABLES, ...GLOBAL_TABLES_WITH_WORKSPACE])})
     ORDER BY c.relname
   `;
+  const unlisted = found.filter((r) => !r.isolated);
   if (unlisted.length) {
     problems.push(
       `${unlisted.map((r) => r.relname).join(", ")} ha${unlisted.length === 1 ? "s" : "ve"} a workspaceId column but ` +
         `${unlisted.length === 1 ? "is" : "are"} in neither TENANT_TABLES nor GLOBAL_TABLES_WITH_WORKSPACE in lib/db.ts`
     );
   }
-  return { role, problems };
+  return { role, problems, unlisted: found.map((r) => r.relname) };
 }

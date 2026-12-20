@@ -113,9 +113,9 @@ export default async function RunwayPage({ searchParams }: { searchParams: SP })
         <CardHeader className="border-b pt-4">
           <CardTitle as="h2">Runway under each baseline</CardTitle>
           <CardDescription>
-            Gross burn = total expense in the window ÷ the months the books cover. Net burn takes sales
-            revenue (4000–4099) off — what investors usually mean by burn; gross is the cautious figure, since
-            an invoice may not repeat. A window the books cover less than half a month of reads &ldquo;—&rdquo;.
+            Gross burn = what was spent in the window ÷ the months the books cover. Depreciation isn&rsquo;t
+            spending and is left out. Net burn takes sales revenue (4000–4099) off — what investors usually mean by
+            burn; gross is the cautious figure, since an invoice may not repeat. A window the books cover less than half a month of reads &ldquo;—&rdquo;.
           </CardDescription>
         </CardHeader>
         <Table aria-label="Runway under each baseline">

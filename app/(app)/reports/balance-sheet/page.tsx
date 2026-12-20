@@ -7,7 +7,7 @@ import ReportIntro from "@/components/ReportIntro";
 import AsOfPicker from "@/components/AsOfPicker";
 import StatCard from "@/components/StatCard";
 import ReportSection from "@/components/ReportSection";
-import ExportButton from "@/components/ExportButton";
+import ExportButton, { PdfButton } from "@/components/ExportButton";
 import BasisSwitch, { AccrualNote } from "@/components/BasisSwitch";
 import { basisOf } from "@/lib/accrual";
 import { balanceSheet, RETAINED_EARNINGS_CODE } from "@/lib/reports";
@@ -63,6 +63,7 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
             <BasisSwitch basis={basis} path="/reports/balance-sheet" params={{ asOf: toInputDate(period.date) }} />
             <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} fiscalStart={fiscalStart} />
             <ExportButton report="balance-sheet" workspaceId={workspace.id} asOf={period.date} basis={basis} />
+            <PdfButton statement="balance-sheet" workspaceId={workspace.id} asOf={period.date} basis={basis} />
           </div>
         }
       />

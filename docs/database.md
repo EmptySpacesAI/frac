@@ -81,6 +81,11 @@ openssl rand -base64 32          # → BOOKS_DATA_KEY in the app's environment; 
 pnpm tsx scripts/encryptSecrets.ts   # from the migrate image: re-writes stored tokens encrypted
 ```
 
+A contractor's taxpayer number and the company's own (`TaxParty.tinSealed`,
+[1099s](bookkeeping.md#the-books-beyond-the-feeds)) are sealed the same way, bound to the company and
+the row. There is no plaintext period for those: without the key the app refuses to
+store one, in development too, and a `CHECK` refuses anything that isn't `enc:v2:…`.
+
 A value stored before the key existed is plaintext and stays readable (a warning is
 logged once while a key is set); a value is written encrypted whenever the key is set —
 `enc:v2:…`, bound to its company and field as GCM's additional data, so a ciphertext
@@ -89,7 +94,7 @@ copied into another row doesn't open. Older `enc:v1:…` values (unbound) still 
 server logs a loud warning at startup and carries on, but refuses to save a bank
 credential until the key is back. Keep a copy of the key somewhere other than the
 environment: without it the encrypted tokens are unreadable and have to be re-pasted
-from the banks.
+from the banks, and the taxpayer numbers typed in again.
 
 ## Schema changes
 
@@ -123,6 +128,12 @@ transaction); and a new sequence needs `GRANT USAGE, SELECT ON SEQUENCE … TO
 books_app` (the default privileges cover tables only). `DATABASE_URL`, which `migrate
 deploy` uses, should carry `connect_timeout=40` like `APP_DATABASE_URL`: the migration
 is often the first connection to a paused cluster.
+
+A **new ledger table** is safe on that count only with its policy in the same migration.
+The release that is live doesn't list it in `TENANT_TABLES`, and its startup guard
+(`lib/db.ts → rlsProblems`) refuses to serve any books while a table with a `workspaceId`
+isn't isolated. One with RLS on and the workspace policy is let through as the next
+release's; `verify:rls` is what fails on a table nobody listed.
 
 **A failed migration blocks every deploy after it.** `migrate deploy` records it as
 failed in `_prisma_migrations` and from then on refuses to start (`P3009`) — the

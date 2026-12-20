@@ -4,7 +4,7 @@
 // Wise), so a change to the vendor table or the normaliser shows up here
 // before it shows up on someone's P&L.
 import { decide, explain, reasonText, type Knowledge } from "@/lib/categorize/decide";
-import { merchantKey, searchText } from "@/lib/categorize/normalize";
+import { merchantKey, personKey, searchText } from "@/lib/categorize/normalize";
 import { makeCategorizer } from "@/lib/categorize";
 import { whyCategorized } from "@/lib/categorize/why";
 
@@ -27,6 +27,9 @@ check("drops the reference and folds the company", merchantKey("NORTHWIND TRADE 
 check("next month's payment lands on the same key", merchantKey("NORTHWIND TRADE S.L.U. - X9QK22MMA ACME AIINC") === merchantKey("NORTHWIND TRADE S.L.U. - QX7PLM2RT08ZK4419B3WDHFN1 ACME AIINC"));
 check("Meow's payee — payee - type collapses the repeat", merchantKey("Priya Raman — Priya Raman - Bill") === "priya raman bill");
 check("Wise card: the merchant, not the sentence", merchantKey("Card transaction of 642.00 EUR issued by Fayendra LISBON (fee: 0.5 USD)") === "fayendra lisbon", merchantKey("Card transaction of 642.00 EUR issued by Fayendra LISBON (fee: 0.5 USD)"));
+check("a 1099's key is the whole name, whatever the rail", personKey("Zelle payment to Jane Doe") === "jane doe" && personKey("ACH JANE DOE 0412") === "jane doe" && personKey("Zelle payment to Jane Smith") === "jane smith" && personKey("ZELLE TO J DOE") === "j doe", [personKey("Zelle payment to Jane Doe"), personKey("ZELLE TO J DOE")].join(" | "));
+check("…and nobody's when the bank names nobody", ["CHECK 1042", "CHECK PAID 1042", "BILL PAY CHECK NO 12", "CHECK 04/12", "ACH PAYMENT 88213", "WIRE OUT", "ACH MAY INVOICE", ""].every((d) => personKey(d) === ""));
+check("a number in a name tells two firms apart, and a date or a reference doesn't split one", personKey("ACH STUDIO 54 LLC") !== personKey("ACH STUDIO 99 LLC") && personKey("ACH JANE DOE 04/12") === "jane doe" && personKey("ACH JANE DOE X9QK22MMA") === "jane doe" && personKey("ACH BILL SMITH") === "bill smith", personKey("ACH STUDIO 54 LLC"));
 check("Wise send", merchantKey("Sent money to Lantern Events Limited (fee: 6.10 USD)") === "lantern events limited");
 check(
   "bank boilerplate first: the key is the counterparty after it (A4-25)",

@@ -128,18 +128,18 @@ export default function DocumentPayments({
                 </div>
                 {canEdit && !p.locked && (
                   <ConfirmButton
+                    action={() => actions.remove(p.id)}
+                    confirm={{
+                      title: "Take this payment off?",
+                      description: p.recorded
+                        ? `You recorded it here, so its transaction for ${formatUSD(p.matchedCents)} is deleted from the books too.`
+                        : words.stays,
+                      yes: "Take it off", destructive: true,
+                    }}
                     variant="ghost"
                     size="icon-sm"
                     aria-label={`Take off the payment of ${formatUSD(p.amountCents)}`}
-                    title="Take this payment off?"
-                    description={
-                      p.recorded
-                        ? `You recorded it here, so its transaction for ${formatUSD(p.matchedCents)} is deleted from the books too.`
-                        : words.stays
-                    }
-                    confirm="Take it off"
                     done="Payment taken off."
-                    run={() => actions.remove(p.id)}
                   >
                     <X />
                   </ConfirmButton>

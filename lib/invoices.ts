@@ -9,6 +9,7 @@ import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { formatUSD } from "@/lib/money";
 import { Refused, fail, type Result } from "@/lib/result";
+import { INVOICE_PAYMENT_PREFIX } from "@/lib/ownEntries";
 import { invoiceSettlements, invoiceShares, paidByDocument } from "@/lib/settlements";
 
 // Customers and invoices. Nothing here writes to the books but a payment
@@ -280,7 +281,7 @@ const INVOICE: DocumentKind = {
   way: "IN",
   noun: "invoice",
   money: "deposit",
-  recorded: "invpay:",
+  recorded: INVOICE_PAYMENT_PREFIX,
   async lock(tx, id) {
     const i = await lockInvoice(tx, id);
     return { id, status: i.status, totalCents: i.totalCents, shares: invoiceShares(i), label: `${i.customer.name}, ${i.number}` };

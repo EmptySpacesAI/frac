@@ -32,9 +32,12 @@ Anything with no invoice or bill reads the same on both: a card charge for lunch
 on its own day either way. So accrual is as complete as your invoices and bills are. **Match
 the payments**, above all: an unmatched deposit is counted as income beside the invoice it paid.
 
+The switch holds across the P&L's **By month** and **Compare** views, its CSV and its PDF.
+An accrual file has "accrual" in its name, and an accrual PDF says so on every page.
+
 ## What stays cash
 
-Year-end, the tax figures, cash flow, runway, the general ledger, the journal and every
+Year-end and the PDF package a lender gets, the tax report, 1099s, budgets, cash flow, runway, the general ledger, the journal and every
 account's own page. In the accrual trial balance an account doesn't link to its ledger,
 which wouldn't end on the same figure.
 

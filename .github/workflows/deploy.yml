@@ -68,6 +68,12 @@ jobs:
       - run: pnpm run verify:bills
       - run: pnpm run verify:accrual
       - run: pnpm run verify:movein
+      - run: pnpm run verify:reports
+      - run: pnpm run verify:loans
+      - run: pnpm run verify:assets
+      - run: pnpm run verify:mileage
+      - run: pnpm run verify:homeoffice
+      - run: pnpm run verify:ai
       # The ChatGPT plugin's skills and test prompts name the server's tools:
       # one renamed or removed here must not leave them pointing at nothing
       # (R-L107). The packager checks that before it zips; the zip is left in

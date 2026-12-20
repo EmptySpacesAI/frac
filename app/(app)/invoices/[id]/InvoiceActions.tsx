@@ -37,12 +37,15 @@ export default function InvoiceActions({
     return (
       <>
         <ConfirmButton
+          action={() => deleteDraft(id)}
+          confirm={{
+            title: "Delete this draft?",
+            description: "Nobody has seen it, and it has no number. This can't be undone.",
+            yes: "Delete draft", destructive: true,
+          }}
+          variant="outline"
           aria-label="Delete draft"
-          title="Delete this draft?"
-          description="Nobody has seen it, and it has no number. This can't be undone."
-          confirm="Delete draft"
           done="Draft deleted."
-          run={() => deleteDraft(id)}
           onDone={() => router.push("/invoices")}
         >
           <Trash2 />
@@ -68,15 +71,16 @@ export default function InvoiceActions({
     <>
       {state !== "void" && !hasPayments && (
         <ConfirmButton
-          title="Void this invoice?"
-          description={
-            closed
+          action={() => voidInvoice(id)}
+          confirm={{
+            title: "Void this invoice?",
+            description: closed
               ? "It is dated in a closed period, so on the accrual reports it comes off today rather than on its own day. It keeps its number, and the customer's link says it was called off."
-              : "It keeps its number and counts for nothing. The customer's link says it was called off."
-          }
-          confirm="Void invoice"
+              : "It keeps its number and counts for nothing. The customer's link says it was called off.",
+            yes: "Void invoice", destructive: true,
+          }}
+          variant="outline"
           done="Invoice voided."
-          run={() => voidInvoice(id)}
         >
           <Ban />
           Void
@@ -85,17 +89,16 @@ export default function InvoiceActions({
       <ShareLink id={id} url={linkUrl} />
       {email && state !== "void" && (
         <ConfirmButton
-          variant="default"
-          destructive={false}
-          title={email.sent ? "Send it again?" : "Email this invoice?"}
-          description={
-            email.to
+          action={() => emailLink(id)}
+          confirm={{
+            title: email.sent ? "Send it again?" : "Email this invoice?",
+            description: email.to
               ? `${email.to} gets a short email with the amount, the due date and a link to the invoice. The words are the same for everyone, and replies come to you.`
-              : "This customer has no email address. Add one under Customers, or copy the link and send it yourself."
-          }
-          confirm="Send"
+              : "This customer has no email address. Add one under Customers, or copy the link and send it yourself.",
+            yes: "Send",
+          }}
+          variant="default"
           done={`Sent to ${email.to}.`}
-          run={() => emailLink(id)}
         >
           <Mail />
           {email.sent ? "Email again" : "Email it"}
@@ -139,13 +142,15 @@ function ShareLink({ id, url }: { id: string; url: string | null }) {
                 </a>
               </Button>
               <ConfirmButton
+                action={() => revokeLink(id)}
+                confirm={{
+                  title: "Take this link back?",
+                  description: "Whoever has it can't open the invoice any more, one already emailed included. You can make a new one.",
+                  yes: "Take it back", destructive: true,
+                }}
                 size="sm"
                 variant="ghost"
-                title="Take this link back?"
-                description="Whoever has it can't open the invoice any more, one already emailed included. You can make a new one."
-                confirm="Take it back"
                 done="Link taken back."
-                run={() => revokeLink(id)}
                 onDone={() => setMade(null)}
               >
                 Take it back

@@ -9,7 +9,8 @@ import { directionOf } from "@/lib/feedSigns";
 import { lockFreeLines } from "@/lib/journal";
 import type { Result } from "@/lib/result";
 
-function isGenericKey(key: string): boolean {
+/** A key no rule can be learned from: bank boilerplate and nothing else. */
+export function isGenericKey(key: string): boolean {
   const words = normalizeText(key).split(" ").filter(Boolean);
   return words.length === 0 || words.every((w) => GENERIC_WORDS.has(w));
 }

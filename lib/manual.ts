@@ -5,7 +5,7 @@ import { lockError } from "@/lib/lock";
 import { isCashAccount, RAMP_CARD_CODE } from "@/lib/accounts";
 import { Refused, fail } from "@/lib/result";
 import { FAR_PAST } from "@/lib/period";
-import { RECLASS_PREFIX } from "@/lib/reclassify";
+import { reservedPrefix } from "@/lib/ownEntries";
 import { otherSideProblem } from "@/lib/journalEdits";
 
 // What the bank feeds cannot carry, written by hand. See docs/bookkeeping.md → "The books,
@@ -27,10 +27,11 @@ async function alreadyBooked(db: WorkspaceDb, clientReference: string | undefine
   });
 }
 
-// "reclass:" names a reclassification's correcting entry (lib/reclassify.ts);
-// a caller's own reference using it would be read as one.
+// The app's own entries are found by theirs (lib/ownEntries.ts): a caller's
+// reference like one would be read as it.
 function referenceError(clientReference: string | undefined): string | null {
-  return clientReference?.startsWith(RECLASS_PREFIX) ? `References starting with "${RECLASS_PREFIX}" are reserved — pick another.` : null;
+  const prefix = reservedPrefix(clientReference);
+  return prefix ? `References starting with "${prefix}" are reserved — pick another.` : null;
 }
 
 function isReferenceClash(e: unknown): boolean {
@@ -134,6 +135,8 @@ export async function addTransaction(db: WorkspaceDb, input: AddTransactionInput
   const before = await alreadyBooked(db, input.clientReference);
   if (before?.transaction) return { ok: true, id: before.transaction.id, repeated: true };
   if (before) return { ok: false, error: "That reference is already used by a journal entry — pick another." };
+  const reserved = referenceError(input.clientReference);
+  if (reserved) return { ok: false, error: reserved };
   try {
     const id = await db.$tx((tx) => addTransactionIn(tx, { ...rest, parts: [{ accountId: categoryAccountId, amountCents }] }));
     return { ok: true, id };
@@ -147,7 +150,8 @@ export async function addTransaction(db: WorkspaceDb, input: AddTransactionInput
 /**
  * addTransaction inside the caller's transaction, with what it was for in one
  * or more parts: a payment recorded against an invoice is its sales and its
- * sales tax (lib/invoices.ts). Returns the transaction's id; throws Refused
+ * sales tax (lib/invoices.ts). Its reference is the app's own, so a reserved
+ * one is fine here. Returns the transaction's id; throws Refused
  * for what it refuses.
  */
 export async function addTransactionIn(
@@ -156,7 +160,7 @@ export async function addTransactionIn(
 ): Promise<string> {
   const { direction, date, description, fundsAccountId, parts } = input;
   if (parts.some((p) => p.accountId === fundsAccountId)) throw new Refused("Pick a different account for what it was for.");
-  const badDate = manualDateError(date) ?? referenceError(input.clientReference);
+  const badDate = manualDateError(date);
   if (badDate) throw new Refused(badDate);
   const locked = await lockError(tx, date);
   if (locked) throw new Refused(locked);

@@ -4,6 +4,7 @@ import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
 import { basisOf } from "@/lib/accrual";
 import { BOM, claimExport, ExportRefused, exportReport, isAsOfReport, isExportReport, streamedReport } from "@/lib/exports";
 import { resolveAsOf, resolvePeriod } from "@/lib/period";
+import { comparedAs } from "@/lib/compare";
 import { companyNow } from "@/lib/companyClock";
 
 export const runtime = "nodejs";
@@ -39,15 +40,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ report: 
     const range = isAsOfReport(report)
       ? { from: new Date(0), to: resolveAsOf(sp.get("asOf") ?? undefined, now).date }
       : (() => {
-          const p = resolvePeriod(
+          // `as`: the preset the page showed, which its dates alone don't say (lib/compare.ts).
+          const p = comparedAs(resolvePeriod(
             sp.get("from") ?? undefined,
             sp.get("to") ?? undefined,
             sp.get("period") ?? undefined,
             "all",
             now,
             fiscalStart
-          );
-          return { from: p.from, to: p.to };
+          ), sp.get("as") ?? undefined);
+          return { from: p.from, to: p.to, presetId: p.presetId };
         })();
 
     // The general ledger streams, a few thousand rows at a time (S91).

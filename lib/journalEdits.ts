@@ -1,6 +1,7 @@
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { lockError, booksLockedThrough, isLocked, lockedMessage } from "@/lib/lock";
 import { companyToday } from "@/lib/companyClock";
+import { keptByRegister } from "@/lib/ownEntries";
 import { bankOfAccount, categorySide, isFeedBank, MERCURY_CHECKING_CODE, pickBankLine, RAMP_CARD_CODE, UNCATEGORIZED_CODES } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
 import { learnFromRecategorization, type LearnResult } from "@/lib/categorize/rules";
@@ -519,6 +520,8 @@ export async function reverseEntry(
         },
       });
       if (!original) throw new Refused("Entry not found.");
+      const kept = keptByRegister(original.clientReference);
+      if (kept) throw new Refused(kept);
       if (original.transaction?.isPending) throw new Refused(PENDING);
       if (original.reversedBy) throw new Refused("Entry is already reversed.");
       if (original.reversesId) throw new Refused("Cannot reverse a reversal.");
@@ -574,6 +577,7 @@ export async function deleteEntry(db: WorkspaceDb, entryId: string): Promise<Res
         where: { id: entryId },
         select: {
           date: true,
+          clientReference: true,
           reversedBy: { select: { id: true } },
           reverses: { select: { clientReference: true } },
           transaction: {
@@ -588,6 +592,8 @@ export async function deleteEntry(db: WorkspaceDb, entryId: string): Promise<Res
         },
       });
       if (!entry) throw new Refused("Entry not found.");
+      const kept = keptByRegister(entry.clientReference);
+      if (kept) throw new Refused(kept);
       if (entry.transaction?.isPending) throw new Refused(PENDING);
       if (entry.reversedBy) {
         throw new Refused("This entry has been reversed. Delete the reversal first, or the reversal would stand on its own.");

@@ -15,22 +15,28 @@ export function RemoveBillButton({ id, closed }: { id: string; closed: boolean }
   const router = useRouter();
   return closed ? (
     <ConfirmButton
-      title="Void this bill?"
-      description="It is dated in a closed period, so it stays here, and on the accrual reports it comes off today rather than on its own day."
-      confirm="Void bill"
+      action={() => removeBill(id)}
+      confirm={{
+        title: "Void this bill?",
+        description: "It is dated in a closed period, so it stays here, and on the accrual reports it comes off today rather than on its own day.",
+        yes: "Void bill", destructive: true,
+      }}
+      variant="outline"
       done="Bill voided."
-      run={() => removeBill(id)}
     >
       <Ban />
       Void
     </ConfirmButton>
   ) : (
     <ConfirmButton
-      title="Delete this bill?"
-      description="Its file goes with it. This can't be undone."
-      confirm="Delete bill"
+      action={() => removeBill(id)}
+      confirm={{
+        title: "Delete this bill?",
+        description: "Its file goes with it. This can't be undone.",
+        yes: "Delete bill", destructive: true,
+      }}
+      variant="outline"
       done="Bill deleted."
-      run={() => removeBill(id)}
       onDone={() => router.push("/bills")}
     >
       <Trash2 />
@@ -87,14 +93,16 @@ export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file:
             </a>
             {canEdit && !closed && (
               <ConfirmButton
+                action={() => removeFile(id)}
+                confirm={{
+                  title: "Remove the file?",
+                  description: `${file.filename} is deleted from your books. The bill stays.`,
+                  yes: "Remove", destructive: true,
+                }}
                 variant="ghost"
                 size="icon-sm"
                 aria-label={`Remove ${file.filename}`}
-                title="Remove the file?"
-                description={`${file.filename} is deleted from your books. The bill stays.`}
-                confirm="Remove"
                 done="File removed."
-                run={() => removeFile(id)}
               >
                 <Trash2 />
               </ConfirmButton>

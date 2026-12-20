@@ -68,6 +68,7 @@ async function main() {
   const B = await import("@/lib/bills");
   const R = await import("@/lib/reports");
   const { exportReport } = await import("@/lib/exports");
+  const { profitAndLossCompared } = await import("@/lib/compare");
   const { reverseEntry, reclassifyLine } = await import("@/lib/journalEdits");
   const { closeBooks, setBooksLock } = await import("@/lib/lock");
 
@@ -211,6 +212,13 @@ async function main() {
     check("the CSV says what the page says, and which books it is of", /Receivable on invoices/.test(accrualCsv.csv) && /balance-sheet-accrual/.test(accrualCsv.filename) && !/Receivable on invoices/.test(cashCsv.csv) && !/accrual/.test(cashCsv.filename), [cashCsv.filename, accrualCsv.filename]);
     const monthly = await exportReport(db, a.slug, "pnl-by-month", { from: FAR_PAST, to: endOfDay(on(2025, 12, 31)), basis: "accrual" });
     check("by month, All time starts with the first invoice, before any entry", monthly.csv.split("\n")[0].includes("Account,2024-01,2024-02"), monthly.csv.split("\n")[0]);
+    const halves = { from: on(2026, 7, 1), to: endOfDay(on(2026, 12, 31)), presetId: "custom" as const };
+    const beside = await profitAndLossCompared(db, halves, "accrual");
+    const alone = [halves, ...beside.comparisons.map((c) => c.span)];
+    const each = await Promise.all(alone.map(async (s) => (await R.profitAndLoss(db, s.from, s.to, "accrual")).netIncome));
+    const apart = await exportReport(db, a.slug, "pnl-compared", { ...halves, basis: "accrual" });
+    const cashApart = await exportReport(db, a.slug, "pnl-compared", halves);
+    check("compared, each column is that period's own accrual P&L, in the file too", each.length === 3 && [beside.netIncome.amountCents, ...beside.netIncome.was].join() === each.join() && each[0] !== (await R.profitAndLoss(db, halves.from, halves.to)).netIncome && /compared-accrual/.test(apart.filename) && apart.csv.includes(`Net income,${(each[0] / 100).toFixed(2)},`) && !/accrual/.test(cashApart.filename) && cashApart.csv !== apart.csv, { each, beside: beside.netIncome });
     const y = await R.profitAndLossByMonth(db, on(2026, 1, 1), endOfDay(on(2026, 12, 31)), 24, "accrual");
     check("the months add up to the year", y.totals.net.reduce((s, x) => s + x, 0) / 100 === (await net(a, on(2026, 1, 1), on(2026, 12, 31), "accrual")));
 

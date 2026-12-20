@@ -30,7 +30,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { GENERAL, NAV, NAV_FOOTER, type NavItem } from "./nav";
+import { GENERAL, NAV_FOOTER, navFor, type NavItem } from "./nav";
 import { useSettingsDialog } from "./SettingsDialog";
 
 // ⌘K: one search for the app. It jumps to pages — taken from components/nav.ts, so it never offers one the
@@ -61,8 +61,8 @@ function toEntry(item: NavItem, heading: string): PageEntry {
 }
 
 // The sidebar's sections, in its order; its first has no label.
-const PAGE_GROUPS: Array<{ heading: string; items: PageEntry[] }> = [
-  ...NAV.map((group) => {
+const pageGroups = (asks: boolean): Array<{ heading: string; items: PageEntry[] }> => [
+  ...navFor(asks).map((group) => {
     // The sidebar's first section has no label; "Books" here read as the old
     // product's name (D5-27).
     const heading = group.label ?? "Pages";
@@ -92,8 +92,6 @@ const NEW_COMPANY: PageEntry = {
   keywords: ["add company", "create company", "workspace"],
   href: "/companies/new",
 };
-
-const ALL_PAGES = [...PAGE_GROUPS.flatMap((g) => g.items), NEW_COMPANY];
 
 function isSubsequence(needle: string, haystack: string): boolean {
   let i = 0;
@@ -141,10 +139,13 @@ function useCommandPalette(): { open: () => void } {
 export function CommandPaletteProvider({
   workspace,
   workspaces,
+  asks,
   children,
 }: {
   workspace: Workspace;
   workspaces: Workspace[];
+  /** Whether Ask is among the pages (components/nav.ts → navFor). */
+  asks: boolean;
   children: ReactNode;
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -221,6 +222,7 @@ export function CommandPaletteProvider({
             key={opening}
             workspace={workspace}
             workspaces={workspaces}
+            asks={asks}
             onDone={done}
             openGeneral={settings.open}
           />
@@ -241,11 +243,13 @@ type Found = {
 function SearchPalette({
   workspace,
   workspaces,
+  asks,
   onDone,
   openGeneral,
 }: {
   workspace: Workspace;
   workspaces: Workspace[];
+  asks: boolean;
   onDone: (then?: () => void) => void;
   openGeneral: () => void;
 }) {
@@ -291,14 +295,15 @@ function SearchPalette({
   const current = found && term === q && found.term === term ? found : null;
   const pending = q !== "" && !current;
 
+  const groups = useMemo(() => pageGroups(asks), [asks]);
   // Pages are ranked on the live query: they cost no request.
   const matchedPages = useMemo(
     () =>
-      ALL_PAGES.map((p) => ({ p, s: score(q, p.title, p.keywords) }))
+      [...groups.flatMap((g) => g.items), NEW_COMPANY].map((p) => ({ p, s: score(q, p.title, p.keywords) }))
         .filter(({ s }) => s > 0)
         .sort((a, b) => b.s - a.s)
         .map(({ p }) => p),
-    [q]
+    [q, groups]
   );
   const others = workspaces.filter((w) => w.id !== workspace.id);
   const matchedCompanies = others.filter((w) => score(q, w.name, []) > 0);
@@ -367,7 +372,7 @@ function SearchPalette({
       <CommandList className="max-h-[min(440px,60vh)]">
         {q === "" ? (
           <>
-            {PAGE_GROUPS.map((group) => (
+            {groups.map((group) => (
               <CommandGroup key={group.heading} heading={group.heading}>
                 {group.items.map((page) => (
                   <PageItem key={page.id} page={page} onSelect={() => openPage(page)} />

@@ -12,6 +12,7 @@ import { formatUSD } from "@/lib/money";
 import { formatDate } from "@/lib/period";
 import { likeText } from "@/lib/search";
 import { Refused, fail, type Result } from "@/lib/result";
+import { BILL_PAYMENT_PREFIX } from "@/lib/ownEntries";
 import { billSettlements, paidByDocument } from "@/lib/settlements";
 
 // Bills the company owes. As with invoices, nothing here writes to the books
@@ -93,7 +94,7 @@ const BILL: DocumentKind = {
   way: "OUT",
   noun: "bill",
   money: "payment",
-  recorded: "billpay:",
+  recorded: BILL_PAYMENT_PREFIX,
   async lock(tx, id) {
     const b = await lockBill(tx, id);
     return { id, status: b.status, totalCents: b.totalCents, shares: b.lines, label: b.number ? `${b.vendorName}, bill ${b.number}` : b.vendorName };

@@ -64,7 +64,8 @@ export function winAnsi(text: string): number[] {
       continue;
     }
     // Control and formatting characters draw nothing: a direction mark in a name is not a "?".
-    if (/[\p{Cc}\p{Cf}]/u.test(ch)) continue;
+    // Nor is an accent no single letter carries, which NFC leaves on its own ("ẹ́").
+    if (/[\p{Cc}\p{Cf}\p{M}]/u.test(ch)) continue;
     const direct = codeOf(ch);
     if (direct !== null) {
       out.push(direct);

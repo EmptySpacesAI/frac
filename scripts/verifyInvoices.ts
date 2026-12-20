@@ -213,6 +213,7 @@ async function withDatabase() {
     check("pressed twice, recorded once", p1.ok && p2.ok && (await db.journalEntry.count()) === before + 1 && (await state(d1.id)).state === "paid", [p1, p2]);
     const rec = (await I.invoicePayments(db, d1.id)).find((p) => p.recorded)!;
     check("it is a transaction in the books, filed by what was sold, tax apart", (await filedTo(db, rec.transactionId)) === "2100:3.29 4000:37.06 4010:18.53", await filedTo(db, rec.transactionId));
+    refused("nobody else's transaction may go by a reference like its", await addTransaction(db, { direction: "IN", date: ago(3), description: "x", amountCents: 1_00, fundsAccountId: till.id, categoryAccountId: sales.id, clientReference: "invpay:mine" }), /reserved/);
     refused("more than is owed is refused", await I.recordPayment(db, { ...pay, invoiceId: i2.id, amountCents: 999_00, clientReference: "x" }), /still owed/);
     const gone = ok(await I.removePayment(db, rec.id));
     check("taken off, its transaction goes with it: nothing is left to count twice", gone.deletedTransaction && (await db.journalEntry.count()) === before && (await state(d1.id)).openCents === 58_88);

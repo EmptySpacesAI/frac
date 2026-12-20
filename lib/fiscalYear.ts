@@ -60,3 +60,25 @@ export const FISCAL_MONTHS = MONTHS.map((name, i) => ({ value: i + 1, name }));
 export function fiscalYearLabel(year: number, startMonth = 1): string {
   return fiscalMonth(startMonth) === 1 ? String(year) : `FY ${year}`;
 }
+
+/**
+ * The fiscal years a report can be opened for, newest first and six at most,
+ * and the one to show: the year in the address when the books cover it, else
+ * the last full year — or this one, for a company that began in it (A6-27).
+ */
+export function fiscalYearChoice(
+  asked: string | undefined,
+  now: Date,
+  firstEntry: Date | null,
+  startMonth = 1
+): { year: number; years: number[]; current: number } {
+  const current = fiscalYearOf(now, startMonth);
+  const firstYear = Math.min(Math.max(firstEntry ? fiscalYearOf(firstEntry, startMonth) : current - 1, 2000), current);
+  // "2025.5" from the address bar was a year of its own, with dates no calendar has.
+  const n = Number(asked);
+  return {
+    year: Number.isInteger(n) && n >= firstYear && n <= current ? n : Math.max(current - 1, firstYear),
+    years: Array.from({ length: current - firstYear + 1 }, (_, i) => current - i).slice(0, 6),
+    current,
+  };
+}

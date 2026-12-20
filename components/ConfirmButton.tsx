@@ -1,94 +1,84 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useTransition } from "react";
 import { toast } from "sonner";
-import { runAction } from "@/lib/runAction";
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useFocusFallback } from "@/hooks/use-focus-fallback";
+import { runAction } from "@/lib/runAction";
 
-/** A button that asks first, then runs a server action: the question stays open, with the refusal in it, when the action says no. */
-export default function ConfirmButton<T extends { ok: true } | { ok: false; error: string }>({
-  children,
-  title,
-  description,
+type Answer = { ok: true; message?: string } | { ok: false; error: string };
+
+/**
+ * A button that does one thing to the books, and says how it went: the
+ * action's own `message`, or `done`. With `confirm` it asks first, as
+ * everything that removes or books does (L20).
+ */
+export default function ConfirmButton({
+  action,
   confirm,
-  run,
   done,
+  children,
   onDone,
-  variant = "outline",
-  size = "default",
-  destructive = true,
-  "aria-label": ariaLabel,
+  ...button
 }: {
-  children: React.ReactNode;
-  title: string;
-  description: React.ReactNode;
-  /** The button that does it: "Void invoice". */
-  confirm: string;
-  run: () => Promise<T>;
-  /** The toast once it's done. */
+  action: () => Promise<Answer>;
+  confirm?: { title: string; description: React.ReactNode; yes: string; no?: string; destructive?: boolean };
   done: string;
+  children: React.ReactNode;
+  /** After it went through: leave the page of a row that is gone. */
   onDone?: () => void;
-  variant?: React.ComponentProps<typeof Button>["variant"];
-  size?: React.ComponentProps<typeof Button>["size"];
-  destructive?: boolean;
-  "aria-label"?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+} & Pick<React.ComponentProps<typeof Button>, "variant" | "size" | "className" | "aria-label">) {
   const [pending, start] = useTransition();
-  // Done, the row it is on may go and this with it.
+  // What it acts on can go, and this with it (R-M60).
   const ref = useFocusFallback();
-  return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(o) => {
-        if (pending) return;
-        setOpen(o);
-        setError(null);
+  const run = () =>
+    start(async () => {
+      const r = await runAction<Answer>(action);
+      if (!r.ok) return;
+      toast.success(r.message ?? done);
+      onDone?.();
+    });
+  // Not disabled while it runs: focus comes back here as the dialog closes,
+  // and a disabled button can't take it (R-M60).
+  const face = (
+    <Button
+      {...button}
+      ref={ref}
+      aria-disabled={pending}
+      onClick={(e) => {
+        if (pending) e.preventDefault();
+        else if (!confirm) run();
       }}
     >
-      <AlertDialogTrigger asChild>
-        <Button ref={ref} type="button" variant={variant} size={size} aria-label={ariaLabel}>
-          {children}
-        </Button>
-      </AlertDialogTrigger>
+      {pending && <Spinner />}
+      {!(pending && button.size?.startsWith("icon")) && children}
+    </Button>
+  );
+  if (!confirm) return face;
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>{face}</AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
+          <AlertDialogTitle>{confirm.title}</AlertDialogTitle>
+          <AlertDialogDescription>{confirm.description}</AlertDialogDescription>
         </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
         <AlertDialogFooter>
-          <AlertDialogCancel aria-disabled={pending}>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            variant={destructive ? "destructive" : "default"}
-            aria-disabled={pending}
-            onClick={(e) => {
-              // Stays open until the server answers.
-              e.preventDefault();
-              if (pending) return;
-              setError(null);
-              start(async () => {
-                const r = await runAction<T>(run, { quiet: true });
-                if (!r.ok) return setError(r.error);
-                setOpen(false);
-                toast.success(done);
-                onDone?.();
-              });
-            }}
-          >
-            {pending && <Spinner />}
-            {confirm}
+          <AlertDialogCancel>{confirm.no ?? "Cancel"}</AlertDialogCancel>
+          <AlertDialogAction variant={confirm.destructive ? "destructive" : "default"} onClick={run}>
+            {confirm.yes}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -4,7 +4,7 @@ import { getSession } from "@/lib/auth/session";
 import { appOrigin } from "@/lib/auth/constants";
 import { revalidateBooks } from "@/lib/cache";
 import { noteWeb } from "@/lib/activity";
-import { importGnucash, importQuickbooks, MAX_QBO_FILE_BYTES, type QboFile, type QboImportResult } from "@/lib/quickbooksImport";
+import { importGnucash, importQuickbooks, importWave, importXero, MAX_QBO_FILE_BYTES, type QboFile, type QboImportResult } from "@/lib/quickbooksImport";
 import { readFormData } from "@/lib/requestBody";
 import { withinBudget } from "@/lib/syncWorkspace";
 
@@ -14,7 +14,9 @@ export const dynamic = "force-dynamic";
 // Moving in from another ledger (lib/quickbooksImport.ts): a multipart form
 // with `journal`, QuickBooks' Journal report (.xlsx or .csv), and optionally
 // `accounts`, its Account List or QuickBooks Desktop's chart of accounts
-// (.iif) — or with `book`, a GnuCash book, alone. Without `write=1` it only
+// (.iif) — or with `book`, a GnuCash book, alone. `source` says which ledger
+// they are from (qbo, qbd, xero, gnucash or wave); Xero's two files go in the
+// same fields as QuickBooks', and Wave's one in `book`. Without `write=1` it only
 // previews. Owners only: it adds accounts and a company's whole history.
 // A route, as the statement upload is: the files are past a server action's 1 MB.
 export async function POST(req: Request) {
@@ -22,7 +24,7 @@ export async function POST(req: Request) {
   if (origin && origin !== appOrigin(req.url)) {
     return NextResponse.json({ ok: false, error: "Cross-origin upload refused." }, { status: 403 });
   }
-  const tooBig = () => NextResponse.json({ ok: false, error: "Those files are over 20 MB. From QuickBooks, export the Journal a year at a time and import each." }, { status: 413 });
+  const tooBig = () => NextResponse.json({ ok: false, error: "Those files are over 20 MB. From QuickBooks or Xero, export the Journal a year at a time and import each." }, { status: 413 });
   const maxBody = 2 * MAX_QBO_FILE_BYTES + 64 * 1024;
   if (Number(req.headers.get("content-length") ?? 0) > maxBody) return tooBig();
   if (!(await getSession())) {
@@ -51,8 +53,15 @@ export async function POST(req: Request) {
   if ([journal, accounts, book].some((f) => (f?.bytes.length ?? 0) > MAX_QBO_FILE_BYTES)) return tooBig();
 
   const write = form.get("write") === "1";
-  const from = book ? "GnuCash" : "QuickBooks";
-  const work = book ? importGnucash(ctx.db, book, write) : importQuickbooks(ctx.db, { journal: journal!, accounts }, write);
+  const source = form.get("source");
+  if (!journal && source === "xero") return NextResponse.json({ ok: false, error: "Pick the file to import." }, { status: 400 });
+  const [from, work] = book
+    ? source === "wave"
+      ? (["Wave", importWave(ctx.db, book, write)] as const)
+      : (["GnuCash", importGnucash(ctx.db, book, write)] as const)
+    : source === "xero"
+      ? (["Xero", importXero(ctx.db, { journal: journal!, accounts }, write)] as const)
+      : (["QuickBooks", importQuickbooks(ctx.db, { journal: journal!, accounts }, write)] as const);
   const noted = async (r: QboImportResult) => {
     if (!r.ok) {
       // Stopped partway: what landed is in the books, so the pages and the activity log show it.

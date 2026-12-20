@@ -28,7 +28,7 @@ export function looksLikeXlsx(bytes: Uint8Array): boolean {
 }
 
 /** The ZIP's entries by name, read from its central directory. Each is read with the most bytes it may unpack to. */
-function zipEntries(bytes: Uint8Array): Map<string, (max: number) => Buffer> {
+export function zipEntries(bytes: Uint8Array): Map<string, (max: number) => Buffer> {
   const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // The end-of-central-directory record: in the last 64 KB + 22 bytes.
   let eocd = -1;

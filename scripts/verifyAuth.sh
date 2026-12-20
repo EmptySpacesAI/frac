@@ -93,6 +93,7 @@ DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL APP_BASE_URL=$B DEV_AUTH_BYPAS
   BETTER_AUTH_SECRET="verify-auth-$(openssl rand -hex 24)" \
   GOOGLE_CLIENT_ID=verify-auth.apps.googleusercontent.com GOOGLE_CLIENT_SECRET=verify-auth \
   GITHUB_CLIENT_ID=verify-auth GITHUB_CLIENT_SECRET=verify-auth \
+  ANTHROPIC_API_KEY=verify-auth ANTHROPIC_API_BASE=http://127.0.0.1:9 \
   RESEND_API_KEY=re_verify_auth VERIFY_AUTH_OUTBOX="$OUTBOX" \
   NODE_OPTIONS="--import $PWD/scripts/mockServices.mjs" NEXT_DIST_DIR="$DIST" \
   pnpm exec next dev -p "$PORT" > "$TMP/server.log" 2>&1 &
@@ -217,6 +218,17 @@ check "…and back" "$(workspace_cmd add-member acme invited@else.test)" "invite
 check "view-only (S88)" "$(workspace_cmd add-member acme invited@else.test --viewer)" "invited@else.test is now VIEWER of acme."
 check "…can read the books" "$(page invited /reports/pnl)" "200 "
 check "…but not attach a file" "$(curl -s -b "$TMP/invited" -H "origin: $B" -X POST -F transactionId=x -F "file=@/dev/null;filename=a.pdf" "$B/api/documents" | grep -c 'not change them')" "1"
+# The AI routes (lib/ai/). The key is made up and the address leads nowhere, so
+# an answer is "couldn't reach": what is checked is who gets that far.
+ask() { curl -s -w ' %{http_code}' -H 'content-type: application/json' -X POST -d '{"ws":"'"${3:-ws_acme}"'","messages":[{"role":"user","text":"Cash?"}]}' -b "$TMP/$1" -H "origin: ${4:-$B}" "$B/api/$2"; }
+check "the chat is off until an owner turns it on" "$(ask invited chat | grep -c 'An owner can turn it on.* 403$')" "1"
+check "…and isn't in the sidebar" "$(curl -s -b "$TMP/invited" "$B/" | grep -c 'href="/ask"')" "0"
+Q "INSERT INTO \"WorkspaceSettings\" (\"workspaceId\", \"aiEnabled\", \"updatedAt\") VALUES ('ws_acme', true, now()) ON CONFLICT (\"workspaceId\") DO UPDATE SET \"aiEnabled\" = true" >/dev/null
+check "on, a viewer may ask" "$(ask invited chat | tr '\n' ' ' | grep -c "reach Claude.* 200$")" "1"
+check "…but not ask for suggestions, which are for who can accept them" "$(ask invited suggestions | grep -c 'not change them.* 409$')" "1"
+check "no question without a session" "$(ask nobody chat | tail -c 3) $(ask nobody suggestions | tail -c 3)" "401 401"
+check "…nor from another site" "$(ask invited chat ws_acme https://evil.example | tail -c 3) $(ask invited suggestions ws_acme https://evil.example | tail -c 3)" "403 403"
+check "…nor about a company that isn't the one on the page" "$(ask invited chat ws_other | tail -c 3)" "409"
 workspace_cmd add-member acme invited@else.test >/dev/null
 check "the last owner can't be demoted (M30)" "$(workspace_cmd add-member acme existing@acme.test)" "existing@acme.test is the only owner of acme; make someone else an owner first."
 check "…and still owns it" "$(Q "SELECT role FROM \"Membership\" WHERE id='m_existing'")" "OWNER"
@@ -265,9 +277,17 @@ check "…and it can be accepted" "$(accept nope ws_acme)" "303 $B/"
 
 echo "5b. The year-end package (S26)"
 curl -s -b "$TMP/existing" -o "$TMP/ye.zip" "$B/api/export/year-end?year=2025"
-check "one ZIP with the statements in it" "$(unzip -t "$TMP/ye.zip" >/dev/null 2>&1 && unzip -l "$TMP/ye.zip" | grep -c '\.csv$')" "8"
+check "one ZIP with the statements in it" "$(unzip -t "$TMP/ye.zip" >/dev/null 2>&1 && unzip -l "$TMP/ye.zip" | grep -c '\.csv$')" "9"
 check "another tab's company is refused" "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/existing" "$B/api/export/year-end?year=2025&ws=ws_other")" "409"
 curl -s -b "$TMP/existing" -o "$TMP/all.zip" "$B/api/export/year-end?year=all"
+check "the statements come as a PDF" "$(curl -s -b "$TMP/existing" "$B/api/export/statements?statement=package&ws=ws_acme" | head -c 5)" "%PDF-"
+# The 1099 file has whole taxpayer numbers: an owner's alone. The owner here has no details filled in yet.
+nec() { curl -s -w ' %{http_code}' -b "$TMP/existing" "$B/api/export/1099-nec?year=2025&ws=$1"; }
+role() { Q "UPDATE \"Membership\" SET role='$1' WHERE id='m_existing'" >/dev/null; }
+check "an owner gets as far as what is missing" "$(nec ws_acme)" "Fill in your company's details first: legal name, taxpayer number, address. 400"
+role MEMBER; check "a member can't download the 1099 file" "$(nec ws_acme | tail -c 3)" "403"
+role VIEWER; check "…nor a viewer" "$(nec ws_acme | tail -c 3)" "403"
+role OWNER; check "…nor an owner, from another company's page" "$(nec ws_other | tail -c 3)" "409"
 check "everything since the books began, too (S64)" "$(unzip -t "$TMP/all.zip" >/dev/null 2>&1 && unzip -l "$TMP/all.zip" | grep -c '\.csv$')" "8"
 
 echo "5c. Creating an account with an email: the address first"
@@ -428,10 +448,14 @@ check "…and none of the real companies" "$(printf '%s' "$home" | grep -c 'Acme
 check "the reports are theirs to read" "$(curl -s -b "$TMP/demo" "$B/reports/pnl?period=all" | grep -c 'Beverage Sales')" "1"
 check "search reads" "$(demo "$B/api/search?q=sysco&ws=$(Q "SELECT id FROM \"Workspace\" WHERE \"isDemo\"")")" "200"
 check "an export is refused: one runs per company at a time" "$(demo "$B/api/export/pnl")" "403"
+check "a PDF is refused" "$(demo "$B/api/export/statements?statement=package")" "403"
+check "the 1099 file is refused" "$(demo "$B/api/export/1099-nec?year=2025")" "403"
 check "the year-end package is refused" "$(demo "$B/api/export/year-end?year=all")" "403"
 # The upload routes ask for a session before anything else: a visitor has none.
 check "a statement upload is refused" "$(demo -H "origin: $B" -X POST -F accountId=x -F "file=@/dev/null;filename=a.csv" "$B/api/statements")" "401"
 check "a receipt upload is refused" "$(demo -H "origin: $B" -X POST -F transactionId=x -F "file=@/dev/null;filename=a.pdf" "$B/api/documents")" "401"
+check "the AI answers no demo visitor" "$(demo -H "origin: $B" -X POST -d '{}' "$B/api/chat") $(demo -H "origin: $B" -X POST -d '{}' "$B/api/suggestions")" "401 401"
+check "…and its page says so" "$(curl -s -b "$TMP/demo" "$B/ask" | grep -o "be asked questions" | head -1)" "be asked questions"
 check "a QuickBooks import is refused" "$(demo -H "origin: $B" -X POST -F "journal=@/dev/null;filename=j.xlsx" "$B/api/quickbooks")" "401"
 check "a new company needs an account: out of the demo" "$(goes -H 'cookie: rbk_demo=1' "$B/companies/new")" "-> /demo?exit"
 check "…and so does everything else that asks who you are" "$(goes -H 'cookie: rbk_demo=1' "$B/welcome")" "-> /login"

@@ -42,7 +42,7 @@ const ACCOUNT_COLUMNS = {
 type AccountColumn = keyof typeof ACCOUNT_COLUMNS;
 
 /** The first row that has every `need` column, with where each known column is. First match wins per column. */
-function findHeader<K extends string>(rows: string[][], columns: Record<K, readonly string[]>, need: K[]): { at: number; col: Partial<Record<K, number>> } | null {
+export function findHeader<K extends string>(rows: string[][], columns: Record<K, readonly string[]>, need: K[]): { at: number; col: Partial<Record<K, number>> } | null {
   for (let at = 0; at < Math.min(rows.length, 40); at++) {
     const cells = rows[at].map(norm);
     const col: Partial<Record<K, number>> = {};
@@ -60,7 +60,14 @@ function findHeader<K extends string>(rows: string[][], columns: Record<K, reado
   return null;
 }
 
-export type QboLine = { account: string; memo: string; debitCents: number; creditCents: number };
+export type QboLine = {
+  account: string;
+  memo: string;
+  debitCents: number;
+  creditCents: number;
+  /** The account's name as the file has it, when `account` is one the reader made and a later file could make differently: the entry's reference is made from this one. */
+  said?: string;
+};
 export type QboEntry = {
   date: Date;
   type: string;
@@ -87,6 +94,9 @@ const unnumbered = (name: string) =>
     .map((level) => level.replace(/^\s*\d+\s*·\s*(?=\S)/, ""))
     .join(":");
 
+/** A name from a ledger whose accounts have no levels: a colon in it would read as one. */
+export const unleveled = (name: string) => name.replace(/\s*:\s*/g, " - ").trim();
+
 const NOT_A_JOURNAL =
   "That isn't a QuickBooks Journal report. In QuickBooks Online open Reports, search for Journal, set the period to All Dates, and export it to Excel or CSV.";
 
@@ -94,7 +104,7 @@ function day(raw: string): Date | null {
   return parseStatementDate(raw, "mdy") ?? excelSerialDay(raw);
 }
 /** Cents from "$1,234.56", "1234.5" or a spreadsheet's 1234.5600000001; 0 for an empty cell; null when it isn't money. */
-function cents(raw: string | undefined): number | null {
+export function cents(raw: string | undefined): number | null {
   const v = (raw ?? "").trim();
   if (v === "") return 0;
   const read = parseStatementAmount(v);
@@ -332,7 +342,7 @@ const SAME_ACCOUNT: Record<string, string> = {
  * not where it sits; `nth` tells two identical entries apart.
  */
 function referenceOf(e: QboEntry, nth: number): string {
-  const said = [e.date.toISOString().slice(0, 10), e.type, e.num, e.name, ...e.lines.map((l) => `${accountKey(l.account)}|${l.debitCents}|${l.creditCents}`)].join("\n");
+  const said = [e.date.toISOString().slice(0, 10), e.type, e.num, e.name, ...e.lines.map((l) => `${accountKey(l.said ?? l.account)}|${l.debitCents}|${l.creditCents}`)].join("\n");
   return `${QBO_REFERENCE_PREFIX}${createHash("sha256").update(said).digest("hex").slice(0, 32)}${nth ? `:${nth}` : ""}`;
 }
 /** Each entry's reference, in the Journal's order. Counted over the whole Journal, so the second of two identical entries keeps its own whichever of them is already in. */
