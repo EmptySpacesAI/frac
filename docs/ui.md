@@ -68,6 +68,12 @@ period, account and search as they are. Where AI is on ([AI](ai.md)), To review 
 **Suggest categories**, and a row still in Uncategorized shows the account suggested as a
 button under its picker (`CategoryCell`'s `suggestion`), with the reason in small text.
 
+**Ask** (`app/(app)/ask/`) is the chat about the books, in the sidebar and ⌘K only where AI
+is on (`components/nav.ts → navFor`). Questions read as headings with the answer under
+them, plain text always, then "From" and the pages it came from. The box stays at the
+bottom of the screen; the page follows the answer down until someone scrolls up. A screen
+reader is told "Answered", not read the words as they arrive.
+
 Conventions: tables sit flush in `<Card className="gap-0 overflow-hidden py-0">`; money is
 right-aligned (the body sets tabular numbers); confirmations are `AlertDialog`, never
 `confirm()`; a client calls a server action through `runAction` (`lib/runAction.ts`), so a

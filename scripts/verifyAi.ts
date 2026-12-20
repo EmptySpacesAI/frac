@@ -18,6 +18,7 @@ import { aiClient, aiFailure, effortFor, fallbackFor, mayHaveCost } from "@/lib/
 import { payeeOf, payeeText, suggestable, suggestCategories, storedSuggestions, suggestionFor, payeesToAsk, PAYEES_PER_CALL } from "@/lib/ai/suggest";
 import { LIMIT_REACHED, reserveCall, settleCall, tokensUsed } from "@/lib/ai/usage";
 import { DEFAULT_ACCOUNTS } from "@/lib/workspaces";
+import { chatIsPure, chatOverBooks } from "./verifyAiChat";
 import { standInForAnthropic, type Body, type StandIn, type Turn } from "./mockAnthropic";
 
 let pass = 0;
@@ -86,6 +87,7 @@ function pure() {
     ["ZELLE $ 50 PINE €9", "ZELLE PINE"],
     ["CHECKCARD 12/19/26 DELI 12/19", "CHECKCARD DELI"],
     ["19DEC DELI USD50 44 17", "DELI"],
+    ["BIRCH TRADE REF QX7PLM2RT08ZK", "BIRCH TRADE REF"],
   ];
   check("…a whole amount and a date as well", stays.every(([raw, sent]) => payeeText(raw) === sent), stays.map(([raw]) => payeeText(raw)));
   check("the company's own name goes too, however the bank runs it together", ["BIRCH TRADE SL - ACME AIINC", "BIRCH TRADE SL - Acme A.I., Inc.", "BIRCH TRADE SL - ACMEAI"].every((d) => payeeText(d, "Acme AI Inc") === "BIRCH TRADE SL -"), payeeText("BIRCH TRADE SL - ACME AIINC", "Acme AI Inc"));
@@ -242,6 +244,10 @@ async function withDatabase() {
     const held = await suggestCategories(db);
     const bad = await db.aiSuggestion.findMany({ where: { accountId: { not: null } }, select: { matchKey: true } });
     check("an account not on this company's chart, or not for this, is no suggestion", held.ok && held.asked === 7 && held.suggested === 0 && bad.length === 2, [held, bad]);
+    const missed = (await payeesToAsk(db)).map((p) => p.text);
+    answer = picks({});
+    await suggestCategories(db);
+    check("a payee the answer left out is asked about next time, and only that one", missed.length === 1 && missed[0].startsWith("LEFT OUT") && (await payeesToAsk(db)).length === 0, missed);
     check("another company's account can't be stored either", await db.aiSuggestion.create({ data: { matchKey: "x", direction: "OUT", accountId: theirs.id, reason: "", model: "x" } }).then(() => false, () => true));
 
     const trouble = async (name: string, turn: Turn, says: RegExp, stillCounts: boolean) => {
@@ -340,6 +346,9 @@ async function withDatabase() {
     answer = (b) => ({ ...picks({})(b), usage: { input_tokens: 700, output_tokens: 300 } });
     await suggestCategories(db);
     check("a suggestion counts what it used", JSON.stringify(await usage(db)) === JSON.stringify({ calls: 1, tokens: 1000 }), await usage(db));
+
+    await updateWorkspaceSettings(other, { aiEnabled: true });
+    await chatOverBooks({ check, withEnv, db, other, api, answerWith: (f) => (answer = f), book, snapshot });
   } finally {
     await api.close();
     await cleanup();
@@ -348,6 +357,7 @@ async function withDatabase() {
 
 async function main() {
   pure();
+  chatIsPure(check);
   await withDatabase();
 }
 

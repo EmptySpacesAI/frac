@@ -7,7 +7,8 @@ keep them — categorise what the rules left over, match transfers, write the en
 bank feed can't carry, answer "what's our runway". **No tool here calls a
 model**: the assistant is the customer's, and every tool is the same deterministic
 bookkeeping the pages run. Frac's own AI, off until an owner turns it on, is
-[another page](ai.md).
+[another page](ai.md); its chat reads through these same tools, the read-only ones named
+in `lib/ai/chat.ts`.
 
 **Connecting, with OAuth** — what claude.ai, ChatGPT, Claude Code and Cursor do. Give
 the app the address and nothing else:

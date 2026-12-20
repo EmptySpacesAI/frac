@@ -1,15 +1,38 @@
 # AI in the app
 
-Frac asks a model about one thing: the payees the categorizer couldn't place. It is off
-until two people say otherwise:
+Frac uses a model for two things: a chat that answers questions from the books, and a
+suggested category for payees the categorizer couldn't place. Neither can change the
+books. Both are off until two people say otherwise:
 
 1. **Whoever runs the server** sets `ANTHROPIC_API_KEY`. Without it nothing in the app
    mentions AI, and the code that calls Anthropic is never reached.
 2. **An owner of the company** turns AI on in Settings → General, where it says what is
-   sent. Every company starts with it off, and turning it off stops it at once.
+   sent. Every company starts with it off, and turning it off stops it at once, an answer under way included.
 
 The other direction, your own assistant reading and keeping the books, is
 [MCP](mcp.md). It needs none of this.
+
+## Ask: a chat about the books
+
+**Ask** is in the sidebar where AI is on. Anyone in the company can use it, viewers
+included; a demo visitor can't. It looks things up, then answers, with links under the
+answer to the pages it came from.
+
+- **It can only read.** The model is given 14 of the [MCP server's](mcp.md) read-only
+  tools, named one by one in `lib/ai/chat.ts → CHAT_TOOLS`, and none that writes, sends or
+  fetches anything. They run over the workspace's own database client, so row-level
+  security keeps it to the one company.
+- **Figures come from the books.** The tools call the functions the pages render, and the
+  model is told to quote only what they returned. It can still misread one, which is why
+  the links are there. They are worked out from the lookups that ran
+  (`lib/ai/chatSources.ts`), not written by the model, so they can't point anywhere else.
+- **It ends.** One question gets at most 8 calls to the model, 16 lookups, 3 minutes and a
+  fixed amount of reading. A result too long to read whole is refused, never cut, and the
+  model asks for less.
+- **Nothing is kept.** The conversation lives in the open page, is sent along with each
+  next question, and is gone when the page is left.
+
+Answers are shown as plain text, whatever is in them.
 
 ## Category suggestions
 
@@ -34,12 +57,18 @@ and can be undone. The model itself books nothing and teaches nothing.
 
 ## What is sent
 
-Only when someone presses the button, and only this:
+Nothing until someone asks a question or presses **Suggest categories**. Then, to
+Anthropic:
 
-| | |
+| For a question | |
+|---|---|
+| Sent | The question, the conversation so far, the day, and what the lookups return: balances, reports, transactions and entries with their amounts, descriptions and people's names, rules, the names of attached files, which banks are connected and how their last sync went |
+| Not sent | Who is asking, bank credentials, what is in attached files, the activity log |
+
+| For suggestions | |
 |---|---|
 | Sent | Each payee's name as the bank writes it (which can be a person's), whether money went in or out, the chart of accounts (codes, names and types), the business type and industry |
-| Not sent | Amounts, dates, card and reference numbers and email addresses, all taken out of the bank's text, as is the company's own name where the text spells it; payments that name an owner; bank credentials; attached files |
+| Not sent | Amounts, dates and email addresses, and what looks like a card or reference number, all taken out of the bank's text, as is the company's own name where the text spells it; payments that name an owner; bank credentials; attached files |
 
 Settings says the same in fewer words. If you change what `lib/ai/` sends, change both.
 
@@ -49,9 +78,12 @@ the account the key belongs to. If you host Frac for other people, they are your
 customers and Anthropic is your supplier: say so in your privacy policy before you set
 the key.
 
-What a bank line says is written by strangers. It reaches the model as data in the
-message, never in its instructions, and since an answer can only ever be an account to
-show, a line that talks the model round changes nothing but a suggestion.
+What a bank line says is written by strangers, and any of it could be aimed at a model. It
+reaches this one as data, inside a lookup's result or the list of payees, and never in its
+instructions. If a line talks it round anyway, the worst that comes of it is a wrong
+answer or a wrong suggestion, about the company's own books, to the company's own people:
+there is nothing it could call to change them or send them anywhere. `verify:ai` runs that
+case, with a model that does what the line says.
 
 ## What it costs
 
@@ -62,7 +94,7 @@ the most it could use, then corrected, so many at once can't slip past together
 (`lib/ai/usage.ts`). Past the limit the app says so and sends nothing. Reading cached
 text counts a tenth.
 
-The limit is per company. If anyone can sign up to your server, also set a spending
+A question is usually two to four calls. The limit is per company. If anyone can sign up to your server, also set a spending
 limit on the key in the [Claude Console](https://platform.claude.com).
 
 `AI_MODEL` picks the model; the default is `claude-opus-5-5`. Any Claude model from 4.5 on
@@ -81,4 +113,4 @@ ANTHROPIC_API_KEY=stand-in ANTHROPIC_API_BASE=http://localhost:4600 pnpm dev
 ```
 
 The stand-in's answers are canned. It shows how the app behaves, not how well a model
-files transactions. `ANTHROPIC_API_BASE` is not read in production.
+answers or files transactions. `ANTHROPIC_API_BASE` is not read in production.

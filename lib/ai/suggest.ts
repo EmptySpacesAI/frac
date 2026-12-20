@@ -79,6 +79,8 @@ export function payeeText(description: string, workspaceName?: string): string {
     .replace(/\S*\p{Sc}\s*\S*/gu, " ")
     // USD50, 50USD, 19DEC, DEC19, 19Dec26.
     .replace(/(?<!\S)(?:\p{L}{3}\d{1,2}|\d{1,2}\p{L}{3}\d{0,2})(?!\S)/gu, " ")
+    // A reference in letters and digits: QX7PLM2RT08ZK.
+    .replace(/\S*\d[^\s\d]+\d\S*/g, " ")
     // Any other number standing alone: 60, 12/19, 44-17, #12. "7-ELEVEN" and "3M" stay.
     .replace(/(?<!\S)[^\p{L}\s]*\d[^\p{L}\s]*(?!\S)/gu, " ")
     .replace(/[\p{C}\s]+/gu, " ")
@@ -221,7 +223,8 @@ const asking = new Set<string>();
  * Asks about the next batch of payees and keeps the answers. Every account
  * named is checked against the company's own chart; one that isn't on it, or
  * that a suggestion may not name, counts as "can't tell". A payee the model
- * can't place is kept too, so it isn't paid for again.
+ * can't place is kept too, so it isn't paid for again; one it left out of its
+ * answer isn't, and is asked about next time.
  */
 export async function suggestCategories(
   db: WorkspaceDb
@@ -276,10 +279,11 @@ export async function suggestCategories(
     await settleCall(db, reserved, tokensUsed(message.usage));
 
     const answers = new Map(answerOf(message).map((a) => [a.id, a]));
-    const suggestions = payees.map((p, id) => {
+    const suggestions = payees.flatMap((p, id) => {
       const answer = answers.get(id);
-      const account = allowed[p.direction].find((a) => a.code === answer?.account?.trim());
-      return { matchKey: p.matchKey, direction: p.direction, accountId: account?.id ?? null, reason: account ? tidyReason(answer!.reason) : "", model: message.model };
+      if (!answer) return [];
+      const account = allowed[p.direction].find((a) => a.code === answer.account?.trim());
+      return [{ matchKey: p.matchKey, direction: p.direction, accountId: account?.id ?? null, reason: account ? tidyReason(answer.reason) : "", model: message.model }];
     });
     const suggested = await db.$tx(async (tx) => {
       // An account removed while the model was thinking takes its suggestions along.

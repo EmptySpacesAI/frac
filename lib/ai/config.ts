@@ -33,6 +33,11 @@ export async function aiOn(db: TenantDb): Promise<boolean> {
   return aiConfigured() && (await aiTurnedOn(db));
 }
 
+/** The same, read again past the render's cache: an answer under way stops when an owner turns AI off. */
+export async function aiStillOn(db: TenantDb): Promise<boolean> {
+  return (await db.workspaceSettings.findFirst({ select: { aiEnabled: true } }))?.aiEnabled === true;
+}
+
 /** A whole number from the environment, 0 included; anything else is the default. */
 function count(raw: string | undefined, fallback: number): number {
   const text = raw?.trim();

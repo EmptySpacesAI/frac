@@ -337,6 +337,8 @@ async function main() {
   check("list_transactions says why: the rule just learned (S27)", whys.length === 2 && whys.every((w: string) => w === "Your rule · “acme hosting”"), whys);
   const rules = await ow.call("list_category_rules");
   check("the rule is listed", rules.ok && rules.data.rules.length === 1 && rules.data.rules[0].account_code === "5100", rules);
+  const [found, past, none] = [await ow.call("list_category_rules", { search: "ACME", limit: 1 }), await ow.call("list_category_rules", { offset: 1 }), await ow.call("list_category_rules", { search: "no such payee" })];
+  check("…and can be searched, or read a page at a time", found.ok && found.data.rules.length === 1 && past.ok && past.data.rules.length === 0 && past.data.total === 1 && none.ok && none.data.total === 0, [found, past, none]);
   const unknownAccount = await ow.call("categorize_transaction", { transaction_id: acme1.id, account_code: "5999" });
   check("an unknown account code is refused in words", !unknownAccount.ok && /No account with code 5999/.test(unknownAccount.error), unknownAccount);
   const onlyIn = await ow.call("list_transactions", { direction: "in" });

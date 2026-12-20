@@ -40,6 +40,8 @@ async function AppShell({ children }: { children: React.ReactNode }) {
     // Null where the server has no key: nothing then mentions AI.
     aiConfigured() ? aiTurnedOn(db) : null,
   ]);
+  // A demo visitor can't ask: every question is paid for.
+  const asks = ai === true && !demo;
   const sidebarOpen = cookieStore.get("sidebar_state")?.value !== "false";
 
   return (
@@ -47,7 +49,7 @@ async function AppShell({ children }: { children: React.ReactNode }) {
       {/* Settings → General and the ⌘K palette: dialogs the sidebar and the
           header both open, mounted above them (the palette can open General). */}
       <SettingsDialogProvider workspace={workspace} isOwner={role === "OWNER"} timeZone={timeZone} fiscalStart={fiscalStart} profile={profileOf(kind)} ai={ai}>
-        <CommandPaletteProvider workspace={workspace} workspaces={workspaces}>
+        <CommandPaletteProvider workspace={workspace} workspaces={workspaces} asks={asks}>
           {/* First in the tab order, before the sidebar's ~18 stops it skips
               (D2-3); fixed, so it shows over the sidebar when focused. */}
           <a
@@ -60,6 +62,7 @@ async function AppShell({ children }: { children: React.ReactNode }) {
             user={{ email: session.email, name: session.name }}
             workspace={workspace}
             workspaces={workspaces}
+            asks={asks}
           />
           <SidebarInset>
             <Announcer />

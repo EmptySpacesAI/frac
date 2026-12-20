@@ -175,7 +175,23 @@ export function cannedSuggestions(body: Body): Turn {
   return { text: JSON.stringify({ payees }) };
 }
 
+/** A chat that looks up what a few words ask for, then says the first figures it was given. */
+export function cannedChat(body: Body): Turn {
+  const last = body.messages.at(-1)!;
+  if (typeof last.content === "string") {
+    const LOOKUPS: Array<[RegExp, string, object]> = [
+      [/cash|last\?|runway/i, "get_runway", {}],
+      [/categor|review/i, "list_transactions", { uncategorized_only: true }],
+      [/spen[dt]|profit|compare/i, "get_profit_and_loss", { period: "lastMonth" }],
+    ];
+    const tools = LOOKUPS.filter(([words]) => words.test(last.content as string)).map(([, name, input]) => ({ name, input }));
+    return { tools: [{ name: "get_company_overview", input: {} }, ...tools], delayMs: 600 };
+  }
+  const results = last.content.map((b) => String(b.content).replace(/[{}"[\]]/g, "").replace(/,/g, ", ").slice(0, 160));
+  return { text: `This is the stand-in, not Claude. The lookups said:\n\n${results.map((r) => `- ${r}…`).join("\n")}`, delayMs: 600 };
+}
+
 if (process.argv[1]?.endsWith("mockAnthropic.ts")) {
   const port = Number(process.argv[2] ?? 4600);
-  void standInForAnthropic(cannedSuggestions, port).then((s) => console.log(`A stand-in for Anthropic's API on ${s.url}`));
+  void standInForAnthropic((body) => (body.tools ? cannedChat(body) : cannedSuggestions(body)), port).then((s) => console.log(`A stand-in for Anthropic's API on ${s.url}`));
 }

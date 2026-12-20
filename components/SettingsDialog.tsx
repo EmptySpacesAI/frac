@@ -330,14 +330,21 @@ function AiSwitch({ workspaceId, on, isOwner }: { workspaceId: string; on: boole
       </div>
       <div id={hintId} className="space-y-2 text-xs text-muted-foreground">
         <p>
-          Suggests a category for payees {BRAND.name} doesn&rsquo;t know. It never books anything: you accept a
-          suggestion or you don&rsquo;t.
+          Adds Ask, a chat that answers questions from your books, and suggests a category for payees {BRAND.name}{" "}
+          doesn&rsquo;t know. It never changes the books: you accept a suggestion or you don&rsquo;t.
         </p>
-        <p>
-          It runs on Claude, made by Anthropic, so when someone here uses it, this is sent to Anthropic: the
-          payees&rsquo; names as your bank writes them, which can be people&rsquo;s names, your chart of accounts and your
-          type of business. Never amounts, bank logins or attached files.
-        </p>
+        <p>It runs on Claude, made by Anthropic. When someone here uses it, this is sent to Anthropic:</p>
+        <ul className="list-disc space-y-1 pl-4">
+          <li>
+            For a question: the question, the conversation so far, and whatever in your books it takes to answer it.
+            That can be balances, reports, and transactions with their amounts and people&rsquo;s names.
+          </li>
+          <li>
+            For a suggestion: payees&rsquo; names as your bank writes them, your chart of accounts and your type of
+            business. No amounts.
+          </li>
+        </ul>
+        <p>Never bank logins or attached files.</p>
         {!isOwner && <p>An owner can turn it {on ? "off" : "on"}.</p>}
       </div>
     </div>
