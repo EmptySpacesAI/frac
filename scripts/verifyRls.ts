@@ -418,6 +418,27 @@ async function main() {
   await rejects("…nor pay B's bill", () => dbA.billPayment.update({ where: { id: oweA.p.id }, data: { billId: oweB.b.id } }), fk);
   await rejects("…nor put its file on B's bill", () => dbA.billFile.update({ where: { billId: oweA.b.id }, data: { billId: oweB.b.id } }), /Foreign key|violates|Unique constraint/i);
 
+  console.log("\n— inventory: A's stock stays A's —");
+  const stock = async (db: WorkspaceDb, accountId: string, entryId: string) => {
+    const i = await db.item.create({ data: { name: "Candle", sku: "C-1", inventoryAccountId: accountId, cogsAccountId: accountId } });
+    const m = await db.stockMovement.create({ data: { itemId: i.id, date: new Date("2026-01-15"), kind: "PURCHASE", quantityMilli: 1000, costCents: 500, journalEntryId: entryId } });
+    return { i, m };
+  };
+  const stockA = await stock(dbA, A.expense.id, A.entry.id);
+  const stockB = await stock(dbB, B.expense.id, B.entry.id);
+  check(
+    "B's item and its movements don't exist from A, and each has its own SKU C-1",
+    (await dbA.item.count()) === 1 && (await dbA.stockMovement.count()) === 1 && (await dbA.item.count({ where: { id: stockB.i.id } })) + (await dbA.stockMovement.count({ where: { id: stockB.m.id } })) === 0
+  );
+  await rejects("an item in A can't cost to B's account", () => dbA.item.update({ where: { id: stockA.i.id }, data: { cogsAccountId: B.expense.id } }), fk);
+  await rejects("…nor move B's stock", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { itemId: stockB.i.id } }), fk);
+  await rejects("…nor be booked by B's entry", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { journalEntryId: B.entry.id } }), fk);
+  await rejects("…nor come in on B's bill", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { billId: oweB.b.id } }), fk);
+  await rejects("…nor undo B's movement", () => dbA.stockMovement.update({ where: { id: stockA.m.id }, data: { reversesId: stockB.m.id } }), fk);
+  await rejects("a bill's line in A can't be for B's item", () => dbA.billLine.update({ where: { id: oweA.l.id }, data: { itemId: stockB.i.id, quantityMilli: 1000 } }), fk);
+  await dbA.stockMovement.deleteMany({});
+  await dbB.stockMovement.deleteMany({});
+
   console.log("\n— forging or omitting the workspace —");
   await rejects(
     "A cannot insert a row stamped with B's workspaceId",
@@ -443,8 +464,8 @@ async function main() {
   const billing =
     (await systemDb.customer.count()) + (await systemDb.invoice.count()) + (await systemDb.invoiceLine.count()) +
     (await systemDb.invoicePayment.count()) + (await systemDb.invoiceSettings.count()) + (await systemDb.bill.count()) +
-    (await systemDb.billLine.count()) + (await systemDb.billPayment.count()) + (await systemDb.billFile.count());
-  check("nor any customer, invoice or bill, nor anything on one", billing === 0, String(billing));
+    (await systemDb.billLine.count()) + (await systemDb.billPayment.count()) + (await systemDb.billFile.count()) + (await systemDb.item.count()) + (await systemDb.stockMovement.count());
+  check("nor any customer, invoice, bill or item, nor anything on one", billing === 0, String(billing));
   check(
     "the unscoped client sees no ledger rows at all",
     acc + lines + txns + settings + rules + budgets + parties + docs + files === 0,

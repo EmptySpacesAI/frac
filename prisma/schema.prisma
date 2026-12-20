@@ -72,6 +72,8 @@ model Account {
   invoiceLines  InvoiceLine[]
   taxedInvoices Invoice[]
   billLines     BillLine[]
+  stockItems  Item[] @relation("ItemInventory")
+  costItems   Item[] @relation("ItemCost")
   budgets   BudgetLine[]
   loan          Loan?  @relation("LoanPrincipal")
   loansInterest Loan[] @relation("LoanInterest")
@@ -101,6 +103,7 @@ model JournalEntry {
   reversesId String?
   reverses   JournalEntry? @relation("Reversal", fields: [workspaceId, reversesId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
   reversedBy JournalEntry? @relation("Reversal")
+  stockMovement StockMovement?
 
   // The caller's own name for a hand entry, so a retried call returns this
   // entry instead of booking a second one — an assistant's add_transaction
@@ -572,6 +575,8 @@ model Workspace {
   billLines        BillLine[]
   billPayments     BillPayment[]
   billFiles        BillFile[]
+  items          Item[]
+  stockMovements StockMovement[]
 }
 
 // Who can open which workspace. A user with no membership signs in and lands
@@ -1028,6 +1033,7 @@ model Invoice {
   taxAccount Account?         @relation(fields: [workspaceId, taxAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
   lines      InvoiceLine[]
   payments   InvoicePayment[]
+  stock    StockMovement[]
   link       InvoiceLink?
 
   @@unique([workspaceId, id])
@@ -1050,12 +1056,16 @@ model InvoiceLine {
   // The income account it is sold under.
   accountId      String
   taxable        Boolean @default(false)
+  // What it takes out of stock, if it is an item: docs/inventory.md.
+  itemId         String?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   invoice   Invoice   @relation(fields: [workspaceId, invoiceId], references: [workspaceId, id], onDelete: Cascade)
   account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: NoAction)
+  item      Item?     @relation(fields: [workspaceId, itemId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([workspaceId, id])
+  @@index([workspaceId, itemId])
   @@index([workspaceId, invoiceId])
   @@index([workspaceId, accountId])
 }
@@ -1121,6 +1131,7 @@ model Bill {
   lines     BillLine[]
   payments  BillPayment[]
   file      BillFile?
+  stock     StockMovement[]
 
   @@unique([workspaceId, id])
   @@unique([workspaceId, clientReference])
@@ -1136,12 +1147,17 @@ model BillLine {
   amountCents BigInt
   // What it was for: an expense account, or an asset it bought.
   accountId   String
+  // What it brought into stock, and how many in thousandths: both or neither.
+  itemId        String?
+  quantityMilli Int?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   bill      Bill      @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: Cascade)
   account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: NoAction)
+  item      Item?     @relation(fields: [workspaceId, itemId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([workspaceId, id])
+  @@index([workspaceId, itemId])
   @@index([workspaceId, billId])
   @@index([workspaceId, accountId])
 }
@@ -1219,4 +1235,75 @@ model AiUsage {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@id([workspaceId, day])
+}
+
+// Something the company buys to sell: docs/inventory.md. What is in stock and
+// what it cost are the sums of its movements, kept nowhere else.
+model Item {
+  id                 String   @id @default(cuid())
+  workspaceId        String   @default(dbgenerated("current_workspace_id()"))
+  name               String
+  sku                String?
+  // What an invoice line starts from.
+  unitPriceCents     BigInt   @default(0)
+  isArchived         Boolean  @default(false)
+  // Where its cost waits, and where it goes when it sells.
+  inventoryAccountId String
+  cogsAccountId      String
+  // The form's own name for it, so a lost response isn't a second one.
+  clientReference    String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  workspace        Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  inventoryAccount Account         @relation("ItemInventory", fields: [workspaceId, inventoryAccountId], references: [workspaceId, id], onDelete: NoAction)
+  cogsAccount      Account         @relation("ItemCost", fields: [workspaceId, cogsAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  movements        StockMovement[]
+  invoiceLines     InvoiceLine[]
+  billLines        BillLine[]
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, sku])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, inventoryAccountId])
+  @@index([workspaceId, cogsAccountId])
+}
+
+// Goods coming in or going out, and what they cost. In is above zero.
+model StockMovement {
+  id              String   @id @default(cuid())
+  workspaceId     String   @default(dbgenerated("current_workspace_id()"))
+  itemId          String
+  date            DateTime
+  // PURCHASE | SALE | COUNT
+  kind            String
+  // Thousandths, as on an invoice's line; a count can take out many lines' worth.
+  quantityMilli   BigInt
+  costCents       BigInt
+  note            String?
+  // The entry it booked: none for goods on a bill, which are booked when it is paid.
+  journalEntryId  String?
+  // What it came in or went out on, if not by hand.
+  invoiceId       String?
+  billId          String?
+  // The movement this one undoes, when that one's books were closed.
+  reversesId      String?
+  clientReference String?
+  createdAt       DateTime @default(now())
+
+  workspace    Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  item         Item           @relation(fields: [workspaceId, itemId], references: [workspaceId, id], onDelete: NoAction)
+  journalEntry JournalEntry?  @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  invoice      Invoice?       @relation(fields: [workspaceId, invoiceId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  bill         Bill?          @relation(fields: [workspaceId, billId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  reverses     StockMovement? @relation("StockReversal", fields: [workspaceId, reversesId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  reversedBy   StockMovement? @relation("StockReversal")
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, journalEntryId])
+  @@unique([workspaceId, reversesId])
+  @@unique([workspaceId, clientReference])
+  @@index([workspaceId, itemId, date])
+  @@index([workspaceId, invoiceId])
+  @@index([workspaceId, billId])
 }

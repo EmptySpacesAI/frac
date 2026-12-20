@@ -18,7 +18,7 @@ The other direction, your own assistant reading and keeping the books, is
 included; a demo visitor can't. It looks things up, then answers, with links under the
 answer to the pages it came from.
 
-- **It can only read.** The model is given 16 of the [MCP server's](mcp.md) read-only
+- **It can only read.** The model is given 17 of the [MCP server's](mcp.md) read-only
   tools, named one by one in `lib/ai/chat.ts → CHAT_TOOLS`, and none that writes, sends or
   fetches anything. They run over the workspace's own database client, so row-level
   security keeps it to the one company.

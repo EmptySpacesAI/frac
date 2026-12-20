@@ -124,6 +124,7 @@ const Invoice = z.object({
         unitPriceCents: Cents,
         accountId: z.string().min(1, "Pick what each line is booked to.").max(64),
         taxable: z.boolean(),
+        itemId: Id.nullable().optional(),
       })
     )
     .min(1, "Add at least one line.")

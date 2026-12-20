@@ -9,7 +9,7 @@ export const MAX_DOCUMENT_CENTS = 100_000_000_000;
 export const MAX_QUANTITY_MILLI = 1_000_000_000;
 
 /** n / d to the nearest whole, half up. BigInt: a quantity times a price passes 2^53. */
-function divideRounded(n: bigint, d: bigint): number {
+export function divideRounded(n: bigint, d: bigint): number {
   return Number((2n * n + d) / (2n * d));
 }
 

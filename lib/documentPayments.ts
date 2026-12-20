@@ -37,7 +37,8 @@ export type DocumentKind = {
   /** A payment typed in here names its entry with this, so taking it off takes the money with it. */
   recorded: string;
   lock(tx: TenantDb, id: string): Promise<LockedDocument>;
-  read(db: TenantDb, id: string): Promise<{ date: Date; totalCents: number; shares: Share[]; taxAccountId: string | null } | null>;
+  /** `apart`: accounts whose share has to be filed to them, whatever the bank row was: the sales tax, the goods for stock. */
+  read(db: TenantDb, id: string): Promise<{ date: Date; totalCents: number; shares: Share[]; apart: string[] } | null>;
   settlements(db: TenantDb, ids?: string[]): Promise<Settlement[]>;
   /** The documents each of these transactions pays. */
   paidBy(db: TenantDb, transactionIds: string[]): Promise<string[]>;
@@ -273,7 +274,7 @@ export async function candidatesFor(k: DocumentKind, db: TenantDb, documentId: s
     const otherSide = t.journalEntry!.lines.filter((l) => (k.way === "IN" ? l.debitCents : l.creditCents) > 0).length > 1;
     const filed = own.size === 1 && lines.every((l) => own.has(l.accountId));
     const undecided = lines.some((l) => UNCATEGORIZED_CODES.has(names.get(l.accountId)?.code ?? ""));
-    const taxMissing = doc.taxAccountId !== null && !lines.some((l) => l.accountId === doc.taxAccountId);
+    const missing = doc.apart.some((id) => !lines.some((l) => l.accountId === id));
     out.push({
       id: t.id,
       date: t.date,
@@ -281,7 +282,7 @@ export async function candidatesFor(k: DocumentKind, db: TenantDb, documentId: s
       availableCents,
       accounts: [...new Set(lines.map((l) => `${names.get(l.accountId)?.code} ${names.get(l.accountId)?.name}`))],
       exact: availableCents === open,
-      refile: otherSide || filed ? "no" : undecided || taxMissing ? "suggest" : "offer",
+      refile: otherSide || filed ? "no" : undecided || missing ? "suggest" : "offer",
     });
   }
   return out.sort((a, b) => Number(b.exact) - Number(a.exact)).slice(0, CANDIDATES_SHOWN);

@@ -15,7 +15,7 @@ export default async function EditBillPage({ params }: { params: Promise<{ id: s
     where: { id },
     select: {
       vendorName: true, number: true, status: true, date: true, dueDate: true, notes: true,
-      lines: { orderBy: { position: "asc" }, select: { description: true, amountCents: true, accountId: true } },
+      lines: { orderBy: { position: "asc" }, select: { description: true, amountCents: true, accountId: true, itemId: true, quantityMilli: true } },
     },
   });
   if (!b) notFound();
@@ -25,10 +25,10 @@ export default async function EditBillPage({ params }: { params: Promise<{ id: s
       <PageHeader title={`Change the bill from ${b.vendorName}`} />
       <BillForm
         workspaceId={workspace.id}
-        {...(await billFormChoices(db))}
+        {...(await billFormChoices(db, b.lines.map((l) => l.itemId)))}
         bill={{
           id, vendorName: b.vendorName, number: b.number ?? "", date: toInputDate(b.date), dueDate: toInputDate(b.dueDate), notes: b.notes ?? "",
-          lines: b.lines.map(({ description, amountCents, accountId }) => ({ description, amountCents, accountId })),
+          lines: b.lines.map(({ description, amountCents, accountId, itemId, quantityMilli }) => ({ description, amountCents, accountId, itemId, quantityMilli })),
         }}
       />
     </div>

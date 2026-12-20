@@ -85,6 +85,14 @@ spam or phishing (`lib/invoiceEmail.ts`):
 - 25 a day for a company (UTC's day, kept in the database), 40 for a person, 3 to any one address,
   200 an hour for the whole server.
 
+
+## Selling from stock
+
+A line can be an item from [Inventory](inventory.md). Issuing the invoice takes it out of
+stock and books what it cost, with an entry in the journal; that is the one thing an
+invoice puts in the cash books. Changing the quantity, or voiding, puts it right again. An
+invoice for more than there is isn't issued.
+
 ## Tests
 
 `pnpm run verify:invoices`: the arithmetic on made-up invoices, deposits shared between

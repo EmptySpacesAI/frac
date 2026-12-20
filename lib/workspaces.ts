@@ -430,7 +430,7 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
     await tx.workspaceSettings.updateMany({ data: { entityType: profile.entityType, industry: profile.industry } });
     const chart = chartFor(profile);
     const existing = new Map(
-      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, loan: { select: { id: true } }, _count: { select: { lines: true, rules: true, budgets: true, loansInterest: true, assets: true, assetsAccumulated: true, assetsDepreciation: true, invoiceLines: true, taxedInvoices: true, billLines: true } } } })).map((a) => [a.code, a])
+      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, loan: { select: { id: true } }, _count: { select: { lines: true, rules: true, budgets: true, loansInterest: true, assets: true, assetsAccumulated: true, assetsDepreciation: true, invoiceLines: true, taxedInvoices: true, billLines: true, stockItems: true, costItems: true } } } })).map((a) => [a.code, a])
     );
     const ours = ourNamesByCode();
     // An owner's transfers book to this type's owner accounts by code. One of

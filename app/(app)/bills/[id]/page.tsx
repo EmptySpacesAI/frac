@@ -14,7 +14,7 @@ import { requireWorkspace } from "@/lib/auth/workspace";
 import { billPayments, listBills, paymentsFor } from "@/lib/bills";
 import { companyToday } from "@/lib/companyClock";
 import { shownFilename } from "@/lib/documents";
-import { STATE_LABEL } from "@/lib/documentMath";
+import { formatQuantity, STATE_LABEL } from "@/lib/documentMath";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
 import { formatDate, toInputDate } from "@/lib/period";
 import { matchPayment, recordPayment, removePayment, searchPayments } from "../actions";
@@ -35,7 +35,7 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
       select: {
         notes: true,
         file: { select: { filename: true, contentType: true, sizeBytes: true } },
-        lines: { orderBy: { position: "asc" }, select: { id: true, description: true, amountCents: true, account: { select: { code: true, name: true } } } },
+        lines: { orderBy: { position: "asc" }, select: { id: true, description: true, amountCents: true, quantityMilli: true, item: { select: { id: true, name: true } }, account: { select: { code: true, name: true } } } },
       },
     }),
   ]);
@@ -104,6 +104,11 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
                 <TableRow key={l.id} className="hover:bg-transparent">
                   <TableCell className="pl-0 whitespace-normal wrap-break-word">
                     {l.account.code} {l.account.name}
+                    {l.item && (
+                      <Link href={`/inventory/${l.item.id}`} className="block text-xs underline underline-offset-3">
+                        {formatQuantity(l.quantityMilli ?? 0)} × {l.item.name}, into stock
+                      </Link>
+                    )}
                     {l.description && <span className="block text-xs text-muted-foreground">{l.description}</span>}
                   </TableCell>
                   <TableCell className="pr-0 text-right align-top font-mono"><Money cents={l.amountCents} /></TableCell>

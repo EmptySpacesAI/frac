@@ -5,6 +5,7 @@ import { companyToday } from "@/lib/companyClock";
 import { ageing, invoiceTotals, MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI, stateOf, type Aged, type DocumentState, type Share } from "@/lib/documentMath";
 import * as payments from "@/lib/documentPayments";
 import { paidOn, refuseArchived, type DocumentKind } from "@/lib/documentPayments";
+import { itemsOn, returnStock, syncInvoiceStock } from "@/lib/inventory";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { formatUSD } from "@/lib/money";
@@ -193,7 +194,15 @@ async function salesTaxAccount(tx: TenantDb): Promise<string> {
 
 // ── Writing an invoice ──────────────────────────────────────────────────────
 
-export type InvoiceLineInput = { description: string; quantityMilli: number; unitPriceCents: number; accountId: string; taxable: boolean };
+export type InvoiceLineInput = {
+  description: string;
+  quantityMilli: number;
+  unitPriceCents: number;
+  accountId: string;
+  taxable: boolean;
+  /** What it takes out of stock, if it is an item (lib/inventory.ts). */
+  itemId?: string | null;
+};
 
 export type InvoiceInput = {
   customerId: string;
@@ -238,6 +247,7 @@ async function prepared(tx: TenantDb, input: InvoiceInput, keepCustomer?: string
   if (wrong) throw new Refused(`${wrong.code} ${wrong.name} isn't an income account: an invoice's lines are what you sold.`);
   const archived = accounts.find((a) => a.isArchived);
   if (archived) throw new Refused(`${archived.code} ${archived.name} is archived.`);
+  await itemsOn(tx, lines.map((l) => l.itemId));
   const tax = cleanTax(input.taxName, input.taxRateMilli);
   const totals = invoiceTotals(lines, tax.taxRateMilli);
   if (totals.totalCents <= 0) throw new Refused("The invoice comes to nothing. Give a line a price.");
@@ -291,7 +301,7 @@ const INVOICE: DocumentKind = {
       where: { id },
       select: { date: true, totalCents: true, taxCents: true, taxAccountId: true, lines: { select: { accountId: true, amountCents: true } } },
     });
-    return i && { date: i.date, totalCents: i.totalCents, shares: invoiceShares(i), taxAccountId: i.taxCents > 0 ? i.taxAccountId : null };
+    return i && { date: i.date, totalCents: i.totalCents, shares: invoiceShares(i), apart: i.taxCents > 0 && i.taxAccountId ? [i.taxAccountId] : [] };
   },
   settlements: invoiceSettlements,
   async paidBy(db, transactionIds) {
@@ -322,6 +332,8 @@ async function issueLocked(tx: TenantDb, invoice: LockedInvoice): Promise<string
     },
     select: { id: true },
   });
+  // The goods on it leave stock now, or it isn't issued.
+  await syncInvoiceStock(tx, invoice.id);
   return number;
 }
 
@@ -372,6 +384,7 @@ export async function saveInvoice(db: WorkspaceDb, input: InvoiceInput, opts: { 
         });
       }
       await tx.invoiceLine.createMany({ data: p.lines.map((l) => ({ ...l, invoiceId: id })) });
+      if (old?.status === "ISSUED") await syncInvoiceStock(tx, id);
       const number = old?.status === "ISSUED" ? old.number : opts.issue ? await issueLocked(tx, await lockInvoice(tx, id)) : null;
       return { ok: true as const, id, number };
     });
@@ -420,6 +433,7 @@ export async function voidInvoice(db: WorkspaceDb, id: string): Promise<Result> 
       if (invoice.status === "VOID") throw new Refused("It's already void.");
       if ((await paidOn(INVOICE, tx, id)) > 0) throw new Refused("It has payments on it. Take them off first, or leave it as it is.");
       const closed = isLocked(invoice.date, await booksLockedThrough(tx));
+      await returnStock(tx, { invoiceId: id }, closed);
       // One whose check bounced: in closed books it stays, as what paid the
       // invoice until it did (lib/accrual.ts). On a void invoice it is worth nothing, whatever becomes of it.
       if (!closed) await tx.invoicePayment.deleteMany({ where: { invoiceId: id } });

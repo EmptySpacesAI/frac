@@ -20,6 +20,8 @@ ticked for you when the payment is still uncategorized.
 who paid personally. That one writes a transaction, and taking it off deletes it. It is
 refused from a connected bank, whose own payment will arrive.
 
+A line can also bring an item into [stock](inventory.md): say which, and how many.
+
 ## The rules
 
 - A line is booked to an expense, or to something it bought that isn't money: equipment,

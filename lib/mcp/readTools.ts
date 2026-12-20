@@ -55,7 +55,8 @@ import { loadKnowledge } from "@/lib/categorize";
 import { closeChecks } from "@/lib/close";
 import { listActivity } from "@/lib/activity";
 import { billsOwed, listBills } from "@/lib/bills";
-import { AGE_BUCKETS } from "@/lib/documentMath";
+import { AGE_BUCKETS, QUANTITY_ONE } from "@/lib/documentMath";
+import { averageCents, listItems } from "@/lib/inventory";
 import { invoicesOwed, listInvoices } from "@/lib/invoices";
 import {
   Day,
@@ -238,7 +239,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
             : {}),
         },
         burn: {
-          this_month_to_date: usd(figures.monthExpenseTotal),
+          this_month_to_date: usd(figures.monthBurn),
           // The same days of last month: compare month-to-date with this, not
           // with last month's total.
           same_days_last_month: usd(figures.lastMonthToDateBurn),
@@ -1344,6 +1345,42 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           total: usd(r.totalCents),
           paid: usd(r.paidCents),
           owed: usd(r.openCents),
+        })),
+        ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
+      };
+    }
+  );
+
+  tool(
+    "list_items",
+    {
+      title: "Inventory",
+      status: ["Reading the inventory…", "Inventory"],
+      description:
+        "What the company has to sell: each item's SKU, price, how many are in stock, the average cost of one and what they " +
+        "are worth at cost. Cost moves to cost of goods sold on the day something is sold. Adding, selling and counting " +
+        "stock is done in the app.",
+      input: {
+        search: z.string().max(120).optional().describe("Only items whose name or SKU contains this."),
+        in_stock_only: z.boolean().optional().describe("Leave out what there is none of. Default false."),
+        ...Paging,
+      },
+      kind: "read",
+    },
+    async ({ search, in_stock_only, limit = 50, offset = 0 }) => {
+      const like = search ? { contains: likeText(search), mode: "insensitive" as const } : null;
+      const all = await listItems(db, { isArchived: false, ...(like ? { OR: [{ name: like }, { sku: like }] } : {}) });
+      const rows = in_stock_only ? all.filter((i) => i.quantityMilli > 0) : all;
+      return {
+        total_at_cost: usd(rows.reduce((s, i) => s + i.valueCents, 0)),
+        count: rows.length,
+        items: rows.slice(offset, offset + limit).map((i) => ({
+          name: i.name,
+          sku: i.sku,
+          price: usd(i.unitPriceCents),
+          in_stock: i.quantityMilli / QUANTITY_ONE,
+          ...(i.quantityMilli > 0 ? { average_cost: usd(averageCents(i)) } : {}),
+          worth_at_cost: usd(i.valueCents),
         })),
         ...(rows.length > offset + limit ? { next_offset: offset + limit } : {}),
       };

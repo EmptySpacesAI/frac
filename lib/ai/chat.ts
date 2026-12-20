@@ -40,6 +40,7 @@ export const CHAT_TOOLS = [
   "list_category_rules",
   "list_invoices",
   "list_bills",
+  "list_items",
 ] as const;
 
 // What one question may take.

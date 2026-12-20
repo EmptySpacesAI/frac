@@ -4,6 +4,7 @@ import {
   BookText,
   Bot,
   CalendarCheck,
+  Boxes,
   FileText,
   ReceiptText,
   Hourglass,
@@ -68,10 +69,16 @@ const NAV: Array<{ label?: string; items: NavItem[] }> = [
         label: "Bills",
         icon: ReceiptText,
         keywords: ["vendors", "payable", "ap", "what you owe", "owe", "due"],
-        },
-      ],
-    },
-    {
+      },
+      {
+        href: "/inventory",
+        label: "Inventory",
+        icon: Boxes,
+        keywords: ["stock", "items", "products", "sku", "cost of goods sold", "cogs"],
+      },
+    ],
+  },
+  {
     // What the company owes, owns and can deduct: registers a person keeps,
     // which book to the ledger or work out a figure for the tax return.
     label: "Loans & deductions",

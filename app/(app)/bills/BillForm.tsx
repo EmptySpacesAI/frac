@@ -14,6 +14,9 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import ItemPick from "@/components/ItemPick";
+import { formatQuantity, parseQuantity } from "@/lib/documentMath";
+import type { ItemChoice } from "@/lib/inventory";
 import { parseMoneyInput } from "@/lib/money";
 import { runAction } from "@/lib/runAction";
 import { saveBill } from "./actions";
@@ -25,17 +28,17 @@ export type FormBill = {
   date: string;
   dueDate: string;
   notes: string;
-  lines: Array<{ description: string | null; amountCents: number; accountId: string }>;
+  lines: Array<{ description: string | null; amountCents: number; accountId: string; itemId: string | null; quantityMilli: number | null }>;
 };
 
-type Row = { key: number; description: string; amount: string; accountId: string };
+type Row = { key: number; description: string; amount: string; accountId: string; itemId: string; quantity: string };
 
 const GROUPS = [
   { type: "EXPENSE" as const, label: "Expenses" },
   { type: "ASSET" as const, label: "Something it bought" },
 ];
 
-export default function BillForm({ workspaceId, bill, accounts, vendors }: { workspaceId: string; bill: FormBill; accounts: AccountOption[]; vendors: string[] }) {
+export default function BillForm({ workspaceId, bill, accounts, vendors, items }: { workspaceId: string; bill: FormBill; accounts: AccountOption[]; vendors: string[]; items: ItemChoice[] }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -48,8 +51,8 @@ export default function BillForm({ workspaceId, bill, accounts, vendors }: { wor
   const nextKey = useRef(Math.max(1, bill.lines.length));
   const [rows, setRows] = useState<Row[]>(() =>
     bill.lines.length
-      ? bill.lines.map((l, key) => ({ key, description: l.description ?? "", amount: (l.amountCents / 100).toFixed(2), accountId: l.accountId }))
-      : [{ key: 0, description: "", amount: "", accountId: "" }]
+      ? bill.lines.map((l, key) => ({ key, description: l.description ?? "", amount: (l.amountCents / 100).toFixed(2), accountId: l.accountId, itemId: l.itemId ?? "", quantity: l.quantityMilli ? formatQuantity(l.quantityMilli).replace(/,/g, "") : "" }))
+      : [{ key: 0, description: "", amount: "", accountId: "", itemId: "", quantity: "" }]
   );
   // This bill's own name until it is saved: a retry after a lost response finds the first one instead of writing a second.
   const reference = useRef<string | null>(null);
@@ -60,6 +63,7 @@ export default function BillForm({ workspaceId, bill, accounts, vendors }: { wor
     if (!vendorName.trim()) return ["Say who the bill is from.", "bill-vendor"];
     for (const [i, r] of rows.entries()) {
       if (!parseMoneyInput(r.amount)) return [`Line ${i + 1} needs an amount like 1,234.50.`, `line-${r.key}-amount`];
+      if (r.itemId && parseQuantity(r.quantity) === null) return [`Say how many line ${i + 1} brought in, like 12 or 2.5.`, `line-${r.key}-quantity`];
       if (!r.accountId) return [`Pick what line ${i + 1} was for.`, `line-${r.key}-account`];
     }
     return null;
@@ -80,7 +84,7 @@ export default function BillForm({ workspaceId, bill, accounts, vendors }: { wor
         () =>
           saveBill({
             workspaceId, id: bill.id, vendorName, number: number || null, date, dueDate, notes: notes || null,
-            lines: rows.map((l) => ({ description: l.description || null, amountCents: parseMoneyInput(l.amount) ?? 0, accountId: l.accountId })),
+            lines: rows.map((l) => ({ description: l.description || null, amountCents: parseMoneyInput(l.amount) ?? 0, accountId: l.accountId, itemId: l.itemId || null, quantityMilli: l.itemId ? parseQuantity(l.quantity) : null })),
             clientReference: reference.current ?? undefined,
           }),
         { quiet: true }
@@ -151,7 +155,8 @@ export default function BillForm({ workspaceId, bill, accounts, vendors }: { wor
                 aria-label={`What line ${i + 1} was for`}
                 accounts={accounts}
                 value={r.accountId}
-                onChange={(accountId) => set(r.key, { accountId })}
+                // Goods for stock are filed to Inventory. Filed elsewhere, the line isn't for stock.
+                onChange={(accountId) => set(r.key, { accountId, itemId: "", quantity: "" })}
                 groups={GROUPS}
                 className="col-span-2 w-full sm:col-span-1"
               />
@@ -183,6 +188,27 @@ export default function BillForm({ workspaceId, bill, accounts, vendors }: { wor
               >
                 <Trash2 />
               </Button>
+              <ItemPick
+                items={items}
+                value={r.itemId}
+                what="Into stock"
+                label={`Line ${i + 1}, into stock`}
+                onPick={(item) => set(r.key, item ? { itemId: item.id, accountId: item.inventoryAccountId } : { itemId: "", quantity: "", accountId: "" })}
+              >
+                {r.itemId && (
+                  <label className="flex items-center gap-2">
+                    How many came in
+                    <Input
+                      id={`line-${r.key}-quantity`}
+                      inputMode="decimal"
+                      value={r.quantity}
+                      onChange={(e) => set(r.key, { quantity: e.target.value })}
+                      aria-invalid={(r.quantity !== "" && parseQuantity(r.quantity) === null) || undefined}
+                      className="h-8 w-20 text-right font-mono"
+                    />
+                  </label>
+                )}
+              </ItemPick>
             </div>
           ))}
           <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
@@ -194,7 +220,7 @@ export default function BillForm({ workspaceId, bill, accounts, vendors }: { wor
               onClick={() => {
                 if (rows.length >= 50) return;
                 const key = nextKey.current++;
-                setRows((rs) => [...rs, { key, description: "", amount: "", accountId: rs[rs.length - 1].accountId }]);
+                setRows((rs) => [...rs, { key, description: "", amount: "", accountId: rs[rs.length - 1].itemId ? "" : rs[rs.length - 1].accountId, itemId: "", quantity: "" }]);
               }}
             >
               <Plus />

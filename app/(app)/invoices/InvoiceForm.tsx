@@ -18,10 +18,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatQuantity, formatTaxRate, invoiceTotals, lineAmountCents, parseQuantity, parseTaxRate } from "@/lib/documentMath";
 import { parseMoneyInput } from "@/lib/money";
 import { runAction } from "@/lib/runAction";
+import ItemPick from "@/components/ItemPick";
+import type { ItemChoice } from "@/lib/inventory";
 import CustomerButton from "./CustomerButton";
 import { saveInvoice } from "./actions";
 
-export type FormLine = { description: string; quantityMilli: number; unitPriceCents: number; accountId: string; taxable: boolean };
+export type FormLine = { description: string; quantityMilli: number; unitPriceCents: number; accountId: string; taxable: boolean; itemId: string | null };
 export type FormInvoice = {
   id?: string;
   issued: boolean;
@@ -35,7 +37,7 @@ export type FormInvoice = {
   lines: FormLine[];
 };
 
-type Row = { key: number; description: string; quantity: string; price: string; accountId: string; taxable: boolean };
+type Row = { key: number; description: string; quantity: string; price: string; accountId: string; taxable: boolean; itemId: string };
 
 const dollars = (cents: number) => (cents / 100).toFixed(2);
 
@@ -50,6 +52,7 @@ export default function InvoiceForm({
   invoice,
   customers: known,
   accounts,
+  items,
   defaultAccountId,
   termsDays,
 }: {
@@ -57,6 +60,7 @@ export default function InvoiceForm({
   invoice: FormInvoice;
   customers: Array<{ id: string; name: string }>;
   accounts: AccountOption[];
+  items: ItemChoice[];
   defaultAccountId: string;
   termsDays: number;
 }) {
@@ -77,13 +81,13 @@ export default function InvoiceForm({
   const [taxName, setTaxName] = useState(invoice.taxName);
   const [taxRate, setTaxRate] = useState(invoice.taxRateMilli ? formatTaxRate(invoice.taxRateMilli) : "");
   const nextKey = useRef(invoice.lines.length);
-  const blank = (): Row => ({ key: nextKey.current++, description: "", quantity: "1", price: "", accountId: defaultAccountId, taxable: true });
+  const blank = (): Row => ({ key: nextKey.current++, description: "", quantity: "1", price: "", accountId: defaultAccountId, taxable: true, itemId: "" });
   const [rows, setRows] = useState<Row[]>(() =>
     invoice.lines.length
       ? invoice.lines.map((l, key) => ({
-          key, description: l.description, quantity: formatQuantity(l.quantityMilli).replace(/,/g, ""), price: dollars(l.unitPriceCents), accountId: l.accountId, taxable: l.taxable,
+          key, description: l.description, quantity: formatQuantity(l.quantityMilli).replace(/,/g, ""), price: dollars(l.unitPriceCents), accountId: l.accountId, taxable: l.taxable, itemId: l.itemId ?? "",
         }))
-      : [{ key: -1, description: "", quantity: "1", price: "", accountId: defaultAccountId, taxable: true }]
+      : [{ key: -1, description: "", quantity: "1", price: "", accountId: defaultAccountId, taxable: true, itemId: "" }]
   );
   // This draft's own name, kept until it is saved: a retry after a lost
   // response finds the first one instead of writing a second.
@@ -91,7 +95,7 @@ export default function InvoiceForm({
 
   const taxRateMilli = parseTaxRate(taxRate);
   const lines = rows.map((r) => ({
-    description: r.description, quantityMilli: parseQuantity(r.quantity) ?? 0, unitPriceCents: parseMoneyInput(r.price) ?? 0, accountId: r.accountId, taxable: r.taxable,
+    description: r.description, quantityMilli: parseQuantity(r.quantity) ?? 0, unitPriceCents: parseMoneyInput(r.price) ?? 0, accountId: r.accountId, taxable: r.taxable, itemId: r.itemId || null,
   }));
   const totals = invoiceTotals(lines, taxRateMilli ?? 0);
   const set = (key: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -255,6 +259,21 @@ export default function InvoiceForm({
                   <Trash2 />
                 </Button>
               </div>
+              <ItemPick
+                items={items}
+                value={r.itemId}
+                what="From stock"
+                label={`Line ${i + 1}, from stock`}
+                onPick={(item) => {
+                  const before = items.find((x) => x.id === r.itemId);
+                  set(r.key, {
+                    itemId: item?.id ?? "",
+                    // Its words and price are a start, over nothing but another item's.
+                    ...(item && (!r.description.trim() || r.description === before?.name) ? { description: item.name } : {}),
+                    ...(item && item.unitPriceCents > 0 && (!r.price.trim() || r.price === (before && dollars(before.unitPriceCents))) ? { price: dollars(item.unitPriceCents) } : {}),
+                  });
+                }}
+              />
               {(taxRateMilli ?? 0) > 0 && (
                 <label className="col-span-2 flex w-fit items-center gap-2 text-xs text-muted-foreground sm:col-span-5">
                   <input type="checkbox" checked={r.taxable} onChange={(e) => set(r.key, { taxable: e.target.checked })} className="accent-foreground" />

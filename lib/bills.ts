@@ -2,10 +2,11 @@ import { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { isCashAccount, RAMP_CLEARING_CODE } from "@/lib/accounts";
 import { companyToday } from "@/lib/companyClock";
-import { ageing, MAX_DOCUMENT_CENTS, stateOf, type Aged, type DocumentState } from "@/lib/documentMath";
+import { ageing, MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI, stateOf, type Aged, type DocumentState } from "@/lib/documentMath";
 import * as payments from "@/lib/documentPayments";
 import { paidOn, type DocumentKind } from "@/lib/documentPayments";
 import { makeRoom, readUpload, shownFilename } from "@/lib/documents";
+import { itemsOn, returnStock, syncBillStock } from "@/lib/inventory";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { formatUSD } from "@/lib/money";
@@ -21,7 +22,15 @@ import { billSettlements, paidByDocument } from "@/lib/settlements";
 
 export const MAX_LINES = 50;
 
-export type BillLineInput = { description: string | null; amountCents: number; accountId: string };
+export type BillLineInput = {
+  description: string | null;
+  amountCents: number;
+  /** For an item it is the item's Inventory account, whatever is sent. */
+  accountId: string;
+  /** What it brought into stock, and how many (lib/inventory.ts). */
+  itemId?: string | null;
+  quantityMilli?: number | null;
+};
 export type BillInput = {
   vendorName: string;
   number: string | null;
@@ -50,9 +59,15 @@ async function prepared(tx: TenantDb, input: BillInput, id?: string) {
   if (input.dueDate.getTime() - input.date.getTime() > 5 * 366 * 86_400_000) throw new Refused("That due date is more than five years away. Check the year.");
   if (input.lines.length === 0) throw new Refused("Add at least one line.");
   if (input.lines.length > MAX_LINES) throw new Refused(`A bill takes ${MAX_LINES} lines at most.`);
+  const items = await itemsOn(tx, input.lines.map((l) => l.itemId));
   const lines = input.lines.map((l, position) => {
     if (!Number.isInteger(l.amountCents) || l.amountCents <= 0 || l.amountCents > MAX_DOCUMENT_CENTS) throw new Refused(`Line ${position + 1} needs an amount above zero.`);
-    return { position, description: trimmed(l.description, 500, `Line ${position + 1}'s description`), amountCents: l.amountCents, accountId: l.accountId };
+    const item = l.itemId ? items.get(l.itemId)! : null;
+    if (item && (!Number.isInteger(l.quantityMilli) || l.quantityMilli! <= 0 || l.quantityMilli! > MAX_QUANTITY_MILLI)) throw new Refused(`Line ${position + 1} needs how many came in.`);
+    return {
+      position, description: trimmed(l.description, 500, `Line ${position + 1}'s description`), amountCents: l.amountCents,
+      accountId: item ? item.inventoryAccountId : l.accountId, itemId: item?.id ?? null, quantityMilli: item ? l.quantityMilli! : null,
+    };
   });
   const ids = [...new Set(lines.map((l) => l.accountId))];
   const accounts = await tx.account.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true, type: true, isCash: true, isArchived: true } });
@@ -100,8 +115,8 @@ const BILL: DocumentKind = {
     return { id, status: b.status, totalCents: b.totalCents, shares: b.lines, label: b.number ? `${b.vendorName}, bill ${b.number}` : b.vendorName };
   },
   async read(db, id) {
-    const b = await db.bill.findUnique({ where: { id }, select: { date: true, totalCents: true, lines: { select: { accountId: true, amountCents: true } } } });
-    return b && { date: b.date, totalCents: b.totalCents, shares: b.lines, taxAccountId: null };
+    const b = await db.bill.findUnique({ where: { id }, select: { date: true, totalCents: true, lines: { select: { accountId: true, amountCents: true, itemId: true } } } });
+    return b && { date: b.date, totalCents: b.totalCents, shares: b.lines, apart: b.lines.filter((l) => l.itemId).map((l) => l.accountId) };
   },
   settlements: billSettlements,
   async paidBy(db, transactionIds) {
@@ -145,6 +160,7 @@ export async function saveBill(db: WorkspaceDb, input: BillInput, id?: string): 
       }
       const billId = old?.id ?? (await tx.bill.create({ data: { ...p.data, clientReference: input.clientReference ?? null }, select: { id: true } })).id;
       await tx.billLine.createMany({ data: p.lines.map((l) => ({ ...l, billId })) });
+      await syncBillStock(tx, billId);
       return { ok: true as const, id: billId };
     });
   } catch (e) {
@@ -164,7 +180,9 @@ export async function removeBill(db: WorkspaceDb, id: string): Promise<{ ok: tru
       const bill = await lockBill(tx, id);
       if (bill.status === "VOID") throw new Refused("It's already void.");
       if ((await paidOn(BILL, tx, id)) > 0) throw new Refused("It has payments on it. Take them off first, or leave it as it is.");
-      if (!isLocked(bill.date, await booksLockedThrough(tx))) {
+      const closed = isLocked(bill.date, await booksLockedThrough(tx));
+      await returnStock(tx, { billId: id }, closed);
+      if (!closed) {
         await tx.bill.delete({ where: { id }, select: { id: true } });
         return { ok: true as const, mode: "deleted" as const };
       }

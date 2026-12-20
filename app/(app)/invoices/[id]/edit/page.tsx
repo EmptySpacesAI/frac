@@ -15,12 +15,12 @@ export default async function EditInvoicePage({ params }: { params: Promise<{ id
   const i = await db.invoice.findUnique({
     where: { id },
     include: {
-      lines: { orderBy: { position: "asc" }, select: { description: true, quantityMilli: true, unitPriceCents: true, accountId: true, taxable: true } },
+      lines: { orderBy: { position: "asc" }, select: { description: true, quantityMilli: true, unitPriceCents: true, accountId: true, taxable: true, itemId: true } },
     },
   });
   if (!i) notFound();
   if (role === "VIEWER" || i.status === "VOID") redirect(`/invoices/${id}`);
-  const [choices, defaults] = await Promise.all([invoiceFormChoices(db, i.customerId), invoiceDefaults(db)]);
+  const [choices, defaults] = await Promise.all([invoiceFormChoices(db, i.customerId, i.lines.map((l) => l.itemId)), invoiceDefaults(db)]);
   const issued = i.status === "ISSUED";
   return (
     <div>
@@ -35,7 +35,7 @@ export default async function EditInvoicePage({ params }: { params: Promise<{ id
         invoice={{
           id, issued, customerId: i.customerId, date: toInputDate(i.date), dueDate: toInputDate(i.dueDate), notes: i.notes ?? "",
           paymentUrl: i.paymentUrl ?? "", taxName: i.taxName ?? "", taxRateMilli: i.taxRateMilli,
-          lines: i.lines.map(({ description, quantityMilli, unitPriceCents, accountId, taxable }) => ({ description, quantityMilli, unitPriceCents, accountId, taxable })),
+          lines: i.lines.map(({ description, quantityMilli, unitPriceCents, accountId, taxable, itemId }) => ({ description, quantityMilli, unitPriceCents, accountId, taxable, itemId })),
         }}
       />
     </div>

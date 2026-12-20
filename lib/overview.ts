@@ -78,6 +78,7 @@ export type OverviewFigures = {
   monthUncategorized: { in: number; out: number };
   /** Expense this calendar month to date. */
   monthExpenseTotal: number;
+  monthBurn: number;
   /**
    * Expense over the same days of last month — the 1st through today's day of
    * the month (its last day, if it is shorter) — so month-to-date compares
@@ -135,6 +136,8 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
     ]),
     nonCash(db, [
       { key: "lastMonth", from: burnFrom, to: burnTo },
+      { key: "lastMonthToDate", from: burnFrom, to: sameDaysTo },
+      { key: "month", from: new Date(now.getFullYear(), now.getMonth(), 1), to: now },
       { key: "threeMonths", from: threeMonths.from, to: threeMonths.to },
     ]),
     // The Brex card's first charge, and its last payment — a debit to 2000
@@ -215,7 +218,9 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
     monthIncomeTotal: monthBalances.filter((b) => b.type === "INCOME").reduce((s, b) => s + b.signedCents, 0),
     monthUncategorized: { in: monthOn(UNCATEGORIZED_INCOME_CODE), out: monthOn(UNCATEGORIZED_CODE) },
     monthExpenseTotal: expenseCents(monthBalances),
-    lastMonthToDateBurn: expenseCents(windows.lastMonthToDate),
+    // Spent so far, as last month's burn counts it: not the P&L's expenses, where those differ (nonCash).
+    monthBurn: expenseCents(monthBalances) - unspent.month,
+    lastMonthToDateBurn: expenseCents(windows.lastMonthToDate) - unspent.lastMonthToDate,
     lastMonthToDateEnd: sameDaysTo,
     // Top expense categories this calendar month.
     topExpensesThisMonth: monthBalances

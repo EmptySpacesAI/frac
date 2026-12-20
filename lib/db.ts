@@ -65,6 +65,13 @@ function makeClient() {
       billPayment: {
         amountCents: { needs: { amountCents: true }, compute: (p) => Number(p.amountCents) },
       },
+      item: {
+        unitPriceCents: { needs: { unitPriceCents: true }, compute: (i) => Number(i.unitPriceCents) },
+      },
+      stockMovement: {
+        quantityMilli: { needs: { quantityMilli: true }, compute: (m) => Number(m.quantityMilli) },
+        costCents: { needs: { costCents: true }, compute: (m) => Number(m.costCents) },
+      },
       budgetLine: {
         monthlyCents: { needs: { monthlyCents: true }, compute: (l) => Number(l.monthlyCents) },
       },
@@ -178,6 +185,8 @@ const TENANT_TABLES = [
   "BillLine",
   "BillPayment",
   "BillFile",
+  "Item",
+  "StockMovement",
   "BudgetLine",
   "TaxParty",
   "Loan",
@@ -231,6 +240,8 @@ export type TenantDb = Pick<
   | "billLine"
   | "billPayment"
   | "billFile"
+  | "item"
+  | "stockMovement"
   | "budgetLine"
   | "taxParty"
   | "loan"

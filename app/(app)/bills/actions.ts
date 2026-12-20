@@ -7,7 +7,7 @@ import * as bills from "@/lib/bills";
 import { revalidateBooks } from "@/lib/cache";
 import type { TenantDb } from "@/lib/db";
 import type { Candidate } from "@/lib/documentPayments";
-import { MAX_DOCUMENT_CENTS } from "@/lib/documentMath";
+import { MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI } from "@/lib/documentMath";
 import { formatUSD } from "@/lib/money";
 import { parseInputDate } from "@/lib/period";
 
@@ -40,7 +40,7 @@ const Bill = z.object({
   dueDate: Day,
   notes: Text(10_000),
   lines: z
-    .array(z.object({ description: Text(5000), amountCents: Cents, accountId: z.string().min(1, "Pick what each line was for.").max(64) }))
+    .array(z.object({ description: Text(5000), amountCents: Cents, accountId: z.string().min(1, "Pick what each line was for.").max(64), itemId: Id.nullable().optional(), quantityMilli: z.number().int().positive().max(MAX_QUANTITY_MILLI).nullable().optional() }))
     .min(1, "Add at least one line.")
     .max(bills.MAX_LINES),
   clientReference: z.string().uuid().optional(),
