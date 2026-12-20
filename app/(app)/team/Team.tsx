@@ -67,10 +67,13 @@ export default function TeamCard({
   currentEmail,
   isOwner,
   invitationDays,
+  emailed,
 }: {
   workspaceId: string;
   workspaceName: string;
   invitationDays: number;
+  /** Whether the invitation is emailed, or the owner has to tell them. */
+  emailed: boolean;
   members: Member[];
   currentEmail: string;
   isOwner: boolean;
@@ -296,8 +299,9 @@ export default function TeamCard({
               Add
             </Button>
             <p className="basis-full text-xs text-muted-foreground">
-              {BRAND.name} doesn&rsquo;t email the invitation — tell them to sign in with that address (Google,
-              GitHub, or email and password) and accept it there, within {invitationDays} days.
+              {emailed
+                ? `We email them how to join. They sign in with that address (Google, GitHub, or email and password) and accept it there, within ${invitationDays} days.`
+                : `${BRAND.name} doesn't email the invitation — tell them to sign in with that address (Google, GitHub, or email and password) and accept it there, within ${invitationDays} days.`}
             </p>
           </form>
         </CardFooter>

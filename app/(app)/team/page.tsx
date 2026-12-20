@@ -1,6 +1,7 @@
 import PageHeader from "@/components/PageHeader";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { INVITATION_DAYS, listTeam } from "@/lib/workspaces";
+import { emailsInvitations } from "@/lib/auth/email";
 import TeamCard from "./Team";
 
 export const dynamic = "force-dynamic";
@@ -48,6 +49,7 @@ export default async function TeamPage() {
         currentEmail={session.email}
         isOwner={role === "OWNER"}
         invitationDays={INVITATION_DAYS}
+        emailed={emailsInvitations()}
       />
       <dl className="mt-6 grid max-w-4xl gap-x-8 gap-y-4 text-sm sm:grid-cols-3">
         <div>

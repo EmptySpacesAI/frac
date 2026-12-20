@@ -25,6 +25,7 @@
     "verify:ledger": "TZ=UTC tsx scripts/verifyLedger.ts",
     "verify:auth": "bash scripts/verifyAuth.sh",
     "verify:mcp": "TZ=UTC tsx scripts/verifyMcp.ts",
+    "verify:team": "TZ=UTC tsx scripts/verifyTeam.ts",
     "verify:oauth": "TZ=UTC tsx scripts/verifyOAuth.ts",
     "render:og": "tsx scripts/renderOg.tsx",
     "workspace": "TZ=UTC tsx scripts/workspace.ts",
