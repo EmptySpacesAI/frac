@@ -199,7 +199,7 @@ function Rows({
                   toast.success(`Moved ${r.moved} ${r.moved === 1 ? what : `${what}s`}.`, {
                     description: r.taught
                       ? `${name}'s next ones will go there on their own.`
-                      : `No rule was made of it, as others like ${r.moved === 1 ? "it" : "them"} belong elsewhere or are still uncategorized. Look here again after the next ones arrive.`,
+                      : `No rule was made of it: others like ${r.moved === 1 ? "it belong elsewhere or are still uncategorized, or it was" : "them belong elsewhere or are still uncategorized, or they were"} added by hand. Look here again after the next ones arrive.`,
                   });
                 });
               }}
