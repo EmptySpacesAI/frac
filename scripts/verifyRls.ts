@@ -101,10 +101,19 @@ async function main() {
     try {
       const after = await rlsProblems(systemDb);
       check("a new table with a workspaceId that no list names is a problem (R-M11)", after.problems.some((p) => /RlsTestForgotten/.test(p)), after.problems.join("; ") || "no problems reported");
+      // The next release's table, seen by this one: isolated, so not a reason to stop serving.
+      await owner.$executeRawUnsafe(`ALTER TABLE "RlsTestForgotten" ENABLE ROW LEVEL SECURITY`);
+      check("…still one with RLS on and no policy", (await rlsProblems(systemDb)).problems.length === 1);
+      await owner.$executeRawUnsafe(`CREATE POLICY "workspace_isolation" ON "RlsTestForgotten" USING ("workspaceId" = current_workspace_id()) WITH CHECK ("workspaceId" = current_workspace_id())`);
+      const policied = await rlsProblems(systemDb);
+      check("…and not once it has the workspace policy, though it is still named as unlisted", policied.problems.length === 0 && policied.unlisted.join() === "RlsTestForgotten", JSON.stringify(policied));
+      await owner.$executeRawUnsafe(`CREATE POLICY "open_to_all" ON "RlsTestForgotten" USING (true)`);
+      check("a second policy that lets everyone in makes it a problem again", (await rlsProblems(systemDb)).problems.length === 1);
     } finally {
       await owner.$executeRawUnsafe(`DROP TABLE "RlsTestForgotten"`);
     }
-    check("…and gone with the table", (await rlsProblems(systemDb)).problems.length === 0);
+    const clean = await rlsProblems(systemDb);
+    check("every table with a workspaceId is in one of lib/db.ts's two lists", clean.problems.length === 0 && clean.unlisted.length === 0, JSON.stringify(clean));
   } finally {
     await owner.$disconnect();
   }
