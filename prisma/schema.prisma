@@ -225,6 +225,7 @@ model Transaction {
   workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   documents Document[]
   tags      TransactionTag[]
+  notes     TransactionNote[]
   invoicePayments InvoicePayment[]
   billPayments    BillPayment[]
   loanPayment LoanPayment?
@@ -353,6 +354,29 @@ model Document {
 
   @@unique([workspaceId, id])
   @@index([workspaceId, transactionId])
+}
+
+// What people say to each other about a transaction (lib/notes.ts): an
+// accountant's question and its answer. Nothing here changes a figure.
+model TransactionNote {
+  id            String   @id @default(cuid())
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  transactionId String
+  // Up to 2,000 characters, kept as typed (a CHECK).
+  body          String
+  // Who wrote it, as ActivityEvent has it: not a foreign key, so it outlives
+  // the account, and `who` is the name they had.
+  userId        String?
+  who           String
+  // "web" or "assistant" (a CHECK), and the assistant's name.
+  via           String
+  client        String?
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@index([workspaceId, transactionId, createdAt])
 }
 
 // A Document's file. One row per document, read only to serve it.
@@ -718,6 +742,7 @@ model Workspace {
   transactionTags  TransactionTag[]
   statementReconciliations StatementReconciliation[]
   statementLines   StatementLine[]
+  transactionNotes TransactionNote[]
   customers        Customer[]
   invoices         Invoice[]
   invoiceLines     InvoiceLine[]
@@ -740,10 +765,11 @@ model Membership {
   id          String   @id @default(cuid())
   userId      String
   workspaceId String
-  // OWNER | MEMBER | VIEWER (a CHECK since 20261014120000). Enforced by
-  // lib/auth/workspace.ts: the company and its team, the bank connections and
-  // closing the books are owners' (requireRenderedOwner); the books are
-  // members' too; a viewer reads them and changes nothing (requireEditor).
+  // OWNER | ACCOUNTANT | MEMBER | VIEWER (a CHECK; lib/roles.ts). Enforced by
+  // lib/auth/workspace.ts: the company and its team and the bank connections
+  // are owners' (requireRenderedOwner); closing the books an accountant's too
+  // (requireRenderedCloser); the books themselves members' as well; a viewer
+  // reads them and changes nothing (requireEditor).
   role        String   @default("MEMBER")
   createdAt   DateTime @default(now())
 

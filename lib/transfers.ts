@@ -8,7 +8,7 @@ import { createJournalEntry, lockForEdit, validateJournalLines, type JournalLine
 import { feedLinesFor, loadFeedContext } from "@/lib/rebuild";
 import { CARD_CHARGE_SOURCES } from "@/lib/feedSigns";
 import { Refused, fail, type Result } from "@/lib/result";
-import { moveDocuments } from "@/lib/documents";
+import { moveAttached } from "@/lib/documents";
 import { statementLines } from "@/lib/statementLines";
 import { moveTick, transactionItem } from "@/lib/statements";
 
@@ -385,7 +385,7 @@ export async function pairTransfer(
       // it there. Its class, location and tags stay on it, hidden with it: a
       // transfer is on no P&L, and unmatching must give each half back its own.
       await tx.transaction.update({ where: { id: mirror.id }, data: { journalEntryId: null } });
-      await moveDocuments(tx, mirror.id, primary.id);
+      await moveAttached(tx, mirror.id, primary.id);
       // A half that was filed onto the other bank was that bank's item on its
       // statement; the bank's own row is now.
       if (inflowBank.accountId !== outflowBank.accountId) {

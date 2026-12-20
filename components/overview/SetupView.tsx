@@ -167,11 +167,10 @@ export default function SetupView({
       result: `${status.teammates} ${status.teammates === 1 ? "teammate" : "teammates"}`,
       body: (
         <>
-          <p>As an owner, who can connect banks and close the year, or a member, who keeps the books.</p>
+          <p>A member keeps the books. An accountant also closes them, without touching the team or the banks. An owner can do everything.</p>
           {status.invited > 0 && (
             <p className="mt-2 text-xs">
-              {status.invited} invited, not joined yet. {BRAND.name} doesn&rsquo;t email invitations — tell them to sign in with that
-              address and accept.
+              {status.invited} invited, not joined yet. They sign in with the address you invited and accept.
             </p>
           )}
           {isOwner ? (

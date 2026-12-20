@@ -5,7 +5,7 @@ import { categorySide } from "@/lib/accounts";
 import { lockForEdit } from "@/lib/journal";
 import { displayCents } from "@/lib/feedSigns";
 import { lockError } from "@/lib/lock";
-import { moveDocuments } from "@/lib/documents";
+import { moveAttached } from "@/lib/documents";
 import { moveLabels } from "@/lib/labels";
 import { movePayments } from "@/lib/settlements";
 import { moveTick, transactionItem } from "@/lib/statements";
@@ -190,7 +190,7 @@ export async function mergeManualIntoFeed(
           creditCents: l.creditCents,
         })),
       });
-      await moveDocuments(tx, manual.id, feed.id);
+      await moveAttached(tx, manual.id, feed.id);
       await moveLabels(tx, manual.id, feed.id);
       await movePayments(tx, manual.id, feed.id);
       await moveTick(tx, transactionItem(manual.id), transactionItem(feed.id));

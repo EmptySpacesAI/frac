@@ -207,7 +207,7 @@ export function unfinishedSetup(
       ? [{ id: "ai", label: "Connect your AI", detail: "Claude, ChatGPT or Cursor, reading or keeping the books with you.", href: "/mcp" }]
       : []),
     ...(setup.teammates === 0 && isOwner
-      ? [{ id: "team", label: "Invite your team", detail: "A partner, a bookkeeper, or your CPA view-only.", href: "/team" }]
+      ? [{ id: "team", label: "Invite your team", detail: "A partner, a bookkeeper, or your accountant.", href: "/team" }]
       : []),
   ];
 }

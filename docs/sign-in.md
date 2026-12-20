@@ -64,7 +64,13 @@ expiry, which need a production build and a week):
   doesn't reveal whether it has an account. (A pre-made `User` would be unverified,
   so their sign-in could never be linked to it.) The invitee sees who sent it, can
   **Decline** it, and it lapses after 30 days (`INVITATION_DAYS`) — inviting again
-  renews it. Frac sends no invitation email: the owner tells them to sign in.
+  renews it. With `RESEND_API_KEY` set the Team page emails them (`lib/invite.ts`); if it
+  isn't, or the email is refused or held by a limit, the owner is told to pass it on. The
+  mail goes from our domain to whatever address an owner typed, so it carries nothing they
+  wrote: no company name and no inviter's name, only the inviter's verified address (without its +tag, and only a plain one) and a
+  plain link to `/login`, which grants nothing. Limits: 3 a day to one inbox, 10 a day per
+  inviter, 60 a day in all, counted apart from the sign-in links so inviting can't spend
+  those. `pnpm run verify:team` holds it.
 - **Offboarding is removing access, not closing a mailbox.** A provider's "verified"
   means the address was verified once. GitHub keeps vouching for it after the job is
   gone, and so does Google for a Google account on a non-Google domain. So when someone
@@ -113,5 +119,5 @@ The app's environment then carries, beside `BETTER_AUTH_SECRET` and `APP_BASE_UR
 |---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | from the Google client |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | from the GitHub OAuth app |
-| `RESEND_API_KEY` | Resend's send-only key for a sending domain verified in Resend (its DKIM, SPF, MX and CNAME records in that domain's DNS). Mails the create-account and set-password links; without it `/login` offers neither and the server warns at start. `EMAIL_FROM` overrides the sender, by default `Frac <signin@notify.usefrac.app>`, which only Frac's own key may send as |
+| `RESEND_API_KEY` | Resend's send-only key for a sending domain verified in Resend (its DKIM, SPF, MX and CNAME records in that domain's DNS). Mails the create-account and set-password links, and team invitations; without it `/login` offers neither and the server warns at start. `EMAIL_FROM` overrides the sender, by default `Frac <signin@notify.usefrac.app>`, which only Frac's own key may send as |
 | `OPENAI_APPS_CHALLENGE_TOKEN` | only while a ChatGPT plugin submission verifies the host ([ChatGPT plugin](chatgpt-plugin.md)); unset otherwise |

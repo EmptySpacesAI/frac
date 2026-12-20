@@ -2,7 +2,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
-import type { Role } from "@/lib/workspaces";
+import { mayCloseBooks, type Role } from "@/lib/roles";
 import { getSession, type SessionClaims } from "./session";
 import { DEMO_COOKIE, devAuthBypassEnabled, DEV_BYPASS_CLAIMS } from "./constants";
 
@@ -17,7 +17,7 @@ export type WorkspaceContext = {
   session: SessionClaims;
   userId: string;
   workspace: WorkspaceSummary;
-  // Enforced by requireRenderedOwner: team, company, closing the books, banks.
+  // Enforced by requireRenderedOwner (team, company, banks) and requireRenderedCloser.
   role: Role;
   // Every workspace the user can switch to, oldest membership first.
   workspaces: WorkspaceSummary[];
@@ -196,8 +196,8 @@ export async function requireEditor(): Promise<{ ok: true; ctx: WorkspaceContext
 
 /**
  * requireRenderedWorkspace plus the OWNER role. For what docs/workspaces.md says
- * only an owner does: the company and its team, closing the books, and the bank
- * connections (M31). `message` is the refusal, in the action's own words.
+ * only an owner does: the company and its team, and the bank connections (M31).
+ * `message` is the refusal, in the action's own words.
  */
 export async function requireRenderedOwner(
   renderedWorkspaceId: unknown,
@@ -206,6 +206,21 @@ export async function requireRenderedOwner(
   const ws = await requireRenderedWorkspace(renderedWorkspaceId);
   if (!ws.ok) return ws;
   if (ws.ctx.role !== "OWNER") return { ok: false, error: message };
+  return ws;
+}
+
+/**
+ * requireRenderedWorkspace plus the right to close and reopen the books: an
+ * owner's, and an accountant's (lib/roles.ts). It is the one action that stops
+ * every other member changing something, and a reopen undoes a decision made
+ * after filing.
+ */
+export async function requireRenderedCloser(
+  renderedWorkspaceId: unknown
+): Promise<{ ok: true; ctx: WorkspaceContext } | { ok: false; error: string }> {
+  const ws = await requireRenderedWorkspace(renderedWorkspaceId);
+  if (!ws.ok) return ws;
+  if (!mayCloseBooks(ws.ctx.role)) return { ok: false, error: "Only an owner or an accountant can close or reopen the books." };
   return ws;
 }
 

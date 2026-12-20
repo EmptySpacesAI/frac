@@ -52,7 +52,9 @@ import { parseMoneyInput } from "@/lib/money";
 import { pageParam, single } from "@/lib/searchParams";
 import { likeText } from "@/lib/search";
 import { companyNow } from "@/lib/companyClock";
+import type { Role } from "@/lib/roles";
 import { shownFilename } from "@/lib/documents";
+import { mayDeleteNote, NOTE_ORDER, NOTE_SELECT } from "@/lib/notes";
 
 export const dynamic = "force-dynamic";
 
@@ -63,7 +65,8 @@ const HEAD = "text-xs font-medium tracking-wide text-muted-foreground uppercase"
 
 // Rows per page. Every row hydrates a combobox and a dialog or two, so the
 // page is paged rather than capped (H14).
-const PAGE_SIZE = 250;
+// A row is about 10 KB of page, and a small server takes seconds to write 250.
+const PAGE_SIZE = 100;
 
 // The views above the list (?status=, all of them when absent): what still
 // needs a category (needsReview in lib/transactions.ts, both Uncategorized
@@ -102,7 +105,7 @@ type SP = Promise<{
 type LabelParams = { class?: string; location?: string; tag?: string };
 
 export default async function TransactionsPage({ searchParams }: { searchParams: SP }) {
-  const { db, role, workspace } = await requireWorkspace();
+  const { db, role, userId, workspace } = await requireWorkspace();
   const sp = single(await searchParams);
   const query = sp.q?.trim() || undefined;
   const page = pageParam(sp.page);
@@ -154,6 +157,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
       status={status}
       lockedThrough={lockedThrough}
       ai={ai ? workspace.id : null}
+      reader={{ userId, role }}
     />
   );
 }
@@ -184,6 +188,7 @@ async function TransactionsView({
   status,
   lockedThrough,
   ai,
+  reader,
 }: {
   db: WorkspaceDb;
   labels: LabelOption[];
@@ -197,6 +202,8 @@ async function TransactionsView({
   lockedThrough: Date | null;
   /** The company's id where suggestions may be asked for and accepted, else null. */
   ai: string | null;
+  /** Who is reading, for which notes they may delete. A demo visitor is a viewer. */
+  reader: { userId: string; role: Role };
 }) {
   const baseFilter: Prisma.TransactionWhereInput = {
     date: { gte: period.from, lte: period.to },
@@ -277,6 +284,7 @@ async function TransactionsView({
           select: { id: true, filename: true, contentType: true, sizeBytes: true, createdAt: true },
           orderBy: { createdAt: "asc" },
         },
+        notes: { select: NOTE_SELECT, orderBy: NOTE_ORDER },
         journalEntry: {
           select: {
             id: true,
@@ -328,6 +336,15 @@ async function TransactionsView({
   const transactions = (hasMore ? rows.slice(0, PAGE_SIZE) : rows).map((t) => ({
     ...t,
     documents: t.documents.map((d) => ({ ...d, filename: shownFilename(d) })),
+    // Only what the thread shows: whose account wrote it stays here.
+    notes: t.notes.map((n) => ({
+      id: n.id,
+      body: n.body,
+      who: n.who,
+      through: n.via === "assistant" ? (n.client ?? "an assistant") : null,
+      createdAt: n.createdAt,
+      canDelete: mayDeleteNote(n, reader),
+    })),
     canRecur: t.journalEntry !== null && canRecur({ ...t.journalEntry, transaction: t }),
   }));
   // Closed-period rows moved by a correcting entry (S34): the row shows where
@@ -496,6 +513,7 @@ async function TransactionsView({
                     key={t.id}
                     txn={t}
                     labels={labels}
+                    canWriteNotes={reader.role !== "VIEWER"}
                     isLast={i === transactions.length - 1}
                     categoryOptions={categoryOptions}
                     locked={isLocked(t.date, lockedThrough)}

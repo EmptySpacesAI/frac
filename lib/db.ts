@@ -187,6 +187,7 @@ const TENANT_TABLES = [
   "CategoryRule",
   "Document",
   "DocumentContent",
+  "TransactionNote",
   "ActivityEvent",
   "Label",
   "TransactionTag",
@@ -248,6 +249,7 @@ export type TenantDb = Pick<
   | "categoryRule"
   | "document"
   | "documentContent"
+  | "transactionNote"
   | "activityEvent"
   | "label"
   | "transactionTag"

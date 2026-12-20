@@ -449,7 +449,7 @@ check "the reports are theirs to read" "$(curl -s -b "$TMP/demo" "$B/reports/pnl
 check "search reads" "$(demo "$B/api/search?q=sysco&ws=$(Q "SELECT id FROM \"Workspace\" WHERE \"isDemo\"")")" "200"
 check "an export is refused: one runs per company at a time" "$(demo "$B/api/export/pnl")" "403"
 check "a PDF is refused" "$(demo "$B/api/export/statements?statement=package")" "403"
-check "the 1099 file is refused" "$(demo "$B/api/export/1099-nec?year=2025")" "403"
+check "the 1099 file is refused" "$(demo "$B/api/export/1099-nec?year=2025&ws=ws_acme")" "403"
 check "the year-end package is refused" "$(demo "$B/api/export/year-end?year=all")" "403"
 # The upload routes ask for a session before anything else: a visitor has none.
 check "a statement upload is refused" "$(demo -H "origin: $B" -X POST -F accountId=x -F "file=@/dev/null;filename=a.csv" "$B/api/statements")" "401"
@@ -465,6 +465,66 @@ check "leaving clears the cookie" "$(curl -s -o /dev/null -b "$TMP/demo" -c "$TM
 cp "$TMP/deep" "$TMP/both"; printf 'localhost\tFALSE\t/\tFALSE\t0\trbk_demo\t1\n' >> "$TMP/both"
 both=$(curl -s -b "$TMP/both" "$B/")
 check "someone signed in keeps their own company, cookie or not" "$(printf '%s' "$both" | grep -c 'Acme Test') $(printf '%s' "$both" | grep -c 'This is a demo company')" "1 0"
+
+echo "10. What each role may do, asked of the actions themselves"
+# act <cookie jar> <page> <action> <json args> — a server action posted the way
+# its page posts it. Prints ok, or its refusal. The page is opened first: that
+# is what compiles its actions.
+act() {
+  curl -s -b "$TMP/$1" -H "origin: $B" -H 'accept: text/x-component' -H 'content-type: text/plain;charset=UTF-8' \
+    -H "next-action: $(action_id "$1" "$2" "$3")" -X POST "$B$2" -d "$4" | answer
+}
+action_id() {
+  curl -s -o /dev/null -b "$TMP/$1" "$B$2"
+  python3 - "$DIST/server/server-reference-manifest.json" "$3" <<'PY'
+import sys,json
+for id,a in json.load(open(sys.argv[1]))["node"].items():
+  if a.get("exportedName")==sys.argv[2]: print(id); break
+PY
+}
+answer() {
+  python3 -c '
+import sys,re,json
+m=re.search(r"^1:(\{.*\})$",sys.stdin.read(),re.M)
+r=json.loads(m.group(1)) if m else {}
+print("ok" if r.get("ok") else r.get("error","no answer"))'
+}
+workspace_cmd add-member acme books@cpa.test --accountant >/dev/null
+workspace_cmd add-member acme clerk@acme.test >/dev/null
+signin google cpa "$(ident g-cpa books@cpa.test true 'Cpa')" >/dev/null; accept cpa ws_acme >/dev/null
+signin google clerk "$(ident g-clerk clerk@acme.test true 'Clerk')" >/dev/null; accept clerk ws_acme >/dev/null
+check "an accountant joins as one" "$(Q "SELECT m.role FROM \"Membership\" m JOIN \"User\" u ON u.id=m.\"userId\" WHERE u.email='books@cpa.test'")" "ACCOUNTANT"
+check "they close the books" "$(act cpa /reports/year-end closeBooks '["ws_acme",{"through":"2020-12-31"}]')" "ok"
+check "…and reopen them" "$(act cpa /reports/year-end reopenBooks '["ws_acme"]') $(Q "SELECT \"booksLockedThrough\" IS NULL FROM \"WorkspaceSettings\" WHERE \"workspaceId\"='ws_acme'")" "ok t"
+check "a member doesn't" "$(act clerk /reports/year-end closeBooks '["ws_acme",{"through":"2020-12-31"}]')" "Only an owner or an accountant can close or reopen the books."
+import_as() { curl -s -b "$TMP/$1" -H "origin: $B" -X POST -F write=0 "$B/api/quickbooks" | python3 -c 'import sys,json; print(json.load(sys.stdin)["error"])'; }
+check "an accountant may import a company's books, so is asked for the file" "$(import_as cpa)" "Pick the file to import."
+check "…a member may not" "$(import_as clerk)" "Only an owner or an accountant can import a company's books."
+check "the 1099 file, with whole taxpayer numbers, is not an accountant's" "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/cpa" "$B/api/export/1099-nec?year=2025&ws=ws_acme")" "403"
+check "nor is turning AI on" "$(act cpa / setAiEnabled '["ws_acme",true]')" "Only an owner can turn AI on or off."
+check "an accountant doesn't invite" "$(act cpa /team inviteTeammate '["ws_acme",{"email":"friend@cpa.test","role":"OWNER"}]')" "Only an owner can do that."
+check "…nor make themselves the owner" "$(act cpa /team changeRole "[\"ws_acme\",\"$(Q "SELECT id FROM \"User\" WHERE email='books@cpa.test'")\",\"OWNER\"]")" "Only an owner can do that."
+check "…nor rename the company" "$(act cpa / renameCompany '["ws_acme","Mine now"]')" "Only an owner can do that."
+check "…nor delete it" "$(act cpa / deleteCompany '["ws_acme","Acme Test"]')" "Only an owner can delete the company."
+check "…nor touch a bank connection" "$(act cpa /integrations disconnectMercury '["ws_acme"]')" "Only an owner can connect or disconnect a bank."
+# Notes (lib/notes.ts): the rules again, by the actions that apply them.
+Q "INSERT INTO \"Transaction\" (id, \"workspaceId\", source, date, description, \"amountCents\") VALUES ('t_noted', 'ws_acme', 'MANUAL', now(), 'Example Hardware', -100)" >/dev/null
+check "a member writes a note on a transaction" "$(act clerk /transactions addNote '[{"transactionId":"t_noted","text":"What was this for?"}]') $(Q "SELECT who FROM \"TransactionNote\" WHERE \"transactionId\"='t_noted'")" "ok Clerk"
+note=$(Q "SELECT id FROM \"TransactionNote\" WHERE \"transactionId\"='t_noted'")
+check "…an accountant, who didn't write it, can't delete it" "$(act cpa /transactions deleteNote "[\"$note\"]")" "Only the person who wrote a note, or an owner, can delete it."
+Q "UPDATE \"Membership\" SET role='VIEWER' WHERE \"workspaceId\"='ws_acme' AND \"userId\"=(SELECT id FROM \"User\" WHERE email='clerk@acme.test')" >/dev/null
+check "…a viewer reads it on the page" "$(curl -s -b "$TMP/clerk" "$B/transactions" | grep -c 'What was this for?')" "1"
+check "…and neither writes one nor deletes one, their own included" "$(act clerk /transactions addNote '[{"transactionId":"t_noted","text":"x"}]') $(act clerk /transactions deleteNote "[\"$note\"]") $(Q "SELECT count(*) FROM \"TransactionNote\"")" "You can view these books but not change them. An owner can change your access on Team. You can view these books but not change them. An owner can change your access on Team. 1"
+check "someone in one company has no Clients page" "$(goes -b "$TMP/cpa" "$B/clients")" "-> /"
+Q "INSERT INTO \"Workspace\" (id, slug, name, \"updatedAt\") VALUES ('ws_second', 'second-client', 'Second Client', now()), ('ws_stranger', 'a-stranger', 'A Stranger Co', now())" >/dev/null
+Q "INSERT INTO \"Membership\" (id, \"userId\", \"workspaceId\", role) SELECT 'm_second', id, 'ws_second', 'ACCOUNTANT' FROM \"User\" WHERE email='books@cpa.test'" >/dev/null
+mine=$(curl -s -b "$TMP/cpa" "$B/clients")
+check "someone in two sees both, and no one else's" "$(printf '%s' "$mine" | grep -c 'Open Acme Test') $(printf '%s' "$mine" | grep -c 'Open Second Client') $(printf '%s' "$mine" | grep -c 'A Stranger Co')" "1 1 0"
+# The switcher's action takes a form, posted as React encodes one.
+switch_to() { curl -s -b "$TMP/$1" -c "$TMP/$1" -H "origin: $B" -H 'accept: text/x-component' -H "next-action: $(action_id "$1" /clients switchWorkspace)" -X POST "$B/clients" -F "_1_workspaceId=$2" -F '_1_next=/' -F '0=["$K1"]'; }
+check "opening a company they aren't in is refused, not shown as another" "$(switch_to cpa ws_stranger | answer)" "You no longer have access to that company. Reload the page to see the ones you do."
+switch_to cpa ws_second >/dev/null
+check "…and one they are in opens" "$(grep -o 'ws_second' "$TMP/cpa")" "ws_second"
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

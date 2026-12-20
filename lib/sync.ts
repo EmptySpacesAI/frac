@@ -11,7 +11,7 @@ import { createJournalEntry, lockForEdit, type JournalLineInput } from "@/lib/jo
 import { buildCategorizer, type Categorizer } from "@/lib/categorize";
 import { bookFeedTransaction, bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
 import { merchantKey } from "@/lib/categorize/normalize";
-import { moveDocuments } from "@/lib/documents";
+import { HAS_ATTACHED, moveAttached } from "@/lib/documents";
 import { moveLabels } from "@/lib/labels";
 import { bankDay } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
@@ -464,7 +464,7 @@ export async function settlePendingCardRows(
           await tx.transaction.update({ where: { id: prior.id }, data: { isIgnored: true } });
           return;
         }
-        // Files, or a class, location or tag someone put on it (lib/labels.ts).
+        // Files, notes, or a class, location or tag someone put on it (lib/labels.ts).
         const kept = await tx.transaction.count({ where: { id: prior.id, ...HOLDS_WORK } });
         if (kept > 0) {
           if (!twin) {
@@ -477,7 +477,7 @@ export async function settlePendingCardRows(
             }
             return;
           }
-          await moveDocuments(tx, prior.id, twin.id);
+          await moveAttached(tx, prior.id, twin.id);
           if (twin.sure) await moveLabels(tx, prior.id, twin.id);
         }
         await tx.transaction.delete({ where: { id: prior.id } });
@@ -491,9 +491,9 @@ export async function settlePendingCardRows(
     }
   }
 
-  // Tombstones from the step above, still holding files or labels: the settled
-  // row may have posted since. Give up after 45 days (a declined charge never
-  // posts); the files then stay on the hidden row, recoverable by an operator.
+  // Tombstones from the step above, still holding files, notes or labels: the
+  // settled row may have posted since. Give up after 45 days (a declined charge
+  // never posts); they then stay on the hidden row, recoverable by an operator.
   const orphans = await db.transaction.findMany({
     where: {
       source: "BREX_CARD",
@@ -509,7 +509,7 @@ export async function settlePendingCardRows(
         const twin = await settledTwinOf(tx, { ...orphan, externalId: orphan.externalId ?? "" });
         if (!twin) return;
         await lockForEdit(tx, { transactionIds: [orphan.id, twin.id] });
-        await moveDocuments(tx, orphan.id, twin.id);
+        await moveAttached(tx, orphan.id, twin.id);
         if (twin.sure) await moveLabels(tx, orphan.id, twin.id);
         await tx.transaction.delete({ where: { id: orphan.id } });
       });
@@ -523,7 +523,7 @@ const DAY_MS = 86_400_000;
 
 /** A pending charge with something of a person's on it, which the settled row must get. */
 const HOLDS_WORK = {
-  OR: [{ documents: { some: {} } }, { classId: { not: null } }, { locationId: { not: null } }, { tags: { some: {} } }],
+  OR: [...HAS_ATTACHED.OR, { classId: { not: null } }, { locationId: { not: null } }, { tags: { some: {} } }],
 } satisfies Prisma.TransactionWhereInput;
 
 /** One hidden until its settled row posts, holding that. Nobody can delete a pending charge, so a hidden one with work on it is only ever this. */
@@ -537,7 +537,7 @@ const HELD = { isIgnored: true, journalEntryId: null, ...HOLDS_WORK } satisfies 
  * merchant within 30 % of the amount, closest first; otherwise the only
  * settled charge of exactly that amount in the window. `sure` is false for
  * that last one more than a week off: it may be another purchase altogether.
- * A file can be moved off it again; a class would have moved money on a report.
+ * A file or a note can be moved off it again; a class would have moved money on a report.
  */
 async function settledTwinOf(
   tx: TenantDb,
