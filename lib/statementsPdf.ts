@@ -2,7 +2,7 @@ import { QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 import { comparisonsFor } from "@/lib/compare";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import { formatUSD } from "@/lib/money";
-import { drawTable, PAGE, Pdf, wrapText, fitText, type TableColumn, type TableRow } from "@/lib/pdf";
+import { drawTable, PAGE, Pdf, textWidth, wrapText, fitText, type TableColumn, type TableRow } from "@/lib/pdf";
 import { endOfDay, FAR_PAST, formatDate, toInputDate } from "@/lib/period";
 import { balanceSheet, cashFlow, profitAndLoss, type BalanceSheet, type CashFlow, type CashFlowSection, type ReportRow } from "@/lib/reports";
 
@@ -180,11 +180,20 @@ function drawStatement(pdf: Pdf, company: string, s: Statement) {
   }
 }
 
+/** A company's name for the cover, whole: in smaller type when it won't go on three lines, or when one of its words won't go on one. */
+function coverName(company: string): { size: number; lines: string[] } {
+  const words = company.split(/\s+/).filter(Boolean);
+  const sizes = [26, 22, 18, 14, 10];
+  const size = sizes.find((s) => wrapText(company, WIDTH, s, "bold").length <= 3 && words.every((w) => textWidth(w, s, "bold") <= WIDTH)) ?? sizes[sizes.length - 1];
+  return { size, lines: wrapText(company, WIDTH, size, "bold") };
+}
+
 function drawCover(pdf: Pdf, company: string, span: Span, prior: Span | null, contents: Array<{ title: string; page: number }>, made: string, imported: boolean, notes: string[]) {
   let y = 210;
-  for (const line of wrapText(company, WIDTH, 26, "bold").slice(0, 3)) {
-    pdf.text(MARGIN, y, line, { size: 26, font: "bold" }, 0);
-    y += 32;
+  const name = coverName(company);
+  for (const line of name.lines) {
+    pdf.text(MARGIN, y, line, { size: name.size, font: "bold" }, 0);
+    y += name.size + 6;
   }
   pdf.text(MARGIN, y + 2, "Financial statements", { size: 16 }, 0);
   y += 30;

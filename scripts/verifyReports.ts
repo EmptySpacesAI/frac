@@ -113,6 +113,7 @@ function pdfs() {
   const drawn = (s: string) => new TextDecoder("windows-1252").decode(Buffer.from(winAnsi(s)));
   check("Western European text is exact, with its quotes and dashes", drawn("Café “Zoë” – 100 € Ångström’s") === "Café “Zoë” – 100 € Ångström’s", drawn("Café “Zoë” – 100 € Ångström’s"));
   check("a letter it can't draw loses its accent, then its identity, never the line", drawn("Łódź Şişli → −5") === "Lódz Sisli -> -5" && drawn("東京 Café") === "?? Café" && drawn("a\u200eb\tc") === "ab c", [drawn("Łódź Şişli → −5"), drawn("東京 Café")]);
+  check("an accent no single letter carries is dropped, not drawn as a question mark", drawn("Adébáyọ̀ Ṣẹ́gun") === "Adébáyo Segun", drawn("Adébáyọ̀ Ṣẹ́gun"));
   // Adobe's own figures: "Hello" is 722+556+222+222+556 thousandths.
   check("widths are Helvetica's", textWidth("Hello", 10) === 22.78 && textWidth("Hello", 10, "bold") === 24.45, [textWidth("Hello", 10), textWidth("Hello", 10, "bold")]);
   const long = "W".repeat(5_000);
@@ -346,6 +347,11 @@ async function withDatabase() {
     check("…the balance sheet's two sides", rowIn(pages, "Total assets") === `${dollarsOf(bs26.totalAssets)} | ${dollarsOf(bs25.totalAssets)}` && rowIn(pages, "Total liabilities and equity") === rowIn(pages, "Total assets"), [rowIn(pages, "Total assets"), rowIn(pages, "Total liabilities and equity")]);
     check("…and cash, ending where the next year begins", rowIn(pages, "Cash at the end") === `${dollarsOf(cf26.closingCash)} | ${dollarsOf(cf25.closingCash)}` && cf26.openingCash === cf25.closingCash, rowIn(pages, "Cash at the end"));
     check("every page says what it isn't, and which it is", pages.slice(1).every((p, i) => p.some((t) => t.text.startsWith("Unaudited. Cash basis.")) && p.some((t) => t.text === `Page ${i + 2} of ${pages.length}`)) && pages[0].some((t) => /^Unaudited/.test(t.text)));
+    for (const company of ["WASHINGTON MASSACHUSETTS COMMONWEALTH MANAGEMENT COMMITTEE WOODWORKERS GROUP LLC", "Donaudampfschifffahrtselektrizitaetenhauptbetriebswerkbauunterbeamtenges"]) {
+      const cover = readPdf((await statementsPdf(db, { ...doc, company, statement: "package" })).bytes).pages[0];
+      const said = cover.slice(0, cover.findIndex((t) => t.text === "Financial statements")).map((t) => t.text).join(" ");
+      check("a long company name is whole on the cover", said === company, said);
+    }
     const eur = await db.account.create({ data: { code: "1031", name: "Wise EUR", type: "ASSET", normalBalance: "DEBIT", isCash: true, currency: "EUR" } });
     await createJournalEntry({ date: on("2025-06-01"), memo: "euros", lines: [{ accountId: eur.id, debitCents: 10_000, nativeDebitCents: 9_000, nativeCurrency: "EUR" }, { accountId: bank.id, creditCents: 10_000 }] }, db);
     await createJournalEntry({ date: on("2026-06-01"), memo: "euros spent", lines: [{ accountId: bank.id, debitCents: 10_000 }, { accountId: eur.id, creditCents: 10_000, nativeCreditCents: 9_000, nativeCurrency: "EUR" }] }, db);
@@ -417,6 +423,12 @@ async function withDatabase() {
 
       const twice = await refusal(saveContractor(db, { ...PERSON, firstName: "J", id: null, payeeKeys: [roe], needs1099: true }));
       check("the same number on a second person is refused: one person, one form", /Jane Doe has that number already/.test(twice), twice);
+      // An editor sees the last four: the rest mustn't be there for the guessing.
+      const guess = (n: number) => refusal(saveContractor(db, { ...PERSON, firstName: "J", tin: `${200 + n}-45-6789`, id: null, payeeKeys: [`guess ${n}`], needs1099: true }));
+      const guesses: string[] = [];
+      for (let n = 0; n < 20; n++) guesses.push(await guess(n));
+      check("numbers ending like one on file can't be tried until one is right", guesses[18] === "(not refused)" && /Too many numbers/.test(guesses[19]) && /Too many numbers/.test(await refusal(saveContractor(db, { ...PERSON, id: null, payeeKeys: ["guess right"], needs1099: true }))), guesses);
+      await db.taxParty.deleteMany({ where: { payeeKeys: { hasSome: guesses.map((_, n) => `guess ${n}`) } } });
       const claimed = await refusal(saveContractor(db, { ...PERSON, tin: "", tinType: null, id: null, payeeKeys: [jdoe], needs1099: true }));
       check("payments are one person's only", /already belong to Jane Doe/.test(claimed), claimed);
       check("payments that name nobody are nobody's", /could be anyone's/.test(await refusal(saveContractor(db, { ...PERSON, tin: "", tinType: null, id: null, payeeKeys: ["(no description)"], needs1099: true }))));
@@ -436,6 +448,17 @@ async function withDatabase() {
       check("…nor a payable numbered among the cards, a prepayment used up, or last year's bill", (await standing("old payable")) === "by-hand" && (await standing("retained firm")) === "by-hand" && (await standing("late paid")) === "by-hand" && (await of(2026, "late paid"))?.totalCents === 0, await of(2026, "late paid"));
       check("…but one an owner paid is paid", (await standing("owner paid")) === "ready");
       for (const id of tried) await removeContractor(db, id);
+      // Entries with a bank in them: what the bank didn't pay is still a bill.
+      const [labor5300, rent] = [await idOf("5300"), (await db.account.findFirstOrThrow({ where: { type: "EXPENSE", taxLine: "rent_property" } })).id];
+      const mixed = (memo: string, lines: Array<{ accountId: string; debitCents?: number; creditCents?: number }>) => createJournalEntry({ date: on("2026-08-02"), memo, lines }, db);
+      const part = await mixed("ACH PART PAID", [{ accountId: labor5300, debitCents: 400_000 }, { accountId: bank.id, creditCents: 100_000 }, { accountId: payable.id, creditCents: 300_000 }]);
+      const beside = await mixed("ACH BESIDE RENT", [{ accountId: labor5300, debitCents: 400_000 }, { accountId: rent, debitCents: 300_000 }, { accountId: bank.id, creditCents: 400_000 }, { accountId: payable.id, creditCents: 300_000 }]);
+      const mixedIds = [await fill("part paid", "234-56-7895"), await fill("beside rent", "234-56-7896")];
+      const partPaid = await of(2026, "part paid");
+      check("a bill paid in part as it was booked is worked out by hand: the rest of it wasn't paid", partPaid?.status === "by-hand" && partPaid.totalCents === 400_000 && partPaid.billedCents === 300_000, partPaid);
+      check("…but a payable another expense in the entry accounts for isn't theirs", (await standing("beside rent")) === "ready", await of(2026, "beside rent"));
+      for (const id of mixedIds) await removeContractor(db, id);
+      for (const je of [part, beside]) await db.journalEntry.delete({ where: { id: je.id } });
       const noPayer = await refusal(necFile(db, SLUG, 2026));
       check("no file without the company's own details", /company's details first: legal name, taxpayer number, address/.test(noPayer), noPayer);
       await savePayer(db, COMPANY);

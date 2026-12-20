@@ -162,6 +162,27 @@ const isCardLiability = (a: Side) =>
 /** Not a bank account, and the money had still gone: an owner paid it, or it is between two of the company's own accounts. */
 const isPaidFrom = (a: Side) => a.type === "EQUITY" || [DUE_TO_FOUNDERS_CODE, WISE_CLEARING_CODE, RAMP_CLEARING_CODE].includes(a.code);
 
+type SideLine = { debitCents: bigint | number; creditCents: bigint | number; account: Side & { isCash: boolean } };
+
+/**
+ * How much of a `cents` line of this entry no bank account and no owner paid:
+ * all of it on a plain bill, and the rest of one paid in part as it was booked
+ * ($4,000 of work: $1,000 from the bank, $3,000 on a payable). What the entry's
+ * other expenses could account for is left to them.
+ */
+function unpaidPart(lines: SideLine[], cents: number): number {
+  const isExpense = (a: Side) => a.type === "EXPENSE" || a.type === "INCOME";
+  const isPaid = (a: SideLine["account"]) => isCashAccount(a) || isPaidFrom(a);
+  const others = lines.filter((l) => !isExpense(l.account));
+  if (others.length === 0) return 0;
+  if (!others.some((l) => isPaid(l.account))) return cents;
+  const size = Math.abs(cents);
+  const net = (l: SideLine) => Number(l.debitCents) - Number(l.creditCents);
+  const owed = others.reduce((s, l) => s - (isPaid(l.account) ? 0 : net(l)), 0);
+  const otherExpenses = lines.reduce((s, l) => s + (isExpense(l.account) ? Math.max(net(l), 0) : 0), 0) - size;
+  return Math.sign(cents) * Math.min(Math.max(owed - Math.max(otherExpenses, 0), 0), size);
+}
+
 /** Wise's card: a card network's payment like any other, on a feed that has no card source of its own. */
 const WISE_CARD = /^card transaction of\b/i;
 
@@ -185,7 +206,7 @@ export async function paymentsByPayee(
   /** What makes two payments one payee's. A tax form asks for more than a rule does (personKey). */
   keyOf: (description: string) => string = merchantKey
 ): Promise<PayeeTotal[]> {
-  const sides = { select: { account: { select: { code: true, type: true, name: true, isCash: true } } } } as const;
+  const sides = { select: { debitCents: true, creditCents: true, account: { select: { code: true, type: true, name: true, isCash: true } } } } as const;
   const codes = given ?? (await payeeAccountCodes(db));
   // A reclassification's correcting entry (and a reversal of one) is dated
   // the day it was booked, and has no transaction of its own: it belongs to the
@@ -271,18 +292,19 @@ export async function paymentsByPayee(
     // The payment itself, when this line corrects or reverses one: what it was
     // paid from. A card, whichever way it was entered, is the card network's to
     // report; a payable is a bill, not a payment.
-    const accounts = (moved ?? reversed ?? l.journalEntry).lines.map((x) => x.account);
+    const paidBy = (moved ?? reversed ?? l.journalEntry).lines;
+    const accounts = paidBy.map((x) => x.account);
     const other = accounts.some(isCashAccount) ? [] : accounts.filter((a) => a.type !== "EXPENSE" && a.type !== "INCOME");
     if (WISE_CARD.test(text) || other.some(isCardLiability)) continue;
-    const billed = other.length > 0 && !other.some(isPaidFrom);
     const payee = keyOf(text) || NO_PAYEE;
     let t = byPayee.get(payee);
     if (!t) {
       t = { payee, example: text, totalCents: 0, payments: 0, codes: [], billedCents: 0 };
       byPayee.set(payee, t);
     }
-    t.totalCents += Number(l.debitCents) - Number(l.creditCents);
-    if (billed) t.billedCents += Number(l.debitCents) - Number(l.creditCents);
+    const cents = Number(l.debitCents) - Number(l.creditCents);
+    t.totalCents += cents;
+    t.billedCents += unpaidPart(paidBy, cents);
     if (Number(l.debitCents) > 0) t.payments++;
     if (!t.codes.includes(l.account.code)) t.codes.push(l.account.code);
   }

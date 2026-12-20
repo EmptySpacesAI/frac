@@ -109,6 +109,23 @@ export async function taxPayer(db: TenantDb): Promise<TaxParty | null> {
   return row && view(row);
 }
 
+// "That number is Jane Doe's" answers a guess. An editor sees everyone's last
+// four and may not see the rest, and five digits are few enough for a script to
+// try them all. So a company's saves compare against a number on file only this
+// often; two people whose numbers end alike by chance come nowhere near it. The
+// app is one process, so a count here is enough (as lib/exports.ts → claimExport).
+const COMPARES_A_DAY = 20;
+const DAY_MS = 24 * 60 * 60_000;
+const compares = new Map<string, number[]>();
+
+function claimCompare(workspaceId: string, now = Date.now()): boolean {
+  const recent = (compares.get(workspaceId) ?? []).filter((t) => now - t < DAY_MS);
+  const ok = recent.length < COMPARES_A_DAY;
+  if (ok) recent.push(now);
+  compares.set(workspaceId, recent);
+  return ok;
+}
+
 type Saved = { id: string; name: string };
 
 async function saveTaxParty(
@@ -140,10 +157,13 @@ async function saveTaxParty(
     let number: { tinType: TinType | null; tinSealed: string | null; tinLast4: string | null };
     if (digits && input.tinType) {
       const last4 = digits.slice(-4);
-      for (const r of others) {
-        if (r.tinLast4 !== last4 || !r.tinSealed) continue;
+      const alike = others.filter((r) => r.tinLast4 === last4 && r.tinSealed);
+      if (alike.length > 0 && !claimCompare(db.workspaceId)) {
+        throw new Refused("Too many numbers ending like one already on file were tried today, so nothing was saved. Leave the number empty to save the rest, and type it in tomorrow.");
+      }
+      for (const r of alike) {
         // One nobody can open any more says nothing about this one.
-        const theirs = unseal(db.workspaceId, r.id, r.tinSealed);
+        const theirs = unseal(db.workspaceId, r.id, r.tinSealed!);
         if (theirs === digits) {
           throw new Refused(`${partyName(view(r)) || r.payeeKeys[0]} has that number already. If they are the same person, open their details and add these payments there: one person gets one form.`);
         }

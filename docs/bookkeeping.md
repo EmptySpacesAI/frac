@@ -291,7 +291,9 @@ chart from it; `pnpm run verify:company` holds all of it.
   money went. The page names the
   accounts it read, and the expense accounts it didn't because they have no tax line.
   The taxpayer number is sealed at rest ([Secrets at rest](database.md#secrets-at-rest))
-  and only its last four are shown again, anywhere. The one way it leaves is the file an
+  and only its last four are shown again, anywhere; a second person with a number already
+  on file is refused, and how often a company may try one is capped, so the rest can't be
+  guessed from that answer. The one way it leaves is the file an
   **owner** downloads (`/api/export/1099-nec`, recorded in Activity, never in the Year-end
   ZIP): a row per contractor in the order of the IRS's published guidelines for its
   **tax year 2025** IRIS template. The portal takes only the template downloaded from it

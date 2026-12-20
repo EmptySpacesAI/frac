@@ -663,7 +663,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         "Who the company owes a 1099-NEC for a calendar year, and what is still missing to file it: each contractor paid " +
         "that year's threshold or more from a bank account, with a status — ready, incomplete (`missing` says what to ask " +
         "them for, usually a W-9), by-hand (bills or prepayments, this year's or last's, make what was paid in this year " +
-        "uncertain), not-needed (someone marked them a corporation or not a US person) or unnamed (payments " +
+        "uncertain; of_it_billed_not_paid_that_day and billed_the_year_before say how much, on an incomplete one too), not-needed (someone marked them a corporation or not a US person) or unnamed (payments " +
         "whose description names nobody: they may be someone's on the list). Names and totals only: taxpayer numbers and addresses are never returned, and " +
         "are typed into the 1099s page, not into a chat. The file to file from is downloaded there by an owner. Pass the " +
         "notes on. Defaults to last calendar year.",
@@ -688,6 +688,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
             payments: c.payments,
             status: c.status,
             ...(c.missing.length > 0 ? { missing: c.missing } : {}),
+            // Whatever the status: someone still missing a W-9 can have bills in their total too.
+            ...(c.billedCents !== 0 ? { of_it_billed_not_paid_that_day: usd(c.billedCents) } : {}),
+            ...(c.billedBeforeCents !== 0 ? { billed_the_year_before: usd(c.billedBeforeCents) } : {}),
             paid_as: c.payees.map((p) => p.payee),
           })),
         accounts_read: r.accounts.map((a) => `${a.code} ${a.name}`),
@@ -736,8 +739,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           calendar_year: payeeYear,
           threshold: usd(payees.thresholdCents),
           // As get_1099_contractors has them: one person under two spellings is one.
+          // Small payments that name nobody are on that list whatever they come to, and not on this one.
           paid_at_least_that: payees.contractors
-            .filter((c) => c.status !== "under")
+            .filter((c) => c.status !== "under" && (c.status === "by-hand" || c.totalCents >= payees.thresholdCents))
             .map((c) => ({ name: c.name, total: usd(c.totalCents), payments: c.payments, status: c.status })),
         },
         books_closed_through: lock ? day(lock.through) : null,
