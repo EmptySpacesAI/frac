@@ -35,12 +35,12 @@ export async function switchWorkspace(formData: FormData): Promise<void> {
 
 /**
  * The page to land on in the other company: the same section, without what
- * names a row of the first one — /accounts/<id>, /loans/<id> or ?account=<id> would be a
+ * names a row of the first one — /accounts/<id>, /loans/<id>, /assets/<id> or ?account=<id> would be a
  * not-found or an empty list there (A6-35). Period and view filters stay.
  */
 function withoutEntities(next: string): string {
   const url = new URL(next, "http://x");
-  const path = url.pathname.replace(/^\/(accounts|loans)\/[^/]+$/, "/$1");
+  const path = url.pathname.replace(/^\/(accounts|loans|assets)\/[^/]+$/, "/$1");
   url.searchParams.delete("account");
   url.searchParams.delete("page");
   const q = url.searchParams.toString();

@@ -8,6 +8,7 @@ import { booksLockedThrough, isLocked } from "@/lib/lock";
 import { normalizeText } from "@/lib/categorize/normalize";
 import { existingExternalIds } from "@/lib/sync";
 import { autoMatchTransfers } from "@/lib/transfers";
+import { bookDepreciation } from "@/lib/assets";
 import { splitLoanPayments } from "@/lib/loans";
 import { FAR_PAST } from "@/lib/period";
 import { statementLines } from "@/lib/statementLines";
@@ -501,6 +502,7 @@ async function importStatementNow(
   // Its failing must not say the import did: the rows are in, and the loan's
   // page shows what is still whole.
   await splitLoanPayments(db).catch((e) => console.error("[import] splitting loan payments:", e));
+  await bookDepreciation(db).catch((e) => console.error("[import] booking depreciation:", e));
   return {
     ok: true,
     created: wrote.created,

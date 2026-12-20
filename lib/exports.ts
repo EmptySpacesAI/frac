@@ -6,6 +6,7 @@ import { ACCOUNT_TYPES } from "@/lib/types";
 import { FAR_PAST, toInputDate } from "@/lib/period";
 import { sourceLabel } from "@/lib/types";
 import { plainMoney } from "@/lib/currency";
+import { ASSET_KINDS, assetStandings } from "@/lib/assets";
 import { closingEntryIds, statementEntries } from "@/lib/balances";
 import {
   balanceSheet,
@@ -37,7 +38,8 @@ export type ExportReport =
   | "general-ledger"
   | "cash-flow"
   | "journal"
-  | "payees";
+  | "payees"
+  | "assets";
 
 const EXPORT_REPORTS: ExportReport[] = [
   "pnl",
@@ -48,6 +50,7 @@ const EXPORT_REPORTS: ExportReport[] = [
   "cash-flow",
   "journal",
   "payees",
+  "assets",
 ];
 
 export const EXPORT_LABEL: Record<ExportReport, string> = {
@@ -59,9 +62,10 @@ export const EXPORT_LABEL: Record<ExportReport, string> = {
   "cash-flow": "Cash flow",
   journal: "Journal",
   payees: "Payments by payee",
+  assets: "Asset register",
 };
 
-/** Balance-sheet reports take one date; the rest take a range. */
+/** Balance-sheet reports take one date; the rest take a range (the asset register reads only its end). */
 export function isAsOfReport(report: ExportReport): boolean {
   return report === "balance-sheet" || report === "trial-balance";
 }
@@ -194,6 +198,47 @@ async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): P
     rows.push([p.payee, p.example, p.codes.join(" "), p.payments, dollars(p.totalCents), p.totalCents >= FORM_1099_THRESHOLD_CENTS ? "yes" : ""]);
   }
   return { filename: name(slug, "payments-by-payee", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
+}
+
+// What a tax preparer fills Form 4562 from: cost, date and what was sold when.
+// The depreciation is the books' own, straight-line, and the column says so.
+async function exportAssets(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
+  const optional = (cents: number | null) => (cents === null ? "" : dollars(cents));
+  const rows: Cell[][] = [
+    [
+      "Asset",
+      "Kind",
+      "In service",
+      "Cost",
+      "Life in months",
+      "Worth at the end",
+      "Taken before these books",
+      "Book depreciation to date (straight-line)",
+      "Book value",
+      "Disposed of",
+      "Proceeds",
+      "Gain or loss",
+      "Account",
+    ],
+  ];
+  for (const { asset: a, ...s } of await assetStandings(db, asOf)) {
+    rows.push([
+      a.name,
+      ASSET_KINDS[a.kind],
+      toInputDate(a.inServiceOn),
+      dollars(a.costCents),
+      a.lifeMonths ?? "",
+      dollars(a.salvageCents),
+      dollars(a.openingDepreciationCents),
+      dollars(s.accumulatedCents),
+      dollars(s.bookValueCents),
+      a.disposedOn ? toInputDate(a.disposedOn) : "",
+      optional(a.proceedsCents),
+      optional(s.gainCents),
+      `${a.assetAccount.code} ${a.assetAccount.name}`,
+    ]);
+  }
+  return { filename: name(slug, "asset-register", toInputDate(asOf)), csv: toCsv(rows) };
 }
 
 async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
@@ -543,5 +588,7 @@ export async function exportReport(
       return exportJournal(db, slug, range.from, range.to);
     case "payees":
       return exportPayees(db, slug, range.from, range.to);
+    case "assets":
+      return exportAssets(db, slug, range.to);
   }
 }

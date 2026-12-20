@@ -18,6 +18,7 @@ import {
   type LucideIcon,
   History,
   Landmark,
+  Truck,
 } from "lucide-react";
 
 // `keywords` are the other words someone types for a page in the ⌘K palette
@@ -56,6 +57,12 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         label: "Loans",
         icon: Landmark,
         keywords: ["loan", "mortgage", "principal", "interest", "amortization", "debt", "lender"],
+      },
+      {
+        href: "/assets",
+        label: "Assets",
+        icon: Truck,
+        keywords: ["equipment", "vehicle", "depreciation", "fixed assets", "van", "computer", "sold", "disposal"],
       },
     ],
   },

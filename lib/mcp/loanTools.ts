@@ -102,6 +102,12 @@ export function registerLoanTools(tool: Registrar, { db }: McpContext) {
       const rateMilli = parseRate(String(a.rate_percent));
       if (rateMilli === null) throw new Refused("Give the rate with at most three decimals, like 6.875.");
       const first = parseDay(a.first_payment_on);
+      // A call repeated because its answer was lost isn't a second one.
+      const same = await db.loan.findFirst({
+        where: { name: a.name.trim(), amountCents: toCents(a.amount), firstPaymentOn: first },
+        select: { id: true, liabilityAccount: { select: { code: true, name: true } } },
+      });
+      if (same) return unchanged({ loan_id: same.id, file_payments_to: `${same.liabilityAccount.code} ${same.liabilityAccount.name}`, already_there: true });
       const r = unwrap(
         await saveLoan(db, {
           name: a.name.trim(),

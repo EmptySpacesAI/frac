@@ -19,24 +19,28 @@ export type Wanted = {
   taxLine?: TaxCategory;
   /** What an account holding `code` must be called to be taken for this one. */
   like: RegExp;
+  /** Words that name it wherever it is, for one with no tax line: a chart brought over from elsewhere has its own codes. */
+  named?: string;
 };
 
 /** The account already on the chart that `want` describes, or null. An archived one isn't offered. */
 export async function findOwnAccount(tx: TenantDb, want: Wanted) {
   const candidates = await tx.account.findMany({
-    where: { type: want.type, isArchived: false, currency: "USD", OR: [{ code: want.code }, ...(want.taxLine ? [{ taxLine: want.taxLine }] : [])] },
+    where: { type: want.type, isArchived: false, currency: "USD", OR: [{ code: want.code }, { name: want.name }, ...(want.taxLine ? [{ taxLine: want.taxLine }] : []), ...(want.named ? [{ name: { contains: want.named, mode: "insensitive" as const } }] : [])] },
     select: { id: true, code: true, name: true, taxLine: true },
     orderBy: { code: "asc" },
   });
   return (
     candidates.find((a) => a.code === want.code && (want.like.test(a.name) || (want.taxLine && a.taxLine === want.taxLine))) ??
-    candidates.find((a) => want.taxLine && a.taxLine === want.taxLine && a.code !== want.code) ??
+    // One added earlier, its code on the chart having been somebody else's.
+    candidates.find((a) => a.name === want.name) ??
+    candidates.find((a) => a.code !== want.code && ((want.taxLine && a.taxLine === want.taxLine) || (want.named && a.name.toLowerCase().includes(want.named)))) ??
     null
   );
 }
 
 /** A new account at the first free code of `want`'s band. */
-export async function addOwnAccount(tx: TenantDb, want: Omit<Wanted, "like">): Promise<{ id: string; code: string; name: string }> {
+export async function addOwnAccount(tx: TenantDb, want: Omit<Wanted, "like" | "named">): Promise<{ id: string; code: string; name: string }> {
   const taken = new Set(
     (await tx.account.findMany({ where: { code: { gte: want.code, lte: want.last } }, select: { code: true } })).map((a) => a.code)
   );

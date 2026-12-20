@@ -71,6 +71,9 @@ model Account {
   rules     CategoryRule[]
   loan          Loan?  @relation("LoanPrincipal")
   loansInterest Loan[] @relation("LoanInterest")
+  assets             FixedAsset[] @relation("AssetCost")
+  assetsAccumulated  FixedAsset[] @relation("AssetAccumulated")
+  assetsDepreciation FixedAsset[] @relation("AssetDepreciation")
 
   @@unique([workspaceId, code])
   // Target of JournalLine's composite foreign key; `id` alone is the PK.
@@ -356,6 +359,50 @@ model LoanPayment {
   @@index([workspaceId, loanId])
 }
 
+// Something the company will use for years: equipment, a vehicle, a building.
+// Its purchase is a bank transaction filed to its asset account; this says how
+// its cost is spread over its life. Depreciation is booked a month at a time as
+// journal entries whose clientReference names the asset and the month
+// (lib/assets.ts), so a month can't be booked twice and nothing is counted here.
+model FixedAsset {
+  id          String @id @default(cuid())
+  workspaceId String @default(dbgenerated("current_workspace_id()"))
+  name        String
+  // lib/assets.ts → ASSET_KINDS
+  kind         String
+  costCents    BigInt
+  // What it will still be worth when its life ends.
+  salvageCents BigInt @default(0)
+  // STRAIGHT_LINE | NONE (land, or kept at cost)
+  method     String
+  lifeMonths Int?
+  // UTC midnight, as every ledger day.
+  inServiceOn DateTime
+  // Depreciation taken before these books, and the first month booked here.
+  openingDepreciationCents BigInt    @default(0)
+  depreciateFrom           DateTime?
+  // Sold or scrapped, and what it fetched.
+  disposedOn    DateTime?
+  proceedsCents BigInt?
+
+  assetAccountId       String
+  accumulatedAccountId String?
+  expenseAccountId     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace          Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // NoAction, as a loan's: its accounts can't be deleted from under it.
+  assetAccount       Account   @relation("AssetCost", fields: [workspaceId, assetAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  accumulatedAccount Account?  @relation("AssetAccumulated", fields: [workspaceId, accumulatedAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  expenseAccount     Account?  @relation("AssetDepreciation", fields: [workspaceId, expenseAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, assetAccountId])
+  @@index([workspaceId, accumulatedAccountId])
+  @@index([workspaceId, expenseAccountId])
+}
+
 // A tenant: one company's books. Every ledger row belongs to exactly one.
 // Not itself under RLS — read through the system client (auth, the cron, the
 // ops scripts), always by id or by a membership. See docs/workspaces.md.
@@ -386,6 +433,7 @@ model Workspace {
   rules            CategoryRule[]
   loans            Loan[]
   loanPayments     LoanPayment[]
+  fixedAssets      FixedAsset[]
   documents        Document[]
   activity         ActivityEvent[]
   documentContents DocumentContent[]

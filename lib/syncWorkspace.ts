@@ -17,6 +17,7 @@ import { fail, publicMessage } from "@/lib/result";
 import { bankOfAccount } from "@/lib/accounts";
 import { ensureDefaultAccountCodes } from "@/lib/workspaces";
 import { recategorizeUncategorized } from "@/lib/categorize/recategorize";
+import { bookDepreciation } from "@/lib/assets";
 import { splitLoanPayments } from "@/lib/loans";
 import { autoMatchTransfers, pairMercuryInternalTransfers } from "@/lib/transfers";
 import { rebookMercuryIoPayments } from "@/lib/rebuild";
@@ -111,6 +112,8 @@ export type SyncSummary = {
   transfersPaired?: number;
   /** Loan payments split into principal and interest. */
   loanPaymentsSplit?: number;
+  /** Months of depreciation booked. */
+  depreciationBooked?: number;
   /** The feed booked, but the pairing/recategorising pass after it failed (A3-22). */
   finishError?: string;
 };
@@ -492,16 +495,19 @@ export async function withinBudget<T>(
  * rule learned since the last sync, a teammate added since, a vendor the
  * table gained since — all apply to old transactions too, not just new ones.
  * Last, the loan payments all of that filed to a loan are split into principal
- * and interest (lib/loans.ts).
+ * and interest (lib/loans.ts), and the months of depreciation that have passed
+ * are booked (lib/assets.ts): no bank line asks for those, but a sync is what
+ * happens every day.
  */
 export async function finishSync(
   db: WorkspaceDb
-): Promise<{ recategorized: number; transfersPaired: number; loanPaymentsSplit: number }> {
+): Promise<{ recategorized: number; transfersPaired: number; loanPaymentsSplit: number; depreciationBooked: number }> {
   const mercury = await pairMercuryInternalTransfers(db);
   const { paired } = await autoMatchTransfers(db);
   const { recategorized } = await recategorizeUncategorized(db);
   const loans = await splitLoanPayments(db);
-  return { recategorized, transfersPaired: mercury.paired + paired, loanPaymentsSplit: loans.split };
+  const { booked } = await bookDepreciation(db);
+  return { recategorized, transfersPaired: mercury.paired + paired, loanPaymentsSplit: loans.split, depreciationBooked: booked };
 }
 
 export const ALREADY_SYNCING = "A sync is already running for this company — give it a moment.";

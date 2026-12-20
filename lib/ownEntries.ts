@@ -1,0 +1,30 @@
+import { RECLASS_PREFIX } from "@/lib/reclassify";
+
+// Entries the app writes and keeps right by itself are found again by their
+// clientReference, "<prefix><what it is for>". So nobody else's reference may
+// start with one (lib/manual.ts), and an entry that a register rewrites as it
+// changes is changed there, not on the Journal.
+
+/** "dep:<asset id>:2026-03" — one month of one asset's depreciation (lib/assets.ts). */
+export const DEPRECIATION_PREFIX = "dep:";
+/** "disposal:<asset id>" — an asset sold or scrapped. */
+export const DISPOSAL_PREFIX = "disposal:";
+
+const RESERVED = [RECLASS_PREFIX, DEPRECIATION_PREFIX, DISPOSAL_PREFIX];
+
+/** The prefix a caller's own reference may not use, or null. */
+export function reservedPrefix(clientReference: string | null | undefined): string | null {
+  return RESERVED.find((p) => clientReference?.startsWith(p)) ?? null;
+}
+
+/** Why this entry can't be deleted or reversed by hand, or null. */
+export function keptByRegister(clientReference: string | null | undefined): string | null {
+  // By the whole shape: a reference somebody gave before these were reserved can start the same.
+  if (/^dep:[a-z0-9]{20,}:\d{4}-\d{2}$/.test(clientReference ?? "")) {
+    return "This is an asset's depreciation, which is kept in step with the asset. Change the asset on the Assets page and its entries follow.";
+  }
+  if (/^disposal:[a-z0-9]{20,}$/.test(clientReference ?? "")) {
+    return "This is an asset's disposal. Undo it on the asset's own page.";
+  }
+  return null;
+}

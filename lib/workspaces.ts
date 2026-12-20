@@ -430,7 +430,7 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
     await tx.workspaceSettings.updateMany({ data: { entityType: profile.entityType, industry: profile.industry } });
     const chart = chartFor(profile);
     const existing = new Map(
-      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, loan: { select: { id: true } }, _count: { select: { lines: true, rules: true, loansInterest: true } } } })).map((a) => [a.code, a])
+      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, loan: { select: { id: true } }, _count: { select: { lines: true, rules: true, loansInterest: true, assets: true, assetsAccumulated: true, assetsDepreciation: true } } } })).map((a) => [a.code, a])
     );
     const ours = ourNamesByCode();
     // An owner's transfers book to this type's owner accounts by code. One of
@@ -453,8 +453,8 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
       const sameRole = SAME_ROLE_CODES.has(a.code);
       // A rule that files to it is use, as a line is: renamed to another
       // account, it would take that counterparty's next charge with it. So is
-      // a loan booked to it, whose interest would follow the new name.
-      const used = have._count.lines + have._count.rules + have._count.loansInterest > 0 || have.loan !== null;
+      // a loan or an asset booked to it, whose entries would follow the new name.
+      const used = Object.values(have._count).some((n) => n > 0) || have.loan !== null;
       if (used && !sameRole) continue;
       await tx.account.update({
         where: { id: have.id },

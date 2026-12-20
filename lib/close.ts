@@ -1,5 +1,6 @@
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { isWiseAccountCode, RAMP_CLEARING_CODE, WISE_CLEARING_CODE } from "@/lib/accounts";
+import { assetStandings } from "@/lib/assets";
 import { createJournalEntry } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
 import { formatMoney } from "@/lib/currency";
@@ -127,6 +128,20 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
           href: "/integrations",
         }
   );
+
+  // Booked once a month is over, by a sync or an import; with neither since,
+  // the period would close without it and the next one take it twice.
+  const today = await companyToday(db);
+  const due = (await assetStandings(db, today < through ? today : startOfDay(through))).reduce((s, a) => s + a.notBooked, 0);
+  if (due > 0) {
+    checks.push({
+      id: "depreciation",
+      label: "Depreciation booked",
+      status: "todo",
+      detail: `${due} ${due === 1 ? "month of depreciation isn't" : "months of depreciation aren't"} booked yet. Book ${due === 1 ? "it" : "them"} on Assets before closing.`,
+      href: "/assets",
+    });
+  }
 
   // 1090: both legs of a Wise move net here; what's left is a conversion's
   // spread, or a leg that never synced (S31).

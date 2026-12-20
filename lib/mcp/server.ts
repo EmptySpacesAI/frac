@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerAssetTools } from "./assetTools";
 import { registerLoanTools } from "./loanTools";
 import { registerReadTools } from "./readTools";
 import { registerWriteTools } from "./writeTools";
@@ -62,5 +63,6 @@ export function buildMcpServer(ctx: McpContext): McpServer {
   registerReadTools(tool, ctx);
   registerWriteTools(tool, ctx);
   registerLoanTools(tool, ctx);
+  registerAssetTools(tool, ctx);
   return server;
 }

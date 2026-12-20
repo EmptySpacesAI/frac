@@ -117,10 +117,12 @@ async function feedHolds(db: WorkspaceDb, code: string): Promise<string | null> 
   return booked > 0 ? `${code} is where the ${feed.name} feed books, so it can't be re-coded or removed.` : null;
 }
 
-/** An account a loan is owed on or books its interest to can't go while the loan is on the register. */
+/** An account a loan or an asset books to can't go while it is on the register. */
 async function registerHolds(db: WorkspaceDb, id: string, code: string): Promise<string | null> {
   const loan = await db.loan.findFirst({ where: { OR: [{ liabilityAccountId: id }, { interestAccountId: id }] }, select: { name: true } });
-  return loan ? `${code} is used by the loan “${loan.name}”. Change or remove the loan on Loans first.` : null;
+  if (loan) return `${code} is used by the loan “${loan.name}”. Change or remove the loan on Loans first.`;
+  const asset = await db.fixedAsset.findFirst({ where: { OR: [{ assetAccountId: id }, { accumulatedAccountId: id }, { expenseAccountId: id }] }, select: { name: true } });
+  return asset ? `${code} is used by “${asset.name}” on the Assets page, so it stays.` : null;
 }
 
 function isUniqueViolation(e: unknown): boolean {

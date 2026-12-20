@@ -199,7 +199,7 @@ async function main() {
   const owTools = await ow.tools();
   check("every tool has a description and a schema", owTools.every((t) => (t.description?.length ?? 0) > 40 && t.inputSchema.type === "object"));
   check("destructive tools are marked", owTools.find((t) => t.name === "delete_journal_entry")?.annotations?.destructiveHint === true);
-  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "split_loan_payment", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
+  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "split_loan_payment", "dispose_asset", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
   check("read tools are marked read-only", owTools.find((t) => t.name === "get_balance_sheet")?.annotations?.readOnlyHint === true);
 
   // What ChatGPT reads off the tool list (docs/chatgpt-plugin.md).
@@ -739,6 +739,8 @@ async function main() {
   console.log("\n— loans —");
   const addedLoan = await ow.call("add_loan", { name: "Van loan", amount: 10000, rate_percent: 6, term_months: 12, first_payment_on: "2025-02-15" });
   check("add_loan puts one on the register, with an account of its own", addedLoan.ok && addedLoan.data.file_payments_to === "2501 Van loan" && (await db.loan.count()) === 1, addedLoan);
+  const loanAgain = await ow.call("add_loan", { name: "Van loan", amount: 10000, rate_percent: 6, term_months: 12, first_payment_on: "2025-02-15" });
+  check("…and the same call again adds nothing", loanAgain.ok && addedLoan.ok && loanAgain.data.loan_id === addedLoan.data.loan_id && (await db.loan.count()) === 1, loanAgain);
   const badRate = await ow.call("add_loan", { name: "x", amount: 100, rate_percent: 6.12345, term_months: 12, first_payment_on: "2025-02-15" });
   check("…and refuses a rate it can't hold", !badRate.ok && /three decimals/.test(badRate.error), badRate);
   const loanPayment = await ow.call("add_transaction", { direction: "out", date: "2025-02-15", description: "Van loan payment", amount: 860.66, bank_account_code: "2600", category_account_code: "2501" });
@@ -753,6 +755,19 @@ async function main() {
   check("…but not a figure for no payment in particular", !whose.ok && /which payment/.test(whose.error), whose);
   const theirLoan = await st.call("list_loans", { loan_id: loanId });
   check("another company can't see the loan", !theirLoan.ok, theirLoan);
+
+  console.log("\n— equipment —");
+  const addedAsset = await ow.call("add_asset", { name: "Laser cutter", kind: "EQUIPMENT", cost: 3600, in_service_on: "2025-01-10", life_months: 36 });
+  check("add_asset books the months that have passed, and says where the purchase goes", addedAsset.ok && addedAsset.data.months_booked >= 12 && /Equipment & Vehicles/.test(addedAsset.data.file_purchase_to), addedAsset);
+  const assetId = addedAsset.ok ? addedAsset.data.asset_id : "";
+  const addedTwice = await ow.call("add_asset", { name: "Laser cutter", kind: "EQUIPMENT", cost: 3600, in_service_on: "2025-01-10", life_months: 36 });
+  check("…and the same call again adds nothing", addedTwice.ok && addedTwice.data.asset_id === assetId && addedTwice.data.already_there === true && (await db.fixedAsset.count()) === 1, addedTwice);
+  const assetOut = await ow.call("list_assets", { asset_id: assetId });
+  check("list_assets has it by year, in dollars", assetOut.ok && assetOut.data.assets[0].cost === 3600 && assetOut.data.assets[0].by_year[0].depreciation === 1200, assetOut);
+  const bookedAgain = await ow.call("book_depreciation");
+  check("book_depreciation has nothing more to book, and Activity doesn't list it", bookedAgain.ok && bookedAgain.data.months_booked === 0 && (await db.activityEvent.count({ where: { action: "Book depreciation" } })) === 0, bookedAgain);
+  const soldAsset = await ow.call("dispose_asset", { asset_id: assetId, on: "2025-07-20", proceeds: 3000 });
+  check("dispose_asset takes depreciation through the month before, and gives the gain or loss", soldAsset.ok && soldAsset.data.gain_or_loss === 0, soldAsset);
 
   console.log("\n— tokens end when access does —");
   const ownerView = await listApiTokens(ws.id, { userId: owner.id, role: "OWNER" });

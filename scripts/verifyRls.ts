@@ -259,6 +259,16 @@ async function main() {
   await rejects("…and a half opening balance", () => dbA.loan.update({ where: { id: loanA.id }, data: { openingOn: day } }), /check constraint/i);
   await rejects("an account a loan is owed on can't be deleted", () => dbA.account.delete({ where: { id: owedA.id } }), /foreign key/i);
 
+  console.log("\n— assets: A's stay A's, on A's accounts —");
+  const assetData = { name: "Lathe", kind: "EQUIPMENT", costCents: 1_000, method: "STRAIGHT_LINE", lifeMonths: 12, inServiceOn: day };
+  const assetA = await dbA.fixedAsset.create({ data: { ...assetData, assetAccountId: A.cash.id, accumulatedAccountId: A.cash.id, expenseAccountId: A.expense.id } });
+  check("B sees none of A's, nor can change it, nor does an unscoped read", (await dbB.fixedAsset.count()) === 0 && (await dbB.fixedAsset.updateMany({ where: { id: assetA.id }, data: { name: "x" } })).count === 0 && (await systemDb.fixedAsset.count()) === 0);
+  for (const key of ["assetAccountId", "accumulatedAccountId", "expenseAccountId"] as const) {
+    await rejects(`an asset in A can't have B's account as its ${key}`, () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { [key]: B.expense.id } }), /foreign key/i);
+  }
+  await rejects("the database refuses straight-line with no life", () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { lifeMonths: null } }), /check constraint/i);
+  await rejects("…and a disposal without what it fetched", () => dbA.fixedAsset.update({ where: { id: assetA.id }, data: { disposedOn: day } }), /check constraint/i);
+
   console.log("\n— the activity log: what changed in A stays A's (S87) —");
   await recordActivity(dbA, { userId: null, who: "Alice", via: "web" }, "Categorised", "something in A");
   await recordActivity(dbB, { userId: null, who: "Bob", via: "assistant", client: "Claude" }, "Categorised", "something in B");
