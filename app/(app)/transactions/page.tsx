@@ -50,7 +50,7 @@ import { payeesToAsk, storedSuggestions, suggestionFor } from "@/lib/ai/suggest"
 import SuggestButton from "./SuggestButton";
 import { parseMoneyInput } from "@/lib/money";
 import { pageParam, single } from "@/lib/searchParams";
-import { likeText } from "@/lib/search";
+import { likeText } from "@/lib/likeText";
 import { companyNow } from "@/lib/companyClock";
 import type { Role } from "@/lib/roles";
 import { shownFilename } from "@/lib/documents";

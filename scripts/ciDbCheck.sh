@@ -2,7 +2,7 @@
 # The database-backed checks, for CI (S75): a throwaway Postgres in Docker,
 # every migration applied from empty, the result diffed against schema.prisma,
 # then the suites that pin tenant isolation and the authorization surfaces —
-# verify:rls, ledger, mcp, oauth, team and notes — verify:mercury's and verify:ramp's
+# verify:rls, ledger, mcp, api, oauth, team and notes — verify:mercury's and verify:ramp's
 # database halves, and last verify:auth, which runs `next dev` against a
 # database of its own beside this one. Runs on a laptop too:
 # `bash scripts/ciDbCheck.sh`, with Docker up and verify:auth's tools on the
@@ -71,7 +71,7 @@ export RAMP_SANDBOX="" MERCURY_SANDBOX=""
 # checkout's, and its cleanup stops whatever listens there.
 VERIFY_AUTH_PORT=$(node -e "const s=require('net').createServer().listen(0,()=>{process.stdout.write(String(s.address().port));s.close()})")
 export VERIFY_AUTH_PORT
-for suite in rls ledger mcp oauth team notes mercury ramp simplefin company fiscal quickbooks movein classes statements tools invoices bills accrual inventory loans assets mileage recurring homeoffice demo reports ai auth; do
+for suite in rls ledger mcp oauth api receipts team notes mercury ramp simplefin company fiscal quickbooks movein classes statements tools invoices bills accrual inventory loans assets mileage recurring homeoffice demo reports ai auth; do
   # The whole log on failure; just the tally when it passes.
   if out=$(pnpm -s run "verify:$suite" 2>&1); then
     echo "— verify:$suite: $(printf '%s\n' "$out" | grep -E '^[0-9]+ passed' | tail -1)"

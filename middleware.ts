@@ -11,6 +11,7 @@ import { REFERRAL_COOKIE, referralPage } from "@/lib/auth/referral";
 // one (lib/oauth.ts): registration, the token endpoint and the metadata take
 // no cookie. The consent page, /oauth/authorize, is not public — signing in
 // is the point of it.
+// /api/v1/* is the REST API (docs/api.md): the same bearer tokens, and no cookie.
 // /api/warm only starts the database waking for the sign-in page (no data);
 // /api/version says which commit is serving, for the deploy's smoke test.
 // /upload/<token> is an upload link an assistant handed out: the signed
@@ -26,6 +27,7 @@ const PUBLIC_PREFIXES = [
   "/api/cron/",
   "/api/mcp",
   "/api/oauth/",
+  "/api/v1",
   "/api/openai-apps-challenge",
   "/api/warm",
   "/api/version",
@@ -92,5 +94,5 @@ export async function middleware(req: NextRequest) {
 // middleware and cuts it at 10 MB, which truncated a 10 MB receipt or an MCP
 // attach_document near it (sweep S69).
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|api/documents|api/bills/|api/statements|api/quickbooks|api/imports|api/mcp|api/oauth/|.*\\..*).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|api/documents|api/receipts|api/bills/|api/statements|api/quickbooks|api/imports|api/mcp|api/oauth/|.*\\..*).*)"],
 };

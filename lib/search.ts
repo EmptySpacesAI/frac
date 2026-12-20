@@ -1,4 +1,5 @@
 import type { WorkspaceDb } from "@/lib/db";
+import { likeText } from "@/lib/likeText";
 import { displayCents } from "@/lib/feedSigns";
 import { resolvePeriod } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
@@ -11,15 +12,6 @@ import { VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 /** Rows per group. A palette answers "where is it"; each group's page has the rest. */
 const RESULTS_PER_GROUP = 5;
 
-/**
- * Text typed into a search, for Prisma's contains / startsWith: Prisma passes
- * it to LIKE as it is, so a "%" or "_" in it was a wildcard — "100%" matched
- * every row with "100" in it (R-L78, checked against Prisma 5.22's SQL).
- * Backslash is Postgres's default LIKE escape.
- */
-export function likeText(q: string): string {
-  return q.replace(/[\\%_]/g, "\\$&");
-}
 
 export type AccountHit = { id: string; code: string; name: string; type: string };
 export type TransactionHit = { id: string; description: string; date: Date; cents: number };

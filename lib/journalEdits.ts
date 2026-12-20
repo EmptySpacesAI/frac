@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { lockError, booksLockedThrough, isLocked, lockedMessage } from "@/lib/lock";
 import { companyToday } from "@/lib/companyClock";
@@ -9,6 +10,7 @@ import { lockForEdit, validateJournalLines } from "@/lib/journal";
 import { correctionsOf, nextReclassN, reclassifiedLineId, reclassRef } from "@/lib/reclassify";
 import { formatUSD } from "@/lib/money";
 import { Refused, fail, type Result } from "@/lib/result";
+import { bankLineIds } from "@/lib/transactions";
 
 // Edits to a booked entry that a person makes from the Transactions and
 // Journal pages: re-categorise a line, reverse an entry, delete one, fix its
@@ -140,6 +142,96 @@ async function recategorizeLineIn(
   const fromType = line.journalEntry.lines.find((l) => l.id === line.id)?.account.type;
   const learned = await learnFromRecategorization(tx, { id: line.id, accountId }, txn, lockedThrough, workspaceId, fromType);
   return { ok: true as const, ...learned, from: line.accountId };
+}
+
+export type Categorized = LearnResult & { ok: true; from?: string; repeated?: boolean };
+
+/**
+ * Says what a transaction was for, by its id: finds the category line of its
+ * entry and moves it (recategorizeLine). For a caller that has a transaction
+ * and not a line: categorize_transaction (MCP) and the REST API.
+ *
+ * With a clientReference a retried call gets the first one's answer and
+ * changes nothing, even if a person has re-picked the category since: the
+ * reference is kept in the same transaction as the move (ApiCategorization).
+ */
+export async function categorizeTransaction(
+  db: WorkspaceDb,
+  input: { transactionId: string; accountId: string; lineId?: string; clientReference?: string }
+): Promise<Categorized | { ok: false; error: string }> {
+  const { transactionId, accountId, lineId, clientReference } = input;
+  try {
+    const before = await categorizedBefore(db, input);
+    if (before) return before;
+    return await db.$tx(async (tx) => {
+      const txn = await tx.transaction.findUnique({
+        where: { id: transactionId },
+        select: {
+          source: true,
+          amountCents: true,
+          transferPairId: true,
+          journalEntry: {
+            select: {
+              lines: {
+                select: { id: true, debitCents: true, creditCents: true, account: { select: { code: true, name: true, type: true, isCash: true } } },
+              },
+            },
+          },
+        },
+      });
+      if (!txn?.journalEntry) throw new Refused("Transaction not found.");
+      const banks = bankLineIds(txn);
+      const categoryLines = txn.journalEntry.lines.filter((l) => !banks.has(l.id));
+      // A matched transfer has no category line; the move itself says why not.
+      let line = categoryLines[0] ?? txn.journalEntry.lines[0];
+      if (lineId) {
+        const chosen = txn.journalEntry.lines.find((l) => l.id === lineId);
+        if (!chosen) throw new Refused("That line isn't part of this transaction.");
+        line = chosen;
+      } else if (categoryLines.length > 1) {
+        throw new Refused(
+          `This transaction is split across ${categoryLines.length} lines. Say which line to move, by its id: ` +
+            categoryLines.map((l) => `${l.id} (${l.account.code} ${l.account.name})`).join(", ")
+        );
+      }
+      const r = await recategorizeLineIn(tx, db.workspaceId, line.id, accountId, {});
+      if (clientReference) {
+        await tx.apiCategorization.create({
+          data: { reference: clientReference, transactionId, accountId, lineId: lineId ?? null, learned: r.learned, siblingsFixed: r.siblingsFixed },
+          select: { reference: true },
+        });
+      }
+      return r;
+    });
+  } catch (e) {
+    // Two retries raced: the other one's committed, and this one rolled back.
+    if (clientReference && e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      try {
+        const raced = await categorizedBefore(db, input);
+        if (raced) return raced;
+      } catch (again) {
+        return fail(again);
+      }
+    }
+    return fail(e);
+  }
+}
+
+/** What a categorization sent with this reference already did, or null. Refused when the reference was for something else. */
+async function categorizedBefore(
+  db: WorkspaceDb,
+  input: { transactionId: string; accountId: string; lineId?: string; clientReference?: string }
+): Promise<Categorized | null> {
+  if (!input.clientReference) return null;
+  const r = await db.apiCategorization.findFirst({
+    where: { reference: input.clientReference },
+    select: { transactionId: true, accountId: true, lineId: true, learned: true, siblingsFixed: true },
+  });
+  if (!r) return null;
+  if (r.transactionId !== input.transactionId || r.accountId !== input.accountId || r.lineId !== (input.lineId ?? null)) {
+    throw new Refused("That reference was already used to categorize something else. Pick another.");
+  }
+  return { ok: true, learned: r.learned, siblingsFixed: r.siblingsFixed, repeated: true };
 }
 
 /** What a category pick changed, handed back to undo it (S57). */

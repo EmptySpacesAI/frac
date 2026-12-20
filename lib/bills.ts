@@ -11,7 +11,7 @@ import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { formatUSD } from "@/lib/money";
 import { formatDate } from "@/lib/period";
-import { likeText } from "@/lib/search";
+import { likeText } from "@/lib/likeText";
 import { Refused, fail, type Result } from "@/lib/result";
 import { BILL_PAYMENT_PREFIX } from "@/lib/ownEntries";
 import { billSettlements, paidByDocument } from "@/lib/settlements";

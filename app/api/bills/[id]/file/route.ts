@@ -1,12 +1,10 @@
 import { NextResponse } from "next/server";
 import { noteWeb } from "@/lib/activity";
-import { appOrigin } from "@/lib/auth/constants";
-import { getSession } from "@/lib/auth/session";
-import { requireWorkspace, VIEW_ONLY } from "@/lib/auth/workspace";
+import { requireWorkspace } from "@/lib/auth/workspace";
 import { attachBillFile, billFile } from "@/lib/bills";
 import { revalidateBooks } from "@/lib/cache";
-import { contentDisposition, MAX_UPLOAD_BYTES } from "@/lib/documents";
-import { readFormData } from "@/lib/requestBody";
+import { contentDisposition } from "@/lib/documents";
+import { readUploadForm } from "@/lib/uploadRequest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,23 +36,9 @@ export async function GET(_req: Request, { params }: Params) {
 /** Attaches the bill itself: a form upload with `file`, held to the rules app/api/documents is. */
 export async function POST(req: Request, { params }: Params) {
   const { id } = await params;
-  const answer = (error: string, status: number) => NextResponse.json({ ok: false, error }, { status });
-  const origin = req.headers.get("origin");
-  if (origin && origin !== appOrigin(req.url)) return answer("Cross-origin upload refused.", 403);
-  if (Number(req.headers.get("content-length") ?? 0) > MAX_UPLOAD_BYTES) return answer("That file is over 10 MB.", 413);
-  // Middleware doesn't run here (big bodies; see its matcher), so a lapsed session is answered here.
-  if (!(await getSession())) return answer("You've been signed out. Sign in again.", 401);
-  const ctx = await requireWorkspace();
-  if (ctx.role === "VIEWER") return answer(VIEW_ONLY, 403);
-  let form: FormData | null;
-  try {
-    form = await readFormData(req, MAX_UPLOAD_BYTES);
-  } catch {
-    return answer("Send the file as a form upload.", 400);
-  }
-  if (!form) return answer("That file is over 10 MB.", 413);
-  const file = form.get("file");
-  if (!(file instanceof File)) return answer("Pick a file to attach.", 400);
+  const up = await readUploadForm(req);
+  if (!up.ok) return up.response;
+  const { ctx, file } = up;
   const r = await attachBillFile(ctx.db, { billId: id, filename: file.name, bytes: new Uint8Array(await file.arrayBuffer()), uploadedByUserId: ctx.userId });
   if (!r.ok) return NextResponse.json(r, { status: 400 });
   revalidateBooks();

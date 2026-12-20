@@ -95,6 +95,9 @@ only AI that sees your books is the one you connect, unless you turn on Frac's o
 help](docs/ai.md): a chat inside the app that answers from your books, and a suggested
 category for payees no rule knows. It can't change anything.
 
+Programs have a door too: [a REST API](docs/api.md) with the same read-only or read-and-write
+tokens, so a shop can book its own sales.
+
 ## Ready when someone asks for the numbers
 
 Your investors, your co-founder and your tax preparer all want something different, and it's
@@ -103,6 +106,7 @@ all here:
 - **Profit and loss, balance sheet, cash flow, trial balance and general ledger**, each one
   exportable to CSV.
 - **A year-end package** for your tax preparer, with the receipts, in one download.
+- **Receipts by phone.** Photograph one at the counter; it waits until its charge arrives, and you attach it with a tap. [How](docs/receipts.md)
 - **Any fiscal year.** Pick the month your year starts; reports, YTD and the year-end close follow it.
 - **Real double-entry books** underneath, so the numbers add up and stay that way once you
   close the year.

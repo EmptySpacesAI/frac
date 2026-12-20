@@ -8,7 +8,7 @@ import { lockForEdit } from "@/lib/journal";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
 import { addTransactionIn } from "@/lib/manual";
 import { formatUSD, parseMoneyInput } from "@/lib/money";
-import { likeText } from "@/lib/search";
+import { likeText } from "@/lib/likeText";
 import { Refused, fail } from "@/lib/result";
 import { paidByDocument, payableLines, PAYING_TRANSACTION, type Settlement, type Way } from "@/lib/settlements";
 import { simplefinFeeds } from "@/lib/syncSimplefin";

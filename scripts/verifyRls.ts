@@ -334,6 +334,23 @@ async function main() {
   await rejects("the app can't rewrite its own company's log (R-M10)", () =>
     dbA.activityEvent.updateMany({ data: { who: "Mallory" } }), /permission denied/);
   await rejects("…nor delete from it (R-M10)", () => dbA.activityEvent.deleteMany({}), /permission denied/);
+  const named = { reference: "order-1", transactionId: "t", accountId: "a", learned: false, siblingsFixed: 0 };
+  await dbA.apiCategorization.create({ data: named });
+  await dbB.apiCategorization.create({ data: { ...named, transactionId: "theirs" } });
+  check(
+    "an API reference is one company's: both can use it, and each finds its own",
+    (await dbA.apiCategorization.findMany({})).map((r) => r.transactionId).join() === "t" && (await systemDb.apiCategorization.count()) === 0
+  );
+  const slip = { filename: "slip.jpg", contentType: "image/jpeg", sizeBytes: 4, sha256: "same", bytes: Buffer.from("slip") };
+  const [slipA, slipB] = [await dbA.receipt.create({ data: slip, select: { id: true } }), await dbB.receipt.create({ data: slip, select: { id: true } })];
+  check(
+    "a waiting receipt is one company's, though another has the same photo",
+    (await dbA.receipt.count()) === 1 && (await dbA.receipt.count({ where: { id: slipB.id } })) === 0 && (await systemDb.receipt.count()) === 0
+  );
+  check(
+    "…and A can't delete or change B's",
+    (await dbA.receipt.deleteMany({ where: { id: slipB.id } })).count + (await dbA.receipt.updateMany({ where: { id: slipB.id }, data: { filename: "x" } })).count === 0 && (await dbB.receipt.count()) === 1 && !!slipA.id
+  );
   // L64: a bulk change is several rows at one instant; paging between them
   // by time alone skipped the rest.
   const at = new Date(Date.UTC(2026, 0, 5, 12));

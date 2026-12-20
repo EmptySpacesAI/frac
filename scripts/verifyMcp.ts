@@ -367,7 +367,7 @@ async function main() {
   const goodSplit = await ow.call("split_transaction", { transaction_id: cardBuy.id, splits: [{ account_code: "5000", amount: 10 }, { account_code: "5700", amount: 9 }] });
   check("a split that does is booked", goodSplit.ok && (await db.journalLine.count({ where: { journalEntryId: cardBuy.journalEntryId! } })) === 3, goodSplit);
   const ambiguous = await ow.call("categorize_transaction", { transaction_id: cardBuy.id, account_code: "5000" });
-  check("categorising a split asks which line", !ambiguous.ok && /Pass line_id/.test(ambiguous.error), ambiguous);
+  check("categorising a split asks which line", !ambiguous.ok && /which line to move, by its id/.test(ambiguous.error), ambiguous);
   const threeDecimals = await ow.call("split_transaction", { transaction_id: cardBuy.id, splits: [{ account_code: "5000", amount: 10.005 }, { account_code: "5700", amount: 8.995 }] });
   check("fractions of a cent are refused", !threeDecimals.ok, threeDecimals);
 

@@ -49,6 +49,7 @@ claude mcp add --transport http frac https://my.usefrac.app/api/mcp \
   against the endpoint, and a lost token can only be revoked (the row deleted), not
   looked up. An owner sees and can revoke every token in the company; a member, their
   own.
+- **The same token opens [the REST API](api.md)**, at the same access, for a program rather than an assistant.
 - **Optional expiry**, 30 days to a year. "Last used" is stamped at most once a minute.
 
 **The tools** (`lib/mcp/readTools.ts`, `lib/mcp/writeTools.ts`, `lib/mcp/loanTools.ts`,
