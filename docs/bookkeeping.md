@@ -267,6 +267,14 @@ chart from it; `pnpm run verify:company` holds all of it.
   the list a January 1099-NEC filing starts from. Amounts
   are plain numbers; a text cell that could be read as a formula is disarmed; the
   file starts with a UTF-8 BOM so Excel reads "€" as "€".
+- **PDFs for a bank or a lender** (`lib/statementsPdf.ts`, `/api/export/statements`). The
+  P&L, the balance sheet and the cash flow each have a PDF button, and the Year-end page
+  has all three in one file with a cover and the same days a year earlier beside them.
+  The figures are the report pages' own, read on one snapshot; every page says unaudited,
+  cash basis, US dollars (and, when history was imported, that it keeps its receivables
+  and payables). `lib/pdf.ts` writes the file with no dependency: the standard
+  Helvetica pair, tables that break across pages. Its fonts are Western European only, so
+  a name in another script is drawn as question marks (an accent is dropped instead).
 - **The books close at each year end, by construction.** No closing entry is
   posted: the balance sheet, the trial balance and every ledger derive it. Income
   and expense accounts open each fiscal year at zero; `3900 Retained Earnings`

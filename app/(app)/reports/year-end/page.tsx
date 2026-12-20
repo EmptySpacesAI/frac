@@ -4,6 +4,7 @@ import { fiscalStartMonth } from "@/lib/settings";
 import Money from "@/components/Money";
 import { Download } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import { PdfButton } from "@/components/ExportButton";
 import ReportIntro from "@/components/ReportIntro";
 import YearNav from "@/components/YearNav";
 import { requireWorkspace } from "@/lib/auth/workspace";
@@ -199,6 +200,15 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
             <a href={`/api/export/year-end?year=all&${ws}`} className="block pb-2 text-center text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
               …or everything since the books began
             </a>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium">For a bank or a lender</div>
+                <div className="text-xs text-muted-foreground">
+                  Profit &amp; loss, balance sheet and cash flow in one PDF, with the year before beside them
+                </div>
+              </div>
+              <PdfButton statement="package" workspaceId={workspace.id} from={from} to={filesTo} />
+            </div>
             {files.map((f) => (
               <div key={f.report} className="flex items-center justify-between gap-3">
                 <div>

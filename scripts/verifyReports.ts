@@ -6,6 +6,8 @@
 // The date arithmetic, the PDF writer and the 1099 rules are pure and run in
 // CI's `check`. The figures need a local database (CI's db-check has one).
 // Workspaces are deleted afterwards.
+import { inflateSync } from "node:zlib";
+import { drawTable, fitText, PAGE, Pdf, textWidth, winAnsi, wrapText, type TableRow } from "@/lib/pdf";
 import { changeRatio, comparedAs, comparisonsFor } from "@/lib/compare";
 import { fiscalYearChoice, fiscalYearDays } from "@/lib/fiscalYear";
 import { budgetBasis, budgetMonth } from "@/lib/budget";
@@ -69,6 +71,73 @@ function months() {
   check("books from February 1, seen in June: February through May is four months", basis("2026-02-01", new Date(2026, 5, 10)) === "2026-02-01..2026-05-31 4", basis("2026-02-01", new Date(2026, 5, 10)));
   check("a first month begun late is left out, and one whole month is enough", basis("2026-10-20", now) === "2026-11-01..2026-11-30 1" && basis("2026-12-01", now) === "none" && basis("2020-01-01", now, 2025) === "2025-01-01..2025-12-31 12", basis("2026-10-20", now));
   check("it stops at the end of next year, and at the books' first month", m("2027-12").next === null && m("2025-01").previous === null && monthKey(m("2025-01", "2022-06-03").previous!) === "2024-12" && m("2022-06", "2022-06-03").previous === null);
+}
+
+/** The text drawn on each page of a PDF, in order, and whether its cross-reference table points where it says. */
+function readPdf(bytes: Buffer): { pages: Array<Array<{ x: number; y: number; size: number; text: string }>>; offsetsHold: boolean } {
+  const raw = bytes.toString("latin1");
+  const table = raw.slice(Number(raw.match(/startxref\n(\d+)/)![1]));
+  const offsets = [...table.matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
+  const offsetsHold = table.startsWith("xref\n") && offsets.length > 0 && offsets.every((o, i) => raw.startsWith(`${i + 1} 0 obj\n`, o));
+  const pages = [...raw.matchAll(/\/Length (\d+) \/Filter \/FlateDecode >>\nstream\n/g)].map((m) => {
+    const at = m.index! + m[0].length;
+    const ops = inflateSync(bytes.subarray(at, at + Number(m[1]))).toString("latin1");
+    return [...ops.matchAll(/ ([\d.]+) Tf ([\d.-]+) ([\d.-]+) Td \(((?:\\.|[^\\)])*)\) Tj/g)].map((t) => ({
+      size: Number(t[1]),
+      x: Number(t[2]),
+      y: PAGE.height - Number(t[3]),
+      text: new TextDecoder("windows-1252").decode(Buffer.from(t[4].replace(/\\(\d{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8))).replace(/\\(.)/g, "$1"), "latin1")),
+    }));
+  });
+  return { pages, offsetsHold };
+}
+
+function pdfs() {
+  console.log("\n— the PDF writer —");
+  const drawn = (s: string) => new TextDecoder("windows-1252").decode(Buffer.from(winAnsi(s)));
+  check("Western European text is exact, with its quotes and dashes", drawn("Café “Zoë” – 100 € Ångström’s") === "Café “Zoë” – 100 € Ångström’s", drawn("Café “Zoë” – 100 € Ångström’s"));
+  check("a letter it can't draw loses its accent, then its identity, never the line", drawn("Łódź Şişli → −5") === "Lódz Sisli -> -5" && drawn("東京 Café") === "?? Café" && drawn("a\u200eb\tc") === "ab c", [drawn("Łódź Şişli → −5"), drawn("東京 Café")]);
+  // Adobe's own figures: "Hello" is 722+556+222+222+556 thousandths.
+  check("widths are Helvetica's", textWidth("Hello", 10) === 22.78 && textWidth("Hello", 10, "bold") === 24.45, [textWidth("Hello", 10), textWidth("Hello", 10, "bold")]);
+  const long = "W".repeat(5_000);
+  check("text is cut to fit, or wrapped, and never past its width", fitText("Rent", 100, 10) === "Rent" && textWidth(fitText(long, 100, 10), 100 / 10) <= 100 && wrapText(`one two ${long} three`, 100, 10).every((l) => textWidth(l, 10) <= 100));
+
+  const pdf = new Pdf({ title: "Bücher 東京", created: new Date(Date.UTC(2026, 11, 19, 12)) });
+  let tops = 0;
+  const newPage = () => {
+    pdf.addPage();
+    tops++;
+    pdf.text(50, 50, "HEADING");
+    return 70;
+  };
+  const rows: TableRow[] = [];
+  for (let s = 0; s < 12; s++) {
+    rows.push({ kind: "section", cells: [`Section ${s}`] });
+    for (let i = 0; i < 17; i++) rows.push({ cells: [`Row ${s}.${i}${i % 5 === 0 ? ` ${"with a long name that wraps ".repeat(4)}` : ""} (a\\b)`, "$1,234.56"] });
+    rows.push({ kind: "total", cells: [`Total ${s}`, "$99,999,999,999.99"] });
+  }
+  drawTable(pdf, { x: 50, y: newPage(), bottom: 700, columns: [{ width: 300 }, { width: 70, align: "right" }], rows, newPage });
+  const bytes = pdf.finish();
+  const read = readPdf(bytes);
+  const text = read.pages.flat().map((t) => t.text);
+  check("a file a reader can open: header, objects where the table says, an end", bytes.subarray(0, 8).toString() === "%PDF-1.7" && read.offsetsHold && bytes.toString("latin1").trimEnd().endsWith("%%EOF"));
+  check("its title keeps every script", bytes.toString("latin1").includes(`<FEFF${[..."Bücher 東京"].map((c) => c.charCodeAt(0).toString(16).padStart(4, "0")).join("").toUpperCase()}>`));
+  check("a long table goes on over pages, each with the heading, and loses no row", tops > 3 && read.pages.length === tops && read.pages.every((p) => p[0].text === "HEADING") && text.filter((t) => /^Row \d/.test(t)).length === 12 * 17 && text.filter((t) => /^Total/.test(t)).length === 12, { tops, rows: text.filter((t) => /^Row \d/.test(t)).length });
+  check("nothing is drawn below the bottom of the page", read.pages.flat().every((t) => t.y <= 700 && t.y > 0));
+  check("a section's heading is never the last thing on a page, nor a total the first", read.pages.every((p) => !/^Section/.test(p.at(-1)!.text) && !/^Total/.test(p[1].text)), read.pages.map((p) => [p[1].text, p.at(-1)!.text]));
+  // Every length of list before a one-row section and its totals: wherever the page ends, they go over together.
+  const stranded: number[] = [];
+  for (let n = 20; n < 60; n++) {
+    const doc = new Pdf({ title: "t" });
+    const start = () => (doc.addPage(), 70);
+    const list: TableRow[] = [...Array.from({ length: n }, (_, i): TableRow => ({ cells: [`Row ${i}`, "1"] })), { kind: "section", cells: ["Expenses"] }, { cells: ["Rent", "1"] }, { kind: "total", cells: ["Total expenses", "1"] }, { kind: "grand", cells: ["Net income", "1"] }];
+    drawTable(doc, { x: 50, y: start(), bottom: 700, columns: [{ width: 300 }, { width: 70 }], rows: list, newPage: start });
+    const holds = readPdf(doc.finish()).pages.filter((p) => p.some((t) => ["Expenses", "Rent", "Total expenses", "Net income"].includes(t.text)));
+    if (holds.length !== 1) stranded.push(n);
+  }
+  check("a section of one row stays whole, from its heading to the last total", stranded.length === 0, stranded);
+  const big = read.pages.flat().filter((t) => t.text === "$99,999,999,999.99");
+  check("a figure too wide for its column is drawn smaller, whole", big.length === 12 && big.every((t) => t.size < 9 && t.x >= 350), big[0]);
 }
 
 const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
@@ -212,6 +281,41 @@ async function withDatabase() {
     check("an archived account is offered only to take its budget away", offered?.isArchived === true && /archived/.test(raised) && (await setBudget(db, 2026, [{ accountId: old.id, monthlyCents: 0 }])) === 1 && !(await budgetAccounts(db, 2026, 1, june)).some((a) => a.id === old.id), raised);
     const budgetCsv = await exportReport(db, SLUG, "budget", march);
     check("the CSV is the same table", csvLine(budgetCsv.csv, ",5700,").endsWith("200.00,300.00,100.00,600.00,300.00,-300.00"), budgetCsv.csv);
+    console.log("\n— database: the statements as PDFs —");
+    const { statementsPdf } = await import("@/lib/statementsPdf");
+    const { balanceSheet, cashFlow } = await import("@/lib/reports");
+    const { formatUSD } = await import("@/lib/money");
+    const dollarsOf = (c: number) => (c === 0 ? "—" : formatUSD(c));
+    const doc = { company: "Verify Reports", slug: SLUG, from: year.from, to: year.to, today: on("2026-12-31"), created: new Date(Date.UTC(2026, 11, 31)) };
+    // A row's label, then its figures, left to right.
+    const rowIn = (pages: ReturnType<typeof readPdf>["pages"], label: string) => {
+      for (const p of pages) {
+        const at = p.findIndex((t) => t.text === label);
+        if (at >= 0) return p.slice(at + 1).filter((t) => t.y === p[at].y).map((t) => t.text).join(" | ");
+      }
+      return "(no such row)";
+    };
+    const one = await statementsPdf(db, { ...doc, statement: "pnl" });
+    const single = readPdf(one.bytes).pages;
+    check("the P&L by itself is the page's figures in one column", one.filename === `${SLUG}-profit-and-loss-2026-01-01-to-2026-12-31.pdf` && rowIn(single, "Net income") === dollarsOf(yearPnl.netIncome) && rowIn(single, "Meals & Entertainment") === "$100.01", [one.filename, rowIn(single, "Net income")]);
+    const pack = await statementsPdf(db, { ...doc, statement: "package" });
+    const pages = readPdf(pack.bytes).pages;
+    const before = { from: on("2025-01-01"), to: endOfDay(on("2025-12-31")) };
+    const [pnl25, bs26, bs25, cf26, cf25] = [await profitAndLoss(db, before.from, before.to), await balanceSheet(db, year.to), await balanceSheet(db, before.to), await cashFlow(db, year.from, year.to), await cashFlow(db, before.from, before.to)];
+    check("the package has a cover and the three statements, the year before beside each", pages[0].some((t) => t.text === "Financial statements") && rowIn(pages.slice(1), "Net income") === `${dollarsOf(yearPnl.netIncome)} | ${dollarsOf(pnl25.netIncome)}`, rowIn(pages.slice(1), "Net income"));
+    check("…the balance sheet's two sides", rowIn(pages, "Total assets") === `${dollarsOf(bs26.totalAssets)} | ${dollarsOf(bs25.totalAssets)}` && rowIn(pages, "Total liabilities and equity") === rowIn(pages, "Total assets"), [rowIn(pages, "Total assets"), rowIn(pages, "Total liabilities and equity")]);
+    check("…and cash, ending where the next year begins", rowIn(pages, "Cash at the end") === `${dollarsOf(cf26.closingCash)} | ${dollarsOf(cf25.closingCash)}` && cf26.openingCash === cf25.closingCash, rowIn(pages, "Cash at the end"));
+    check("every page says what it isn't, and which it is", pages.slice(1).every((p, i) => p.some((t) => t.text.startsWith("Unaudited. Cash basis.")) && p.some((t) => t.text === `Page ${i + 2} of ${pages.length}`)) && pages[0].some((t) => /^Unaudited/.test(t.text)));
+    const eur = await db.account.create({ data: { code: "1031", name: "Wise EUR", type: "ASSET", normalBalance: "DEBIT", isCash: true, currency: "EUR" } });
+    await createJournalEntry({ date: on("2025-06-01"), memo: "euros", lines: [{ accountId: eur.id, debitCents: 10_000, nativeDebitCents: 9_000, nativeCurrency: "EUR" }, { accountId: bank.id, creditCents: 10_000 }] }, db);
+    await createJournalEntry({ date: on("2026-06-01"), memo: "euros spent", lines: [{ accountId: bank.id, debitCents: 10_000 }, { accountId: eur.id, creditCents: 10_000, nativeCreditCents: 9_000, nativeCurrency: "EUR" }] }, db);
+    await createJournalEntry({ date: on("2025-06-02"), memo: "Invoice #1", clientReference: "qbo:verify", lines: [{ accountId: bank.id, debitCents: 100 }, { accountId: await idOf("4000"), creditCents: 100 }] }, db);
+    const moved = readPdf((await statementsPdf(db, { ...doc, statement: "package" })).bytes).pages;
+    const words = (p: (typeof moved)[number]) => p.map((t) => t.text).join(" ");
+    check("foreign cash only the earlier column has is still explained", moved.some((p) => /As of Dec 31, 2025: /.test(words(p))) && !moved.some((p) => /As of Dec 31, 2026: /.test(words(p))), moved.map(words)[2]?.slice(-300));
+    check("imported history is not called cash basis, on the cover or any page", /can include unpaid invoices/.test(words(moved[0])) && moved.every((p) => /except imported history/.test(words(p))) && !pages.some((p) => /imported/.test(words(p))));
+    check("the cover says the books begin partway through the earlier year", pages[0].some((t) => /begin on Mar 5, 2025.*covers only part/.test(t.text)), pages[0].map((t) => t.text));
+    check("…and where each statement starts", ["Profit and loss", "Balance sheet", "Cash flow"].every((s) => pages[Number(rowIn([pages[0]], s)) - 1]?.some((t) => t.text === s)));
     const all = await exportReport(db, SLUG, "pnl-compared", { from: new Date(2000, 0, 1), to: march.to, presetId: "all" }).then(() => "", (e: Error) => e.message);
     check("all time is refused in words", /nothing before it/.test(all), all);
   } finally {
@@ -223,6 +327,7 @@ Promise.resolve()
   .then(comparisons)
   .then(years)
   .then(months)
+  .then(pdfs)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

@@ -6,7 +6,7 @@ import ReportIntro from "@/components/ReportIntro";
 import PeriodPicker from "@/components/PeriodPicker";
 import StatCard from "@/components/StatCard";
 import ReportSection from "@/components/ReportSection";
-import ExportButton from "@/components/ExportButton";
+import ExportButton, { PdfButton } from "@/components/ExportButton";
 import { profitAndLoss, profitAndLossByMonth, type MonthlyProfitAndLoss, type MonthlyRow } from "@/lib/reports";
 import { formatDate, formatMonthYear, periodParams, resolvePeriod, type Period } from "@/lib/period";
 import { changeRatio, profitAndLossCompared, type ComparedProfitAndLoss } from "@/lib/compare";
@@ -49,6 +49,8 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
               to={period.to}
               presetId={view === "compare" ? period.presetId : undefined}
             />
+            {/* The period's totals; by month and compared are spreadsheets' work. */}
+            {view === "total" && <PdfButton statement="pnl" workspaceId={workspace.id} from={period.from} to={period.to} />}
           </div>
         }
       />
