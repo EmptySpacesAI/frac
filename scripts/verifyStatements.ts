@@ -108,6 +108,12 @@ async function withDatabase() {
     check("at zero it finishes, and keeps what was on it", w.finishedAt !== null && w.differenceCents === 0 && w.items.length === 3 && w.tickedCents === 146_000, w);
     check("a finished one takes no more ticks", refused(await st.tickItems(db, id, { on: [cheque.key] }), /finished/) && refused(await st.discardStatement(db, id), /finished/));
 
+    const listed = async () => (await st.statementStandings(db)).map((s) => s.account.code).join();
+    const before = await listed();
+    const clearing = (await db.account.findFirst({ where: { code: "1090" } })) ?? (await bank("1090", "Clearing"));
+    must(await createManualEntry(db, { date: on("2026-01-02"), memo: "A conversion under way", lines: [{ accountId: clearing.id, debitCents: 100, creditCents: 0 }, { accountId: (await byCode("3950")).id, debitCents: 0, creditCents: 100 }] }));
+    check("only accounts with something on them are offered, and a clearing account never", before === "1100" && (await listed()) === "1100", [before, await listed()]);
+
     console.log("\n— the next one —");
     check("not for days already reconciled, nor for a day to come", refused(await st.startStatement(db, { accountId: first.id, endDate: on("2026-01-31"), endingCents: 1 }), /reconciled through/) && refused(await st.startStatement(db, { accountId: first.id, endDate: on("2099-01-31"), endingCents: 1 }), /hasn't come/));
     const two = must(await st.startStatement(db, { accountId: first.id, endDate: on("2026-02-27"), endingCents: 1 })).id;

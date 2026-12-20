@@ -47,8 +47,8 @@ export default async function ReconcilePage() {
               <EmptyMedia variant="icon">
                 <ClipboardCheck />
               </EmptyMedia>
-              <EmptyTitle>No bank or card accounts yet</EmptyTitle>
-              <EmptyDescription>Connect a bank on Integrations, or add an account and mark it as a bank on Chart of accounts.</EmptyDescription>
+              <EmptyTitle>Nothing to reconcile yet</EmptyTitle>
+              <EmptyDescription>A bank or card account shows here once something is booked on it: connect one on Integrations, or import its statement.</EmptyDescription>
             </EmptyHeader>
           </Empty>
         </Card>
@@ -58,8 +58,8 @@ export default async function ReconcilePage() {
             <TableHeader className="bg-muted/50">
               <TableRow className="hover:bg-transparent">
                 <TableHead className={`${HEAD} pl-4`}>Account</TableHead>
-                <TableHead className={HEAD}>Reconciled through</TableHead>
-                <TableHead className={`${HEAD} text-right`}>Balance then</TableHead>
+                <TableHead className={`${HEAD} hidden sm:table-cell`}>Reconciled through</TableHead>
+                <TableHead className={`${HEAD} hidden text-right sm:table-cell`}>Balance then</TableHead>
                 <TableHead className="pr-4">
                   <span className="sr-only">Reconcile</span>
                 </TableHead>
@@ -82,12 +82,13 @@ function AccountRow({ standing: { account, open, finished }, workspaceId, next, 
   const last = finished[0];
   return (
     <TableRow>
-      <TableCell className="pl-4">
+      <TableCell className="pl-4 whitespace-normal">
         <span className="mr-2 text-muted-foreground">{account.code}</span>
         <span className="font-medium">{account.name}</span>
+        <div className="text-xs text-muted-foreground sm:hidden">{last ? `Through ${formatDate(last.endDate)}` : "Never reconciled"}</div>
       </TableCell>
-      <TableCell className="text-muted-foreground">{last ? formatDate(last.endDate) : "Never"}</TableCell>
-      <TableCell className={NUM}>{last ? <Money cents={last.endingCents} currency={account.currency} /> : "—"}</TableCell>
+      <TableCell className="hidden text-muted-foreground sm:table-cell">{last ? formatDate(last.endDate) : "Never"}</TableCell>
+      <TableCell className={`${NUM} hidden sm:table-cell`}>{last ? <Money cents={last.endingCents} currency={account.currency} /> : "—"}</TableCell>
       <TableCell className="pr-4 text-right">
         {open ? (
           <Button asChild size="sm">
@@ -121,7 +122,7 @@ function Past({ standings }: { standings: StatementStanding[] }) {
             <TableRow className="hover:bg-transparent">
               <TableHead className={`${HEAD} pl-4`}>Statement</TableHead>
               <TableHead className={HEAD}>Account</TableHead>
-              <TableHead className={`${HEAD} text-right`}>Items</TableHead>
+              <TableHead className={`${HEAD} hidden text-right sm:table-cell`}>Items</TableHead>
               <TableHead className={`${HEAD} pr-4 text-right`}>Balance</TableHead>
             </TableRow>
           </TableHeader>
@@ -133,8 +134,8 @@ function Past({ standings }: { standings: StatementStanding[] }) {
                     {formatDate(f.endDate)}
                   </Link>
                 </TableCell>
-                <TableCell className="text-muted-foreground">{f.account.name}</TableCell>
-                <TableCell className={NUM}>{f.items}</TableCell>
+                <TableCell className="whitespace-normal text-muted-foreground">{f.account.name}</TableCell>
+                <TableCell className={`${NUM} hidden sm:table-cell`}>{f.items}</TableCell>
                 <TableCell className={`${NUM} pr-4`}>
                   <Money cents={f.endingCents} currency={f.account.currency} />
                 </TableCell>

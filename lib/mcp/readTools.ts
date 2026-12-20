@@ -957,7 +957,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     async (args) => {
       const standings = await statementStandings(db);
       const wanted = args.account_code ? standings.filter((s) => s.account.code === args.account_code) : standings;
-      if (args.account_code && wanted.length === 0) throw new Refused("That isn't a bank or card account. get_reconciliation without a code lists them.");
+      if (args.account_code && wanted.length === 0) throw new Refused("That isn't a bank or card account with anything booked on it. get_reconciliation without a code lists them.");
       const accounts = wanted.map(({ account: a, open, finished, changed }) => {
         const money = (cents: number) => Number(plainMoney(cents, a.currency));
         return {

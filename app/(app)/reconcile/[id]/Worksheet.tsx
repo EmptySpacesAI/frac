@@ -153,7 +153,7 @@ export default function Worksheet({
           </div>
         </dl>
         {edits && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="mt-3 flex items-center justify-between gap-3">
             <p className="text-sm text-muted-foreground">
               {difference === 0
                 ? "It matches. Finish to keep it."

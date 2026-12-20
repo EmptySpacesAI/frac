@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { isCardCode, isCashAccount } from "@/lib/accounts";
+import { RAMP_CLEARING_CODE, WISE_CLEARING_CODE, isCardCode, isCashAccount } from "@/lib/accounts";
 import { companyToday } from "@/lib/companyClock";
 import { formatMoney } from "@/lib/currency";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
@@ -32,8 +32,9 @@ const ACCOUNT_SELECT = { id: true, code: true, name: true, type: true, currency:
 
 type AccountRow = { id: string; code: string; name: string; type: string; currency: string; isCash: boolean; isArchived: boolean };
 
-/** A bank or card account as this file reads it, or null for one that gets no statement. */
+/** A bank or card account as this file reads it, or null for one that gets no statement: no bank sends one for a clearing account. */
 function asStatementAccount(a: AccountRow): StatementAccount | null {
+  if (a.code === WISE_CLEARING_CODE || a.code === RAMP_CLEARING_CODE) return null;
   const isCard = a.type === "LIABILITY" && isCardCode(a.code);
   if (!isCard && !(a.type === "ASSET" && isCashAccount(a))) return null;
   return { id: a.id, code: a.code, name: a.name, currency: (a.currency || "USD").toUpperCase(), isCard, isArchived: a.isArchived };
@@ -174,10 +175,15 @@ export type StatementStanding = {
   changed: ChangedItem[];
 };
 
-/** Every bank and card account: what is under way, what was finished, what changed since. */
+/** Every bank and card account with anything on it: what is under way, what was finished, what changed since. */
 export async function statementStandings(db: TenantDb): Promise<StatementStanding[]> {
   const [accounts, recs] = await Promise.all([
-    db.account.findMany({ where: { type: { in: ["ASSET", "LIABILITY"] } }, select: ACCOUNT_SELECT, orderBy: { code: "asc" } }),
+    db.account.findMany({
+      // Every chart has an account for each feed, used or not.
+      where: { type: { in: ["ASSET", "LIABILITY"] }, OR: [{ lines: { some: {} } }, { statements: { some: {} } }] },
+      select: ACCOUNT_SELECT,
+      orderBy: { code: "asc" },
+    }),
     db.statementReconciliation.findMany({ orderBy: { endDate: "desc" }, include: { _count: { select: { lines: true } } } }),
   ]);
   const out: StatementStanding[] = [];

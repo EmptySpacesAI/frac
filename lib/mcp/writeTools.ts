@@ -935,7 +935,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       if ((args.on_statement === undefined) === (args.not_on_statement === undefined)) throw new Refused("Pass on_statement or not_on_statement, one of them.");
       const { id: accountId } = await accountByCode(db, args.account_code);
       const standing = (await statementStandings(db)).find((s) => s.account.id === accountId);
-      if (!standing) throw new Refused("Only a bank or card account has statements to reconcile.");
+      if (!standing) throw new Refused("That isn't a bank or card account with anything booked on it. get_reconciliation lists them.");
       const { account, open } = standing;
       const endDate = parseDay(args.end_date);
       const endingCents = toMinorUnits(args.statement_balance, account.currency);
