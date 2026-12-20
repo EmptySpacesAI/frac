@@ -14,5 +14,6 @@ New here? Start with the [README](../README.md), or [run Frac yourself](quicksta
 | [Moving in](moving-in.md) | Importing a company's accounts and history from QuickBooks Online, QuickBooks Desktop, Xero, Wave or GnuCash |
 | [Connected banks](banks.md) | What each feed books and how transfers are matched. Deeper notes: [Wise](wise.md), [Mercury](mercury/DECISIONS.md) |
 | [AI access (MCP)](mcp.md) | The tools, tokens and OAuth |
+| [AI in the app](ai.md) | The chat and the category suggestions: what is sent to Anthropic, the limits, turning it on |
 | [ChatGPT plugin](chatgpt-plugin.md) | The plugin package and how it is submitted |
 | [UI](ui.md) and [brand](brand.md) | Theme, shared components, the logo kit |

@@ -936,13 +936,23 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       status: ["Reading the categorization rules…", "Categorization rules"],
       description:
         "What the books have been taught: money in or out with a counterparty goes to an account. A rule is " +
-        "learned each time a bank transaction is categorised, and applies to every future sync.",
-      input: {},
+        "learned each time a bank transaction is categorised, and applies to every future sync. All of them, " +
+        "unless search or limit says otherwise.",
+      input: {
+        search: z.string().trim().min(1).max(100).optional().describe("Text in the counterparty's name, case-insensitive."),
+        limit: z.number().int().min(1).max(200).optional().describe("How many to return, the latest taught first. Default all."),
+        offset: Paging.offset,
+      },
       kind: "read",
     },
-    async () => {
+    async ({ search, limit, offset = 0 }) => {
+      const where: Prisma.CategoryRuleWhereInput = search ? { matchKey: { contains: likeText(search), mode: "insensitive" } } : {};
+      const total = await db.categoryRule.count({ where });
       const rules = await db.categoryRule.findMany({
-        orderBy: { updatedAt: "desc" },
+        where,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        skip: offset,
+        ...(limit ? { take: limit } : {}),
         select: {
           id: true,
           matchKey: true,
@@ -952,6 +962,8 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         },
       });
       return {
+        total,
+        ...(offset + rules.length < total ? { next_offset: offset + rules.length } : {}),
         rules: rules.map((r) => ({
           id: r.id,
           counterparty: r.matchKey,

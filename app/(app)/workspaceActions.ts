@@ -21,6 +21,7 @@ import { SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
 import { updateWorkspaceSettings } from "@/lib/settings";
 import { TIME_ZONES } from "@/lib/period";
 import { noteWeb } from "@/lib/activity";
+import { aiConfigured } from "@/lib/ai/config";
 
 // Form action for the sidebar's workspace switcher. Only a workspace the user
 // is a member of is accepted; anything else is ignored rather than trusted.
@@ -157,6 +158,24 @@ export async function setBusinessType(
   revalidatePath("/", "layout");
   const changes = [added ? `${added} account${added === 1 ? "" : "s"} added` : "", renamed ? `${renamed} renamed` : ""].filter(Boolean).join(", ");
   return { ok: true, message: `${profileLabel(profile.data)}. ${changes ? `${changes[0].toUpperCase()}${changes.slice(1)} on the chart.` : "The chart already had its accounts."}` };
+}
+
+/**
+ * Turns the AI features on or off for the company (Settings, which says what
+ * is sent to Anthropic). Owners only: it is the company's data that goes.
+ */
+export async function setAiEnabled(
+  workspaceId: string,
+  on: unknown
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, "Only an owner can turn AI on or off.");
+  if (!ws.ok) return ws;
+  if (typeof on !== "boolean") return { ok: false, error: "Turn it on or off." };
+  if (on && !aiConfigured()) return { ok: false, error: "AI isn't set up on this server." };
+  await updateWorkspaceSettings(ws.ctx.db, { aiEnabled: on });
+  await noteWeb(ws.ctx, on ? "Turned AI on" : "Turned AI off", on ? "Anthropic is sent what a question or a suggestion needs" : "Nothing more is sent to Anthropic");
+  revalidatePath("/", "layout");
+  return { ok: true, message: on ? "AI is on." : "AI is off. Nothing more is sent to Anthropic." };
 }
 
 /**

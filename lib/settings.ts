@@ -123,6 +123,11 @@ export const fiscalStartMonth = cache(async (db: TenantDb): Promise<number> => {
   return fiscalMonth((await db.workspaceSettings.findFirst({ select: { fiscalYearStartMonth: true } }))?.fiscalYearStartMonth);
 });
 
+/** Whether an owner has turned the AI features on (Settings). lib/ai/config.ts asks for the server's key too. Read once per render. */
+export const aiTurnedOn = cache(async (db: TenantDb): Promise<boolean> => {
+  return (await db.workspaceSettings.findFirst({ select: { aiEnabled: true } }))?.aiEnabled ?? false;
+});
+
 type SettingsPatch = Omit<Prisma.WorkspaceSettingsUncheckedCreateInput, "workspaceId">;
 
 let auroraAnswer: Promise<boolean> | null = null;

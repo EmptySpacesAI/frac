@@ -268,6 +268,23 @@ async function main() {
   const paged = [...firstPage, ...secondPage].filter((r) => r.action === "Bulk").map((r) => r.detail).sort();
   check("paging through changes made in the same instant skips none", paged.join() === "one,three,two", paged.join());
 
+  console.log("\n— AI suggestions and usage: A's stay A's —");
+  await dbA.aiSuggestion.create({ data: { matchKey: "acme", direction: "OUT", accountId: A.expense.id, reason: "a supplier", model: "test" } });
+  await dbA.aiUsage.create({ data: { day: new Date("2026-01-15"), calls: 1, tokens: 10 } });
+  check("A sees its own", (await dbA.aiSuggestion.count()) === 1 && (await dbA.aiUsage.count()) === 1);
+  check("B sees neither", (await dbB.aiSuggestion.count()) === 0 && (await dbB.aiUsage.count()) === 0);
+  check("the unscoped client sees neither", (await systemDb.aiSuggestion.count()) === 0 && (await systemDb.aiUsage.count()) === 0);
+  await rejects(
+    "a suggestion in A cannot name B's account",
+    () => dbA.aiSuggestion.create({ data: { matchKey: "cross", direction: "OUT", accountId: B.expense.id, reason: "", model: "test" } }),
+    /Foreign key constraint|violates foreign key/i
+  );
+  await rejects(
+    "A cannot count its use against B",
+    () => dbA.aiUsage.create({ data: { workspaceId: b.id, day: new Date("2026-01-15") } }),
+    /row-level security/i
+  );
+
   console.log("\n— paperwork: A's receipts stay A's —");
   const pdf = new TextEncoder().encode("%PDF-1.4\n% receipt\n");
   const attached = await attachDocument(dbA, { transactionId: A.txn.id, filename: "receipt.pdf", bytes: pdf, uploadedByUserId: null });

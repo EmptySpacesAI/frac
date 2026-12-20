@@ -90,9 +90,10 @@ server. In Claude Code, it's one line:
 claude mcp add --transport http frac https://my.usefrac.app/api/mcp
 ```
 
-You choose the company, and whether your assistant can only read or also make changes. Frac
-itself runs no AI and sends your books to no one's model. The only AI that sees them is the
-one you connect.
+You choose the company, and whether your assistant can only read or also make changes. The
+only AI that sees your books is the one you connect, unless you turn on Frac's own [AI
+help](docs/ai.md): a chat inside the app that answers from your books, and a suggested
+category for payees no rule knows. It can't change anything.
 
 ## Ready when someone asks for the numbers
 

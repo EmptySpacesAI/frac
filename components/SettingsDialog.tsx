@@ -5,11 +5,12 @@ import { createContext, useContext, useId, useMemo, useRef, useState, useTransit
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
-import { deleteCompany, renameCompany, setBusinessType, setFiscalYear, setTimeZone } from "@/app/(app)/workspaceActions";
+import { deleteCompany, renameCompany, setAiEnabled, setBusinessType, setFiscalYear, setTimeZone } from "@/app/(app)/workspaceActions";
 import CompanyKindFields from "@/components/CompanyKindFields";
 import { FieldGroup } from "@/components/ui/field";
 import { profileLabel, type CompanyProfile } from "@/lib/companyProfile";
 import { TIME_ZONES } from "@/lib/period";
+import { BRAND } from "@/lib/brand";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useFocusReturn } from "@/hooks/use-focus-return";
@@ -46,6 +47,7 @@ export function SettingsDialogProvider({
   timeZone,
   fiscalStart,
   profile,
+  ai,
   children,
 }: {
   workspace: { id: string; name: string };
@@ -56,6 +58,8 @@ export function SettingsDialogProvider({
   timeZone: string;
   /** The month the fiscal year starts in, 1 to 12 (lib/settings.ts → fiscalStartMonth). */
   fiscalStart: number;
+  /** Whether AI is on for the company; null where this server has no key for it (lib/ai/config.ts). */
+  ai: boolean | null;
   children: React.ReactNode;
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -97,6 +101,12 @@ export function SettingsDialogProvider({
           <CompanyTimeZone workspaceId={workspace.id} timeZone={timeZone} isOwner={isOwner} />
           <Separator />
           <FiscalYear workspaceId={workspace.id} fiscalStart={fiscalStart} isOwner={isOwner} />
+          {ai !== null && (
+            <>
+              <Separator />
+              <AiSwitch workspaceId={workspace.id} on={ai} isOwner={isOwner} />
+            </>
+          )}
           <Separator />
           <Row label="Theme" hint="For this browser. System follows your device.">
             <ThemeToggle />
@@ -286,6 +296,58 @@ function FiscalYear({ workspaceId, fiscalStart, isOwner }: { workspaceId: string
         </SelectContent>
       </Select>
     </Row>
+  );
+}
+
+/**
+ * AI on or off for the company. What is sent, and to whom, is said here in
+ * full before anything is: this text and lib/ai/ have to agree.
+ */
+function AiSwitch({ workspaceId, on, isOwner }: { workspaceId: string; on: boolean; isOwner: boolean }) {
+  const hintId = useId();
+  const [pending, start] = useTransition();
+
+  function change() {
+    if (pending) return;
+    start(async () => {
+      const r = await runAction(() => setAiEnabled(workspaceId, !on));
+      if (r.ok) toast.success(r.message);
+    });
+  }
+
+  return (
+    <div className="space-y-3 px-6 py-5">
+      <div className="flex items-center justify-between gap-6">
+        <div className="text-sm font-medium">
+          AI help <span className="font-normal text-muted-foreground">· {on ? "On" : "Off"}</span>
+        </div>
+        {isOwner && (
+          <Button variant="outline" size="sm" onClick={change} aria-disabled={pending} aria-describedby={hintId}>
+            {pending && <Spinner />}
+            {on ? "Turn off AI" : "Turn on AI"}
+          </Button>
+        )}
+      </div>
+      <div id={hintId} className="space-y-2 text-xs text-muted-foreground">
+        <p>
+          Adds Ask, a chat that answers questions from your books, and suggests a category for payees {BRAND.name}{" "}
+          doesn&rsquo;t know. It never changes the books: you accept a suggestion or you don&rsquo;t.
+        </p>
+        <p>It runs on Claude, made by Anthropic. When someone here uses it, this is sent to Anthropic:</p>
+        <ul className="list-disc space-y-1 pl-4">
+          <li>
+            For a question: the question, the conversation so far, and whatever in your books it takes to answer it.
+            That can be balances, reports, and transactions with their amounts and people&rsquo;s names.
+          </li>
+          <li>
+            For a suggestion: payees&rsquo; names as your bank writes them, your chart of accounts and your type of
+            business. No amounts.
+          </li>
+        </ul>
+        <p>Never bank logins or attached files.</p>
+        {!isOwner && <p>An owner can turn it {on ? "off" : "on"}.</p>}
+      </div>
+    </div>
   );
 }
 
