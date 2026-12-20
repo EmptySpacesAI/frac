@@ -144,7 +144,7 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       status: ["Reading the company overview…", "Company overview"],
       description:
         "Start here. The company these books belong to and where it stands today: cash on hand and each bank's balance, " +
-        "burn, runway, revenue over the last 30 days, the last 12 months of money in and out, what still needs " +
+        "this month's profit, burn, runway, revenue over the last 30 days, the last 12 months of money in and out, what still needs " +
         "attention (uncategorized transactions), which banks are connected and when they last synced, and whether " +
         "the books are closed through a date. Also says what this connection may do (read only, or read and write).",
       input: {},
@@ -209,6 +209,22 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
         ...(figures.fxNote ? { cash_note: figures.fxNote } : {}),
         current_liabilities: usd(figures.currentLiabilities),
         working_capital: usd(figures.cashOnHand - figures.currentLiabilities),
+        // The month's P&L so far, as the Overview's profit tile has it: transfers, loans
+        // and owner money are in none of the three once they are categorized, and in them until then.
+        this_month: {
+          money_in: usd(figures.monthIncomeTotal),
+          money_out: usd(figures.monthExpenseTotal),
+          profit: usd(figures.monthIncomeTotal - figures.monthExpenseTotal),
+          ...(figures.monthUncategorized.in !== 0 || figures.monthUncategorized.out !== 0
+            ? {
+                still_uncategorized: {
+                  money_in: usd(figures.monthUncategorized.in),
+                  money_out: usd(figures.monthUncategorized.out),
+                  note: "Counted above. A loan, an owner's money or a transfer among it is not profit: it leaves these figures once categorized.",
+                },
+              }
+            : {}),
+        },
         burn: {
           this_month_to_date: usd(figures.monthExpenseTotal),
           // The same days of last month: compare month-to-date with this, not

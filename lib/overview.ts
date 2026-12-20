@@ -71,6 +71,10 @@ export type OverviewFigures = {
   burnRate: number | null;
   /** The same for net burn. */
   netBurnRate: number | null;
+  /** Every income account this calendar month to date: the month's P&L, so cashback and uncategorized deposits count. */
+  monthIncomeTotal: number;
+  /** How much of the month's money in, and of its money out, is still in the two Uncategorized accounts: a loan or a transfer may be in there. */
+  monthUncategorized: { in: number; out: number };
   /** Expense this calendar month to date. */
   monthExpenseTotal: number;
   /**
@@ -143,6 +147,7 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
   ]);
   const allBalances = windows.all;
   const monthBalances = windows.month;
+  const monthOn = (code: string) => monthBalances.find((b) => b.code === code)?.signedCents ?? 0;
 
   // Cash on hand — sum of all bank-like asset accounts (see isCashAccount in
   // lib/accounts). Add a fixed code there when you wire up another bank; Wise's
@@ -203,6 +208,8 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
     lastMonthNetBurn,
     burnRate,
     netBurnRate,
+    monthIncomeTotal: monthBalances.filter((b) => b.type === "INCOME").reduce((s, b) => s + b.signedCents, 0),
+    monthUncategorized: { in: monthOn(UNCATEGORIZED_INCOME_CODE), out: monthOn(UNCATEGORIZED_CODE) },
     monthExpenseTotal: expenseCents(monthBalances),
     lastMonthToDateBurn: expenseCents(windows.lastMonthToDate),
     lastMonthToDateEnd: sameDaysTo,

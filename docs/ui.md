@@ -46,7 +46,7 @@ undone after that — a bank with no balance check, the AI, a teammate — stays
 dashboard as "Finish setting up" (dismissible per browser) instead of vanishing. The first entry,
 synced or by hand, switches it to the dashboard: each feed's last sync, cash on hand with
 its month ends (`cashByMonth` in `lib/timeseries.ts`) and runway as two years of month
-cells (`components/overview/`), burn, revenue, the uncategorized queue, income against
+cells (`components/overview/`), the month's profit with money in and money out, burn, revenue, the uncategorized queue, income against
 expense, top expenses and recent activity. Figures in the dashboard are set in IBM Plex Mono.
 
 Runway (`lib/runway.ts`, shared by the Overview, /reports/runway and `get_runway`)

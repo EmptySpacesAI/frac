@@ -419,6 +419,13 @@ async function main() {
   );
   const comparedAll = await or.call("get_profit_and_loss", { period: "all", compare: true });
   check("…and all time, which has nothing before it, is refused", !comparedAll.ok, comparedAll);
+  const standing = await or.call("get_company_overview");
+  const month = standing.ok ? standing.data.this_month : null;
+  check(
+    "get_company_overview gives the month's money in, money out and profit as the Overview does",
+    month?.money_in === figures.monthIncomeTotal / 100 && month?.money_out === figures.monthExpenseTotal / 100 && month?.profit === (figures.monthIncomeTotal - figures.monthExpenseTotal) / 100,
+    month
+  );
   check("P&L net income agrees", pnl.ok && pnl.data.net_income === pnlLib.netIncome / 100, pnl);
   check("P&L lists the categorised expense", pnl.ok && pnl.data.expenses.some((r: { code: string; amount: number }) => r.code === "5100" && r.amount === 200), pnl);
   const closeOut = await or.call("get_close_checklist", { through: "2025-04-30" });

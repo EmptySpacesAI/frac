@@ -101,6 +101,22 @@ async function withDatabase() {
         csvLine(compared.csv, ",5700,") .endsWith("300.00,0.00,300.00,,0.00,300.00,"),
       compared.csv
     );
+    console.log("\n— database: the Overview's month —");
+    const { overviewFigures } = await import("@/lib/overview");
+    await earn("2026-03-12", "4100", 2_500); // cashback: money in, not sales
+    await createJournalEntry({ date: on("2026-03-13"), memo: "owner puts money in", lines: [{ accountId: bank.id, debitCents: 900_000 }, { accountId: await idOf("3000"), creditCents: 900_000 }] }, db);
+    const onDay = new Date(2026, 2, 20, 12);
+    const month = await overviewFigures(db, onDay);
+    const monthPnl = await profitAndLoss(db, on("2026-03-01"), endOfDay(onDay));
+    check(
+      "money in, money out and profit are the month's P&L: other income counts, an owner's money doesn't",
+      month.monthUncategorized.in === 0 && month.monthIncomeTotal === 102_500 && month.monthExpenseTotal === 30_000 && month.monthIncomeTotal - month.monthExpenseTotal === monthPnl.netIncome,
+      { in: month.monthIncomeTotal, out: month.monthExpenseTotal, pnl: monthPnl.netIncome }
+    );
+    const loan = await createJournalEntry({ date: on("2026-03-14"), memo: "a loan nobody has filed yet", lines: [{ accountId: bank.id, debitCents: 5_000_000 }, { accountId: await idOf("4990"), creditCents: 5_000_000 }] }, db);
+    const unfiled = await overviewFigures(db, onDay);
+    check("a deposit nobody has categorized is counted, and said to be", unfiled.monthIncomeTotal === 5_102_500 && unfiled.monthUncategorized.in === 5_000_000, unfiled.monthUncategorized);
+    await db.journalEntry.delete({ where: { id: loan.id } });
     const all = await exportReport(db, SLUG, "pnl-compared", { from: new Date(2000, 0, 1), to: march.to, presetId: "all" }).then(() => "", (e: Error) => e.message);
     check("all time is refused in words", /nothing before it/.test(all), all);
   } finally {
