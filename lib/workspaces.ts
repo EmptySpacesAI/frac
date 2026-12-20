@@ -430,7 +430,7 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
     await tx.workspaceSettings.updateMany({ data: { entityType: profile.entityType, industry: profile.industry } });
     const chart = chartFor(profile);
     const existing = new Map(
-      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, _count: { select: { lines: true, rules: true } } } })).map((a) => [a.code, a])
+      (await tx.account.findMany({ select: { id: true, code: true, name: true, type: true, taxLine: true, _count: { select: { lines: true, rules: true, budgets: true } } } })).map((a) => [a.code, a])
     );
     const ours = ourNamesByCode();
     // An owner's transfers book to this type's owner accounts by code. One of
@@ -452,8 +452,9 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
       if (!have || have.name === a.name || have.type !== a.type || !ours.get(a.code)?.has(have.name)) continue;
       const sameRole = SAME_ROLE_CODES.has(a.code);
       // A rule that files to it is use, as a line is: renamed to another
-      // account, it would take that counterparty's next charge with it.
-      if (have._count.lines + have._count.rules > 0 && !sameRole) continue;
+      // account, it would take that counterparty's next charge with it. So is
+      // a budget, which would become another account's.
+      if (have._count.lines + have._count.rules + have._count.budgets > 0 && !sameRole) continue;
       await tx.account.update({
         where: { id: have.id },
         data: {
@@ -478,8 +479,13 @@ export async function setCompanyProfile(db: WorkspaceDb, profile: CompanyProfile
  * statements leave it out only there (lib/balances.ts → CLOSING_ENTRIES), so
  * on the new year it would count, zeroing that year's profit and loss and
  * doubling it in retained earnings without a word.
+ *
+ * A budget (lib/budget.ts) is for a year by name, and each name now covers
+ * other months. Which of the old months a new year should take its amounts
+ * from is the owner's call, so they stay put: `budgets` says whether there are any to look over.
  */
-export async function setFiscalYearStart(db: WorkspaceDb, month: number): Promise<void> {
+export async function setFiscalYearStart(db: WorkspaceDb, month: number): Promise<{ budgets: boolean }> {
+  const budgets = (await db.budgetLine.count({ take: 1 })) > 0;
   await db.$tx(async (tx) => {
     const before = await closingEntryIds(tx);
     await tx.workspaceSettings.updateMany({ data: { fiscalYearStartMonth: month } });
@@ -498,6 +504,7 @@ export async function setFiscalYearStart(db: WorkspaceDb, month: number): Promis
       `The Journal has ${n === 1 ? "a closing entry" : `${n} closing entries`} booked by hand on the current year end (${dates.map((d) => formatDate(d.date)).join(", ")}${n > dates.length ? ", …" : ""}). With another fiscal year ${n === 1 ? "it" : "they"} would count in the reports and close that year twice. Reverse ${n === 1 ? "it" : "them"} in the Journal, then change the fiscal year.`
     );
   });
+  return { budgets };
 }
 
 export async function renameWorkspace(workspaceId: string, rawName: string): Promise<void> {

@@ -1,9 +1,10 @@
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import { fiscalYearLabel, fiscalYearOf } from "@/lib/fiscalYear";
-import { fiscalStartMonth } from "@/lib/settings";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
 import { ACCOUNT_TYPES } from "@/lib/types";
 import { FAR_PAST, toInputDate, type PresetId } from "@/lib/period";
+import { budgetReport, type BudgetFigures } from "@/lib/budget";
+import { fiscalStartMonth } from "@/lib/settings";
 import { taxReport, taxReportNotes } from "@/lib/taxReport";
 import { formatUSD } from "@/lib/money";
 import { changeRatio, profitAndLossCompared } from "@/lib/compare";
@@ -41,6 +42,7 @@ export type ExportReport =
   | "general-ledger"
   | "cash-flow"
   | "tax"
+  | "budget"
   | "journal"
   | "payees";
 
@@ -53,6 +55,7 @@ const EXPORT_REPORTS: ExportReport[] = [
   "general-ledger",
   "cash-flow",
   "tax",
+  "budget",
   "journal",
   "payees",
 ];
@@ -66,6 +69,7 @@ export const EXPORT_LABEL: Record<ExportReport, string> = {
   "general-ledger": "General ledger",
   "cash-flow": "Cash flow",
   tax: "Tax report",
+  budget: "Budget against actual",
   journal: "Journal",
   payees: "Payments by payee",
 };
@@ -179,6 +183,24 @@ async function exportProfitAndLossCompared(db: TenantDb, slug: string, range: Ex
   line("Expense", "", "Total expense", r.totalExpense);
   line("", "", "Net income", r.netIncome);
   return { filename: name(slug, "profit-and-loss-compared", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), csv: toCsv(rows) };
+}
+
+/** Budget beside actual for the month the range ends in, and for its fiscal year through it. */
+async function exportBudget(db: TenantDb, slug: string, range: ExportRange): Promise<ExportFile> {
+  const r = await budgetReport(db, range.to, await fiscalStartMonth(db));
+  const month = toInputDate(r.month.from).slice(0, 7);
+  const year = `${toInputDate(r.yearToDate.from)} to ${toInputDate(r.yearToDate.to)}`;
+  const rows: Cell[][] = [
+    ["Section", "Code", "Account", `${month} budget`, `${month} actual`, "Difference", `${year} budget`, `${year} actual`, "Difference"],
+  ];
+  const line = (section: string, code: string, name: string, v: BudgetFigures) =>
+    rows.push([section, code, name, dollars(v.monthBudget), dollars(v.monthActual), dollars(v.monthActual - v.monthBudget), dollars(v.yearBudget), dollars(v.yearActual), dollars(v.yearActual - v.yearBudget)]);
+  for (const b of r.income) line("Income", b.code, b.name, b);
+  line("Income", "", "Total income", r.totalIncome);
+  for (const b of r.expense) line("Expense", b.code, b.name, b);
+  line("Expense", "", "Total expense", r.totalExpense);
+  line("", "", "Net income", r.net);
+  return { filename: name(slug, "budget", month), csv: toCsv(rows) };
 }
 
 /** The year by tax form line: one row per account, with its line and the line's total, then what a reader has to know. */
@@ -585,6 +607,8 @@ export async function exportReport(
       return exportProfitAndLossByMonth(db, slug, range.from, range.to);
     case "tax":
       return exportTaxReport(db, slug, range);
+    case "budget":
+      return exportBudget(db, slug, range);
     case "pnl-compared":
       return exportProfitAndLossCompared(db, slug, range);
     case "balance-sheet":

@@ -69,6 +69,7 @@ model Account {
   workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lines     JournalLine[]
   rules     CategoryRule[]
+  budgets   BudgetLine[]
 
   @@unique([workspaceId, code])
   // Target of JournalLine's composite foreign key; `id` alone is the PK.
@@ -280,6 +281,26 @@ model CategoryRule {
   @@index([workspaceId, accountId])
 }
 
+// What an income or expense account should come to in a month of a fiscal year
+// (lib/budget.ts). The year is the fiscal year's name: the calendar year it
+// ends in. Always above zero; an account with no budget has no row.
+model BudgetLine {
+  id           String   @id @default(cuid())
+  workspaceId  String   @default(dbgenerated("current_workspace_id()"))
+  year         Int
+  accountId    String
+  monthlyCents BigInt
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // Composite, like CategoryRule's: the account id comes from the browser.
+  account   Account   @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, year, accountId])
+  @@index([workspaceId, accountId])
+}
+
 // A tenant: one company's books. Every ledger row belongs to exactly one.
 // Not itself under RLS — read through the system client (auth, the cron, the
 // ops scripts), always by id or by a membership. See docs/workspaces.md.
@@ -308,6 +329,7 @@ model Workspace {
   entries          JournalEntry[]
   transactions     Transaction[]
   rules            CategoryRule[]
+  budgetLines      BudgetLine[]
   documents        Document[]
   activity         ActivityEvent[]
   documentContents DocumentContent[]

@@ -15,6 +15,7 @@ Which tool:
 - How long the cash lasts at which burn rate, with what-ifs (`one_time_spend`, `monthly_revenue`): `get_runway`.
 - What each contractor or vendor was paid, the starting list for 1099s: `get_payments_by_payee` (defaults to last calendar year; $600 and over is flagged).
 - The year on one page: `get_year_end`.
+- The budget against what happened, for a month and the year through it: `get_budget`.
 - The year by line of the company's tax form, for a preparer: `get_tax_report`. Pass on its `notes`; it adjusts nothing.
 - Every line on one account: `get_account_ledger`.
 - Who changed what: `list_activity`.

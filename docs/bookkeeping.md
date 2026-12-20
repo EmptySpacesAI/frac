@@ -140,6 +140,16 @@ chart from it; `pnpm run verify:company` holds all of it.
   (Schedule C, 1065 and 1120-S for 2026, 1120 for 2025). Edit it on the Chart of
   accounts. A sole-proprietor landlord files Schedule E, which isn't covered: the
   lines shown are Schedule C's.
+- **Budget** (`/reports/budget`, `lib/budget.ts`, `get_budget` / `set_budget`, the `budget`
+  CSV). One amount a month per income or expense account for a fiscal year (`BudgetLine`,
+  named by the year it ends in), the same every month. "Start from last year's actuals"
+  fills the form with each account's average month of the year before, over the whole
+  months of it the books cover. Moving the fiscal year leaves budgets with their year's
+  name, so they cover other months; Settings says so. The report sets a month, and the fiscal year through it, beside the
+  P&L's own actuals; an account with actuals and no budget is still a row, so the actual
+  totals are the P&L's. Last year's, this year's and next year's can be written; the two
+  Uncategorized accounts have none. A closed period doesn't matter to it: a budget is a
+  plan, and moves no booked amount.
 - **Tax report** (`/reports/tax`, `lib/taxReport.ts`, `get_tax_report`, the `tax` CSV and
   the Year-end ZIP). A fiscal year's income and expenses added up by those lines, page 1
   first and then Schedule K. What can't go on a line is listed rather than dropped — an

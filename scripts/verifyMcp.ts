@@ -420,6 +420,22 @@ async function main() {
   const comparedAll = await or.call("get_profit_and_loss", { period: "all", compare: true });
   check("…and all time, which has nothing before it, is refused", !comparedAll.ok, comparedAll);
   const standing = await or.call("get_company_overview");
+  console.log("\n— a budget —");
+  const setOne = await ow.call("set_budget", { lines: [{ account_code: "5100", monthly_amount: 250.5 }, { account_code: "4000", monthly_amount: 1000 }] });
+  check("set_budget writes the current fiscal year's", setOne.ok && setOne.data.accounts_changed === 2, setOne);
+  const sameBudget = await ow.call("set_budget", { lines: [{ account_code: "5100", monthly_amount: 250.5 }] });
+  check("…and again changes nothing", sameBudget.ok && sameBudget.data.accounts_changed === 0, sameBudget);
+  const budgeted = await or.call("get_budget");
+  check(
+    "get_budget has it beside the actuals, net of the two",
+    budgeted.ok && budgeted.data.has_budget === true && budgeted.data.net_income.month.budget === 749.5 &&
+      budgeted.data.expenses.some((r: { code: string; month: { budget: number } }) => r.code === "5100" && r.month.budget === 250.5),
+    budgeted
+  );
+  const onBank = await ow.call("set_budget", { lines: [{ account_code: "1010", monthly_amount: 5 }] });
+  check("a bank account has no budget", !onBank.ok && /neither income nor an expense/.test(onBank.error), onBank);
+  const farYear = await ow.call("set_budget", { year: 2050, lines: [{ account_code: "5100", monthly_amount: 5 }] });
+  check("nor does a year decades out", !farYear.ok, farYear);
   const month = standing.ok ? standing.data.this_month : null;
   check(
     "get_company_overview gives the month's money in, money out and profit as the Overview does",

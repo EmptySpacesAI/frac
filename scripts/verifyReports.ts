@@ -7,8 +7,9 @@
 // CI's `check`. The figures need a local database (CI's db-check has one).
 // Workspaces are deleted afterwards.
 import { changeRatio, comparedAs, comparisonsFor } from "@/lib/compare";
-import { fiscalYearChoice } from "@/lib/fiscalYear";
-import { resolvePeriod, toInputDate } from "@/lib/period";
+import { fiscalYearChoice, fiscalYearDays } from "@/lib/fiscalYear";
+import { budgetBasis, budgetMonth } from "@/lib/budget";
+import { monthKey, resolvePeriod, toInputDate } from "@/lib/period";
 
 let pass = 0;
 let fail = 0;
@@ -54,6 +55,20 @@ function years() {
   check("the last full year unless another the books cover is asked for", c(undefined, "2023-05-01").year === 2025 && c("2024", "2023-05-01").year === 2024 && c("2021", "2023-05-01").year === 2025 && c("2025.5", "2023-05-01").year === 2025);
   check("this year for a company that began in it, and six years at most", c(undefined, "2026-05-01").year === 2026 && c(undefined, "2010-01-01").years.join() === "2026,2025,2024,2023,2022,2021");
   check("a July company is already in fiscal 2027", c(undefined, "2025-08-01", 7).current === 2027 && c(undefined, "2025-08-01", 7).year === 2026);
+}
+
+function months() {
+  console.log("\n— the month a budget is shown for —");
+  const now = new Date(2026, 11, 19);
+  const m = (asked: string | undefined, first: string | null = null) => budgetMonth(asked, now, 1, first ? on(first) : null);
+  check("the current month, unless one in reach is asked for", monthKey(m(undefined).month) === "2026-12" && monthKey(m("2026-03").month) === "2026-03" && monthKey(m("2026-13").month) === "2026-12" && monthKey(m("2031-01").month) === "2026-12");
+  const basis = (first: string, at: Date, year = 2026) => {
+    const b = budgetBasis(fiscalYearDays(year), on(first), at);
+    return b ? `${toInputDate(b.from)}..${toInputDate(b.to)} ${b.months}` : "none";
+  };
+  check("books from February 1, seen in June: February through May is four months", basis("2026-02-01", new Date(2026, 5, 10)) === "2026-02-01..2026-05-31 4", basis("2026-02-01", new Date(2026, 5, 10)));
+  check("a first month begun late is left out, and one whole month is enough", basis("2026-10-20", now) === "2026-11-01..2026-11-30 1" && basis("2026-12-01", now) === "none" && basis("2020-01-01", now, 2025) === "2025-01-01..2025-12-31 12", basis("2026-10-20", now));
+  check("it stops at the end of next year, and at the books' first month", m("2027-12").next === null && m("2025-01").previous === null && monthKey(m("2025-01", "2022-06-03").previous!) === "2024-12" && m("2022-06", "2022-06-03").previous === null);
 }
 
 const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
@@ -162,6 +177,41 @@ async function withDatabase() {
     const charity = await taxReport(db, year.from, year.to);
     check("a nonprofit has no form: grouped by kind, and told why", charity.form === null && charity.noForm === "nonprofit" && charity.netIncome === t.netIncome && charity.lines.every((l) => l.line === null && l.categories.length === 1), charity);
     await db.workspaceSettings.updateMany({ data: { entityType: "SOLE_PROP" } });
+    console.log("\n— database: the budget —");
+    const { budgetAccounts, budgetReport, setBudget } = await import("@/lib/budget");
+    // Seen from June 10, 2026. 2025's books begin on March 5 with one $800 sale: ten months of them.
+    const june = new Date(2026, 5, 10);
+    const accts = await budgetAccounts(db, 2027, 1, june);
+    const acct = (code: string) => accts.find((a) => a.code === code);
+    const sinceFirst = await budgetAccounts(db, 2026, 1, june);
+    check("last year's average is over the whole months the books cover", sinceFirst.find((a) => a.code === "4000")?.lastYearCents === 8_000, sinceFirst.find((a) => a.code === "4000"));
+    check("a year still running is averaged over its whole months alone", acct("4000")?.lastYearCents === 30_000 && acct("5700")?.lastYearCents === 6_000, [acct("4000"), acct("5700")]);
+    check("no budget is offered for what waits for a category, nor for a bank", !acct("6900") && !acct("4990") && !acct("1100"));
+    const [sales, ads, fees] = [await idOf("4000"), await idOf("5700"), await idOf("5900")];
+    const wrote = await setBudget(db, 2026, [{ accountId: sales, monthlyCents: 60_000 }, { accountId: ads, monthlyCents: 20_000 }, { accountId: fees, monthlyCents: 0 }]);
+    check("saving counts what changed: an empty line is none", wrote === 2 && (await setBudget(db, 2026, [{ accountId: sales, monthlyCents: 60_000 }])) === 0, wrote);
+    const b = await budgetReport(db, on("2026-03-15"), 1);
+    const bRow = (code: string) => [...b.income, ...b.expense].find((r) => r.code === code);
+    check("a month beside its budget, and the year through it at three months of it", bRow("5700")?.monthBudget === 20_000 && bRow("5700")?.monthActual === 30_000 && bRow("5700")?.yearBudget === 60_000 && bRow("4000")?.yearActual === 150_000, b);
+    const throughMarch = await profitAndLoss(db, on("2026-01-01"), endOfDay(on("2026-03-31")));
+    check("an unbudgeted account is still a row, so the actuals are the P&L's", bRow("5400")?.yearBudget === 0 && bRow("5400")?.yearActual === 4_000 && b.net.yearActual === throughMarch.netIncome && b.net.yearBudget === 120_000, { net: b.net, pnl: throughMarch.netIncome });
+    const july = await budgetReport(db, on("2026-03-15"), 7);
+    check("a July company's March is nine months into fiscal 2026", july.year === 2026 && july.yearToDate.months === 9 && toInputDate(july.yearToDate.from) === "2025-07-01", july.yearToDate);
+    const refused = await setBudget(db, 2026, [{ accountId: ads, monthlyCents: 1 }, { accountId: bank.id, monthlyCents: 5 }]).then(() => "", (e: Error) => e.message);
+    const kept = await db.budgetLine.findFirst({ where: { accountId: ads } });
+    check("a bank account is refused, and nothing of that save is kept", /neither income nor an expense/.test(refused) && kept?.monthlyCents === 20_000, { refused, kept: kept?.monthlyCents });
+    await Promise.all([1, 2, 3, 4].map((n) => setBudget(db, 2026, [{ accountId: fees, monthlyCents: n * 100 }])));
+    check("four people saving at once leave one line, and no error", (await db.budgetLine.count({ where: { accountId: fees } })) === 1);
+    await setBudget(db, 2026, [{ accountId: fees, monthlyCents: 0 }]);
+    check("zero takes a budget away", (await db.budgetLine.count({ where: { accountId: fees } })) === 0);
+    const old = await db.account.create({ data: { code: "5999", name: "Old program", type: "EXPENSE", normalBalance: "DEBIT" } });
+    await setBudget(db, 2026, [{ accountId: old.id, monthlyCents: 100 }]);
+    await db.account.update({ where: { id: old.id }, data: { isArchived: true } });
+    const raised = await setBudget(db, 2026, [{ accountId: old.id, monthlyCents: 200 }]).then(() => "", (e: Error) => e.message);
+    const offered = (await budgetAccounts(db, 2026, 1, june)).find((a) => a.id === old.id);
+    check("an archived account is offered only to take its budget away", offered?.isArchived === true && /archived/.test(raised) && (await setBudget(db, 2026, [{ accountId: old.id, monthlyCents: 0 }])) === 1 && !(await budgetAccounts(db, 2026, 1, june)).some((a) => a.id === old.id), raised);
+    const budgetCsv = await exportReport(db, SLUG, "budget", march);
+    check("the CSV is the same table", csvLine(budgetCsv.csv, ",5700,").endsWith("200.00,300.00,100.00,600.00,300.00,-300.00"), budgetCsv.csv);
     const all = await exportReport(db, SLUG, "pnl-compared", { from: new Date(2000, 0, 1), to: march.to, presetId: "all" }).then(() => "", (e: Error) => e.message);
     check("all time is refused in words", /nothing before it/.test(all), all);
   } finally {
@@ -172,6 +222,7 @@ async function withDatabase() {
 Promise.resolve()
   .then(comparisons)
   .then(years)
+  .then(months)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

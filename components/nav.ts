@@ -16,6 +16,7 @@ import {
   Waves,
   Rows3,
   Landmark,
+  Target,
   type LucideIcon,
   History,
 } from "lucide-react";
@@ -64,6 +65,12 @@ export const NAV: Array<{ label?: string; items: NavItem[] }> = [
         keywords: ["assets", "liabilities", "equity"],
       },
       { href: "/reports/cash-flow", label: "Cash flow", icon: Waves, keywords: ["cash"] },
+      {
+        href: "/reports/budget",
+        label: "Budget",
+        icon: Target,
+        keywords: ["plan", "budget vs actual", "forecast", "spending limit", "variance"],
+      },
       { href: "/reports/runway", label: "Runway", icon: Hourglass, keywords: ["burn", "months left"] },
       { href: "/reports/trial-balance", label: "Trial balance", icon: Sigma, keywords: ["tb"] },
       { href: "/reports/general-ledger", label: "General ledger", icon: Rows3, keywords: ["gl", "ledger"] },

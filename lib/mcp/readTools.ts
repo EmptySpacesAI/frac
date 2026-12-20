@@ -41,6 +41,7 @@ import { Refused } from "@/lib/result";
 import { BASELINE_LABEL, NO_BANK, runwayFor, runwayScenarios, type Runway } from "@/lib/runway";
 import { monthlyFlow } from "@/lib/timeseries";
 import { formatUSD, toCents } from "@/lib/money";
+import { budgetReport, type BudgetFigures, type BudgetRow } from "@/lib/budget";
 import { taxReport, taxReportNotes } from "@/lib/taxReport";
 import { needsReview, VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import { bankSyncState } from "@/lib/setup";
@@ -690,6 +691,49 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
           .filter((p) => p.totalCents >= FORM_1099_THRESHOLD_CENTS)
           .map((p) => ({ payee: p.payee, total: usd(p.totalCents), payments: p.payments })),
         books_closed_through: lock ? day(lock.through) : null,
+      };
+    }
+  );
+
+  tool(
+    "get_budget",
+    {
+      title: "Budget against actual",
+      status: ["Reading the budget…", "Budget against actual"],
+      description:
+        "What the company planned to earn and spend beside what happened, account by account, for one month and for its " +
+        "fiscal year through that month. Each account has one budget amount a month. `difference` is actual less budget: " +
+        "above zero is good for income and over budget for an expense. The budget is whole months, so for the month in " +
+        "progress (the default) the actuals are expected to be behind. Accounts with actuals and no budget are listed " +
+        "with a budget of 0. set_budget writes one.",
+      input: {
+        month: z
+          .string()
+          .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM.")
+          .optional()
+          .describe("The month, YYYY-MM. Defaults to the current one."),
+      },
+      kind: "read",
+    },
+    async ({ month }) => {
+      const now = await companyNow(db);
+      const fiscalStart = await fiscalStartMonth(db);
+      const r = await budgetReport(db, month ? parseDay(`${month}-01`) : now, fiscalStart);
+      const figures = (v: BudgetFigures) => ({
+        month: { budget: usd(v.monthBudget), actual: usd(v.monthActual), difference: usd(v.monthActual - v.monthBudget) },
+        year_so_far: { budget: usd(v.yearBudget), actual: usd(v.yearActual), difference: usd(v.yearActual - v.yearBudget) },
+      });
+      const row = (b: BudgetRow) => ({ code: b.code, name: b.name, ...figures(b) });
+      return {
+        fiscal_year: r.year,
+        has_budget: r.hasBudget,
+        month: periodOut(r.month),
+        year_so_far: { ...periodOut(r.yearToDate), months: r.yearToDate.months },
+        income: r.income.map(row),
+        total_income: figures(r.totalIncome),
+        expenses: r.expense.map(row),
+        total_expenses: figures(r.totalExpense),
+        net_income: figures(r.net),
       };
     }
   );
