@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { TenantDb } from "@/lib/db";
+import { ACCRUAL_ACCOUNTS, accrualPostings, type Basis } from "@/lib/accrual";
 import { RETAINED_EARNINGS_CODE, signedBalanceCents } from "@/lib/accounts";
 import { RECLASS_PREFIX } from "@/lib/reclassify";
 import { asAccountType, type AccountType } from "@/lib/types";
@@ -95,11 +96,12 @@ export async function accountBalances(
   opts: {
     from?: Date;
     to?: Date;
+    basis?: Basis;
   }
 ): Promise<AccountBalance[]> {
   // One window of windowedBalances: the same aggregate, the same closing-entry
   // rule, the same late-account fill.
-  const { window } = await windowedBalances(db, [{ key: "window", from: opts.from, to: opts.to }]);
+  const { window } = await windowedBalances(db, [{ key: "window", from: opts.from, to: opts.to }], opts.basis);
   return window;
 }
 
@@ -127,10 +129,15 @@ export type BalanceWindow = { key: string; from?: Date; to?: Date };
  * Several date windows over every account in one query — the dashboard wants
  * four, the runway page six, and each used to be a full account scan of its
  * own (M39). Returns, per window key, the same shape as accountBalances.
+ *
+ * On the accrual basis the invoices and bills are added to the same sums
+ * (lib/accrual.ts), with a row for each of the accounts only accrual has. Cash
+ * is the default, and reads nothing of them.
  */
 export async function windowedBalances(
   db: TenantDb,
-  windows: BalanceWindow[]
+  windows: BalanceWindow[],
+  basis: Basis = "cash"
 ): Promise<Record<string, AccountBalance[]>> {
   const out: Record<string, AccountBalance[]> = {};
   if (windows.length === 0) return out;
@@ -159,7 +166,7 @@ export async function windowedBalances(
   // The account list and the sums side by side (R-M66): withSummedAccounts
   // fills in an account the sums name that the list, read first or last,
   // doesn't have.
-  const [listed, rows] = await Promise.all([
+  const [listed, rows, postings] = await Promise.all([
     db.account.findMany({ orderBy: { code: "asc" } }),
     db.$queryRaw<Array<Record<string, bigint | number | string | null>>>`
       SELECT jl."accountId" AS "accountId", ${Prisma.join(cases, ",")}
@@ -168,15 +175,25 @@ export async function windowedBalances(
       WHERE ${STATEMENT_ENTRY_SQL} ${outer}
       GROUP BY jl."accountId"
     `,
+    basis === "accrual" ? accrualPostings(db) : [],
   ]);
   const byAccount = new Map(rows.map((r) => [String(r.accountId), r]));
-  const accounts = await withSummedAccounts(db, listed, [...byAccount.keys()]);
+  const synthetic = new Set<string>(ACCRUAL_ACCOUNTS.map((a) => a.id));
+  const accounts = await withSummedAccounts(db, listed, [...byAccount.keys(), ...new Set(postings.map((p) => p.accountId).filter((id) => !synthetic.has(id)))]);
 
   windows.forEach((w, i) => {
+    const added = new Map<string, { debit: number; credit: number }>();
+    for (const p of postings) {
+      if ((w.from && p.date < w.from) || (w.to && p.date > w.to)) continue;
+      const a = added.get(p.accountId) ?? { debit: 0, credit: 0 };
+      if (p.cents > 0) a.debit += p.cents;
+      else a.credit -= p.cents;
+      added.set(p.accountId, a);
+    }
     out[w.key] = accounts.map((a) => {
       const r = byAccount.get(a.id);
-      const debitCents = Number(r?.[`d${i}`] ?? 0);
-      const creditCents = Number(r?.[`c${i}`] ?? 0);
+      const debitCents = Number(r?.[`d${i}`] ?? 0) + (added.get(a.id)?.debit ?? 0);
+      const creditCents = Number(r?.[`c${i}`] ?? 0) + (added.get(a.id)?.credit ?? 0);
       const t = asAccountType(a.type);
       return {
         id: a.id,
@@ -193,6 +210,20 @@ export async function windowedBalances(
         signedCents: signedBalanceCents(t, debitCents, creditCents),
       };
     });
+    if (basis === "cash") return;
+    for (const s of ACCRUAL_ACCOUNTS) {
+      const { debit, credit } = added.get(s.id) ?? { debit: 0, credit: 0 };
+      // Their rows are one running figure each, not a ledger: what moved in and out again isn't shown.
+      const net = debit - credit;
+      const row: AccountBalance = {
+        id: s.id, code: "", name: s.name, description: null, type: s.type, currency: "USD", isCash: false, isArchived: false, taxLine: null,
+        debitCents: Math.max(net, 0),
+        creditCents: Math.max(-net, 0),
+        signedCents: signedBalanceCents(s.type, debit, credit),
+      };
+      const at = out[w.key].findIndex((b) => b.code > s.at);
+      out[w.key].splice(at < 0 ? out[w.key].length : at, 0, row);
+    }
   });
   return out;
 }

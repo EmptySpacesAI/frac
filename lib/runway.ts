@@ -1,8 +1,11 @@
+import { Prisma } from "@prisma/client";
 import type { TenantDb } from "@/lib/db";
 import { fiscalYearStart } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { windowedBalances, type AccountBalance } from "@/lib/balances";
 import { isCardCode, isCashAccount, isRevenueCode } from "@/lib/accounts";
+import { SPENDS_NOTHING_SQL } from "@/lib/ownEntries";
+import { RECLASS_PREFIX } from "@/lib/reclassify";
 import { BASELINES, type BaselineId } from "@/lib/runwayBaselines";
 
 export { BASELINE_LABEL, isBaselineId, type BaselineId } from "@/lib/runwayBaselines";
@@ -127,6 +130,43 @@ export function expenseCents(balances: AccountBalance[]): number {
   return balances.filter((b) => b.type === "EXPENSE").reduce((s, b) => s + b.signedCents, 0);
 }
 
+/**
+ * What a window's expenses say was spent over what was, for burn to leave out,
+ * and where the books begin. Out go the expenses that took no cash and never
+ * will (SPENDS_NOTHING_SQL). In comes what was paid for goods to sell: they
+ * wait on Inventory, and their cost is an expense the day they sell, but the
+ * money left the day they were bought. Only what a bank row brought there, or a
+ * correction of one, or the reversal of either, so a shop that keeps its stock here is counted by what it
+ * pays for and one whose history was imported by what it sold. Depreciation goes back to
+ * when the asset was bought, which can be years before the first bank line:
+ * counted, it stretched the months burn is divided by.
+ */
+export async function nonCash(
+  db: TenantDb,
+  windows: Array<{ key: string; from: Date; to: Date }>
+): Promise<{ expense: Record<string, number>; booksStart: Date | null }> {
+  const sums = windows.map(
+    (w, i) =>
+      Prisma.sql`COALESCE(SUM((jl."debitCents" - jl."creditCents") * CASE WHEN a."type" = 'EXPENSE' THEN 1 ELSE -1 END) FILTER (WHERE je."date" >= ${w.from} AND je."date" <= ${w.to}), 0)::float8 AS ${Prisma.raw(`w${i}`)}`
+  );
+  const [spent, first] = await Promise.all([
+    db.$queryRaw<Array<Record<string, number>>>`
+      SELECT ${Prisma.join(sums, ", ")}
+      FROM "JournalEntry" je
+      JOIN "JournalLine" jl ON jl."journalEntryId" = je."id"
+      JOIN "Account" a ON a."id" = jl."accountId"
+      WHERE (a."type" = 'EXPENSE' AND ${SPENDS_NOTHING_SQL})
+         OR (a."type" = 'ASSET' AND ${SPENDS_NOTHING_SQL} IS NOT TRUE
+             AND a."id" IN (SELECT "inventoryAccountId" FROM "Item")
+             AND (je."clientReference" LIKE ${`${RECLASS_PREFIX}%`}
+               OR EXISTS (SELECT 1 FROM "Transaction" t WHERE t."journalEntryId" IN (je."id", je."reversesId"))
+               OR EXISTS (SELECT 1 FROM "JournalEntry" c WHERE c."id" = je."reversesId" AND c."clientReference" LIKE ${`${RECLASS_PREFIX}%`})))
+    `,
+    db.$queryRaw<Array<{ date: Date | null }>>`SELECT MIN(je."date") AS "date" FROM "JournalEntry" je WHERE ${SPENDS_NOTHING_SQL} IS NOT TRUE`,
+  ]);
+  return { expense: Object.fromEntries(windows.map((w, i) => [w.key, Number(spent[0]?.[`w${i}`] ?? 0)])), booksStart: first[0]?.date ?? null };
+}
+
 /** Sales in a window: 4000–4099, as the Overview's revenue figure counts it. */
 export function revenueCents(balances: AccountBalance[]): number {
   return balances.filter((b) => b.type === "INCOME" && isRevenueCode(b.code)).reduce((s, b) => s + b.signedCents, 0);
@@ -135,7 +175,8 @@ export function revenueCents(balances: AccountBalance[]): number {
 export type Scenario = {
   id: BaselineId;
   /**
-   * Gross burn: what was spent ÷ the months the books cover. Null under half
+   * Gross burn: what was spent ÷ the months the books cover. Depreciation
+   * isn't spending, and goods for stock are, the day they are bought (nonCash). Null under half
    * a month of history. Income is not netted off: a lumpy customer invoice is
    * already in cash on hand and may not repeat.
    */
@@ -167,11 +208,10 @@ export type RunwayScenarios = {
 export async function runwayScenarios(db: TenantDb, now: Date): Promise<RunwayScenarios> {
   const fiscalStart = await fiscalStartMonth(db);
   const windows = BASELINES.map((id) => ({ key: id, ...baselineWindow(id, now, fiscalStart) }));
-  const [byKey, first] = await Promise.all([
+  const [byKey, { expense: unspent, booksStart }] = await Promise.all([
     windowedBalances(db, [{ key: "all" }, ...windows.map((w) => ({ key: w.key, from: w.from, to: w.to }))]),
-    db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),
+    nonCash(db, windows),
   ]);
-  const booksStart = first?.date ?? null;
   const allBalances = byKey.all;
   const cashOnHand = cashOnHandCents(allBalances);
   const cardOwed = cardOwedCents(allBalances);
@@ -179,7 +219,7 @@ export async function runwayScenarios(db: TenantDb, now: Date): Promise<RunwaySc
   const hasBank = activeBanks(allBalances).length > 0;
   const scenarios = windows.map((w): Scenario => {
     const covered = coveredMonths(w, booksStart);
-    const spent = expenseCents(byKey[w.key]);
+    const spent = expenseCents(byKey[w.key]) - unspent[w.key];
     const burnPerMonth = perMonth(spent, covered);
     const netBurnPerMonth = perMonth(spent - revenueCents(byKey[w.key]), covered);
     return {

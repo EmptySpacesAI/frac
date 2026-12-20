@@ -1,13 +1,23 @@
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import { fiscalYearLabel, fiscalYearOf } from "@/lib/fiscalYear";
-import { fiscalStartMonth } from "@/lib/settings";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/accounts";
 import { ACCOUNT_TYPES } from "@/lib/types";
-import { FAR_PAST, toInputDate } from "@/lib/period";
+import { FAR_PAST, toInputDate, type PresetId } from "@/lib/period";
+import { budgetReport, type BudgetFigures } from "@/lib/budget";
+import { fiscalStartMonth } from "@/lib/settings";
+import { form1099Threshold } from "@/lib/form1099Fields";
+import { taxReport, taxReportNotes } from "@/lib/taxReport";
+import { formatUSD } from "@/lib/money";
+import { changeRatio, profitAndLossCompared } from "@/lib/compare";
 import { sourceLabel } from "@/lib/types";
 import { plainMoney } from "@/lib/currency";
-import { profitAndLossByLabel, type LabelledProfitAndLoss } from "@/lib/labels";
+import { NO_ACCRUAL_BY_LABEL, profitAndLossByLabel, type LabelledProfitAndLoss } from "@/lib/labels";
 import { LABEL_WORDS } from "@/lib/labelKinds";
+import type { Basis } from "@/lib/accrual";
+import { QUANTITY_ONE } from "@/lib/documentMath";
+import { billSettlements, invoiceSettlements, paidByDocument } from "@/lib/settlements";
+import { ASSET_KINDS, assetStandings } from "@/lib/assets";
+import { rateOn, tripCents } from "@/lib/mileageRates";
 import { closingEntryIds, statementEntries } from "@/lib/balances";
 import {
   balanceSheet,
@@ -17,7 +27,6 @@ import {
   profitAndLoss,
   profitAndLossByMonth,
   paymentsByPayee,
-  FORM_1099_THRESHOLD_CENTS,
   trialBalance,
   RETAINED_EARNINGS_CODE,
   type CashFlowSection,
@@ -36,24 +45,34 @@ export type ExportReport =
   | "pnl-by-month"
   | "pnl-by-class"
   | "pnl-by-location"
+  | "pnl-compared"
   | "balance-sheet"
   | "trial-balance"
   | "general-ledger"
   | "cash-flow"
+  | "tax"
+  | "budget"
   | "journal"
-  | "payees";
+  | "payees"
+  | "assets"
+  | "mileage";
 
 const EXPORT_REPORTS: ExportReport[] = [
   "pnl",
   "pnl-by-month",
   "pnl-by-class",
   "pnl-by-location",
+  "pnl-compared",
   "balance-sheet",
   "trial-balance",
   "general-ledger",
   "cash-flow",
+  "tax",
+  "budget",
   "journal",
   "payees",
+  "assets",
+  "mileage",
 ];
 
 export const EXPORT_LABEL: Record<ExportReport, string> = {
@@ -61,15 +80,20 @@ export const EXPORT_LABEL: Record<ExportReport, string> = {
   "pnl-by-month": "Profit & loss by month",
   "pnl-by-class": "Profit & loss by class",
   "pnl-by-location": "Profit & loss by location",
+  "pnl-compared": "Profit & loss compared",
   "balance-sheet": "Balance sheet",
   "trial-balance": "Trial balance",
   "general-ledger": "General ledger",
   "cash-flow": "Cash flow",
+  tax: "Tax report",
+  budget: "Budget against actual",
   journal: "Journal",
   payees: "Payments by payee",
+  assets: "Asset register",
+  mileage: "Mileage log",
 };
 
-/** Balance-sheet reports take one date; the rest take a range. */
+/** Balance-sheet reports take one date; the rest take a range (the asset register reads only its end). */
 export function isAsOfReport(report: ExportReport): boolean {
   return report === "balance-sheet" || report === "trial-balance";
 }
@@ -116,7 +140,7 @@ export function claimExport(
 
 type Cell = string | number | null | undefined;
 
-function dollars(cents: number): string {
+export function dollars(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
@@ -143,8 +167,11 @@ function name(slug: string, report: string, suffix: string): string {
   return `${slug}-${report}-${suffix}.csv`;
 }
 
-async function exportProfitAndLoss(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
-  const r = await profitAndLoss(db, from, to);
+/** The file says which books it is of; plain is cash. */
+const on = (report: string, basis?: Basis) => (basis === "accrual" ? `${report}-accrual` : report);
+
+async function exportProfitAndLoss(db: TenantDb, slug: string, from: Date, to: Date, basis?: Basis): Promise<ExportFile> {
+  const r = await profitAndLoss(db, from, to, basis);
   const rows: Cell[][] = [["Section", "Code", "Account", "Amount"]];
   for (const b of r.income) rows.push(["Income", b.code, b.name, dollars(b.amountCents)]);
   rows.push(["Income", "", "Total income", dollars(r.totalIncome)]);
@@ -152,9 +179,69 @@ async function exportProfitAndLoss(db: TenantDb, slug: string, from: Date, to: D
   rows.push(["Expense", "", "Total expense", dollars(r.totalExpense)]);
   rows.push(["", "", "Net income", dollars(r.netIncome)]);
   return {
-    filename: name(slug, "profit-and-loss", `${toInputDate(from)}-to-${toInputDate(to)}`),
+    filename: name(slug, on("profit-and-loss", basis), `${toInputDate(from)}-to-${toInputDate(to)}`),
     csv: toCsv(rows),
   };
+}
+
+/** A percentage for a spreadsheet: "12.5", or empty where one says nothing (lib/compare.ts → changeRatio). */
+const percent = (now: number, was: number): string => {
+  const r = changeRatio(now, was);
+  return r === null ? "" : (r * 100).toFixed(1);
+};
+
+async function exportProfitAndLossCompared(db: TenantDb, slug: string, range: ExportRange): Promise<ExportFile> {
+  const r = await profitAndLossCompared(db, { from: range.from, to: range.to, presetId: range.presetId ?? "custom" }, range.basis);
+  if (r.comparisons.length === 0) throw new ExportRefused("All time has nothing before it to compare with. Pick a period, then export again.");
+  const days = (s: { from: Date; to: Date }) => `${toInputDate(s.from)} to ${toInputDate(s.to)}`;
+  const rows: Cell[][] = [
+    ["Section", "Code", "Account", days(range), ...r.comparisons.flatMap((c) => [`${c.label} (${days(c.span)})`, "Change", "Change %"])],
+  ];
+  const line = (section: string, code: string, name: string, v: { amountCents: number; was: number[] }) =>
+    rows.push([section, code, name, dollars(v.amountCents), ...v.was.flatMap((w) => [dollars(w), dollars(v.amountCents - w), percent(v.amountCents, w)])]);
+  for (const b of r.income) line("Income", b.code, b.name, b);
+  line("Income", "", "Total income", r.totalIncome);
+  for (const b of r.expense) line("Expense", b.code, b.name, b);
+  line("Expense", "", "Total expense", r.totalExpense);
+  line("", "", "Net income", r.netIncome);
+  return { filename: name(slug, on("profit-and-loss-compared", range.basis), `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), csv: toCsv(rows) };
+}
+
+/** Budget beside actual for the month the range ends in, and for its fiscal year through it. */
+async function exportBudget(db: TenantDb, slug: string, range: ExportRange): Promise<ExportFile> {
+  const r = await budgetReport(db, range.to, await fiscalStartMonth(db));
+  const month = toInputDate(r.month.from).slice(0, 7);
+  const year = `${toInputDate(r.yearToDate.from)} to ${toInputDate(r.yearToDate.to)}`;
+  const rows: Cell[][] = [
+    ["Section", "Code", "Account", `${month} budget`, `${month} actual`, "Difference", `${year} budget`, `${year} actual`, "Difference"],
+  ];
+  const line = (section: string, code: string, name: string, v: BudgetFigures) =>
+    rows.push([section, code, name, dollars(v.monthBudget), dollars(v.monthActual), dollars(v.monthActual - v.monthBudget), dollars(v.yearBudget), dollars(v.yearActual), dollars(v.yearActual - v.yearBudget)]);
+  for (const b of r.income) line("Income", b.code, b.name, b);
+  line("Income", "", "Total income", r.totalIncome);
+  for (const b of r.expense) line("Expense", b.code, b.name, b);
+  line("Expense", "", "Total expense", r.totalExpense);
+  line("", "", "Net income", r.net);
+  return { filename: name(slug, "budget", month), csv: toCsv(rows) };
+}
+
+/** The year by tax form line: one row per account, with its line and the line's total, then what a reader has to know. */
+async function exportTaxReport(db: TenantDb, slug: string, range: ExportRange): Promise<ExportFile> {
+  const r = await taxReport(db, range.from, range.to);
+  const rows: Cell[][] = [["Form", "Line", "Category", "Section", "Code", "Account", "Amount", "Line total"]];
+  const form = r.form?.short ?? "";
+  const section = (kind: "INCOME" | "EXPENSE") => (kind === "INCOME" ? "Income" : "Expense");
+  for (const l of r.lines)
+    for (const c of l.categories)
+      for (const a of c.accounts) rows.push([form, l.line ?? "", c.label, section(l.kind), a.code, a.name, dollars(a.amountCents), dollars(l.amountCents)]);
+  for (const c of r.offForm)
+    for (const a of c.accounts) rows.push([form, "Not on the form", c.label, section(c.kind), a.code, a.name, dollars(a.amountCents), ""]);
+  for (const a of r.unassigned) rows.push([form, "No tax line set", "", section(a.kind), a.code, a.name, dollars(a.amountCents), ""]);
+  rows.push(["", "", "", "", "", "Net income", dollars(r.netIncome), ""]);
+  for (const n of r.notBooked) rows.push([form, n.line, n.label, "Not in the books", "", "", dollars(n.amountCents), ""]);
+  rows.push([]);
+  for (const n of taxReportNotes(r, formatUSD)) rows.push([`Note: ${n}`]);
+  return { filename: name(slug, "tax-report", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), csv: toCsv(rows) };
 }
 
 /** An export that can't be made as asked, and the sentence that says why. */
@@ -165,14 +252,18 @@ export class ExportRefused extends Error {}
 // is more than any spreadsheet wants anyway.
 const MAX_CSV_MONTHS = 600;
 
-async function exportProfitAndLossByMonth(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+async function exportProfitAndLossByMonth(db: TenantDb, slug: string, from: Date, to: Date, basis?: Basis): Promise<ExportFile> {
   // Every month in the period, not the page's last 24 (L65). All time starts
   // at the books' first month rather than two decades of empty columns from
   // FAR_PAST; a period someone picked keeps every month of it.
   let start = from;
   if (from.getTime() <= FAR_PAST.getTime()) {
-    const first = await db.journalEntry.findFirst({ where: { date: { gte: from, lte: to } }, orderBy: { date: "asc" }, select: { date: true } });
-    if (first) start = first.date;
+    const within = { where: { date: { gte: from, lte: to } }, orderBy: { date: "asc" as const }, select: { date: true } };
+    const firsts = [await db.journalEntry.findFirst(within)];
+    // On accrual an invoice or a bill can come before the first entry.
+    if (basis === "accrual") firsts.push(await db.invoice.findFirst(within), await db.bill.findFirst(within));
+    const days = firsts.flatMap((f) => (f ? [f.date.getTime()] : []));
+    if (days.length) start = new Date(Math.min(...days));
   }
   const months = (to.getFullYear() - start.getFullYear()) * 12 + to.getMonth() - start.getMonth() + 1;
   if (months > MAX_CSV_MONTHS) {
@@ -180,14 +271,15 @@ async function exportProfitAndLossByMonth(db: TenantDb, slug: string, from: Date
       `That period is ${months.toLocaleString("en-US")} months, and the P&L by month takes ${MAX_CSV_MONTHS} at most — a column each. Pick a shorter period.`
     );
   }
-  const r = await profitAndLossByMonth(db, start, to, Infinity);
+  const r = await profitAndLossByMonth(db, start, to, Infinity, basis);
   return {
-    filename: name(slug, "profit-and-loss-by-month", `${toInputDate(r.months[0] ?? from)}-to-${toInputDate(to)}`),
+    filename: name(slug, on("profit-and-loss-by-month", basis), `${toInputDate(r.months[0] ?? from)}-to-${toInputDate(to)}`),
     csv: toCsv(columnRows(r.months.map((m) => toInputDate(m).slice(0, 7)), r)),
   };
 }
 
-async function exportProfitAndLossByLabel(db: TenantDb, slug: string, from: Date, to: Date, kind: "CLASS" | "LOCATION"): Promise<ExportFile> {
+async function exportProfitAndLossByLabel(db: TenantDb, slug: string, { from, to, basis }: ExportRange, kind: "CLASS" | "LOCATION"): Promise<ExportFile> {
+  if (basis === "accrual") throw new ExportRefused(NO_ACCRUAL_BY_LABEL);
   const r = await profitAndLossByLabel(db, from, to, kind);
   return {
     filename: name(slug, `profit-and-loss-by-${LABEL_WORDS[kind].one}`, `${toInputDate(from)}-to-${toInputDate(to)}`),
@@ -209,15 +301,82 @@ function columnRows(head: string[], r: Pick<LabelledProfitAndLoss, "income" | "e
 
 async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
   const r = await paymentsByPayee(db, from, to);
-  const rows: Cell[][] = [["Payee", "Example description", "Accounts", "Payments", "Total", "Over $600"]];
+  // The threshold is a calendar year's, so it says something only of one.
+  const threshold = from.getFullYear() === to.getFullYear() ? form1099Threshold(to.getFullYear()).cents : null;
+  const rows: Cell[][] = [["Payee", "Example description", "Accounts", "Payments", "Total"]];
+  if (threshold !== null) rows[0].push(`$${(threshold / 100).toLocaleString("en-US")} or more`);
   for (const p of r) {
-    rows.push([p.payee, p.example, p.codes.join(" "), p.payments, dollars(p.totalCents), p.totalCents >= FORM_1099_THRESHOLD_CENTS ? "yes" : ""]);
+    const row: Cell[] = [p.payee, p.example, p.codes.join(" "), p.payments, dollars(p.totalCents)];
+    if (threshold !== null) row.push(p.totalCents >= threshold ? "yes" : "");
+    rows.push(row);
   }
   return { filename: name(slug, "payments-by-payee", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
 }
 
-async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
-  const [r, fiscalStart] = await Promise.all([balanceSheet(db, asOf), fiscalStartMonth(db)]);
+// What a tax preparer fills Form 4562 from: cost, date and what was sold when.
+// The depreciation is the books' own, straight-line, and the column says so.
+async function exportAssets(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
+  const optional = (cents: number | null) => (cents === null ? "" : dollars(cents));
+  const rows: Cell[][] = [
+    [
+      "Asset",
+      "Kind",
+      "In service",
+      "Cost",
+      "Life in months",
+      "Worth at the end",
+      "Taken before these books",
+      "Book depreciation to date (straight-line)",
+      "Book value",
+      "Disposed of",
+      "Proceeds",
+      "Gain or loss",
+      "Account",
+    ],
+  ];
+  for (const { asset: a, ...s } of await assetStandings(db, asOf)) {
+    rows.push([
+      a.name,
+      ASSET_KINDS[a.kind],
+      toInputDate(a.inServiceOn),
+      dollars(a.costCents),
+      a.lifeMonths ?? "",
+      dollars(a.salvageCents),
+      dollars(a.openingDepreciationCents),
+      dollars(s.accumulatedCents),
+      dollars(s.bookValueCents),
+      a.disposedOn ? toInputDate(a.disposedOn) : "",
+      optional(a.proceedsCents),
+      optional(s.gainCents),
+      `${a.assetAccount.code} ${a.assetAccount.name}`,
+    ]);
+  }
+  return { filename: name(slug, "asset-register", toInputDate(asOf)), csv: toCsv(rows) };
+}
+
+// The record the IRS asks for: when, where, how far and what for.
+async function exportMileage(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  const trips = await db.mileageTrip.findMany({ where: { date: { gte: from, lte: to } }, orderBy: [{ date: "asc" }, { id: "asc" }] });
+  const rows: Cell[][] = [["Date", "Purpose", "From", "To", "Miles", "Cents a mile", "Amount", "Booked"]];
+  for (const t of trips) {
+    const rate = rateOn(t.date);
+    const cents = tripCents(t);
+    rows.push([
+      toInputDate(t.date),
+      t.purpose,
+      t.fromPlace,
+      t.toPlace,
+      (t.milesTenths / 10).toFixed(1),
+      rate ? (rate.tenthCents / 10).toFixed(1) : "",
+      cents === null ? "" : dollars(cents),
+      t.journalEntryId ? "yes" : "no",
+    ]);
+  }
+  return { filename: name(slug, "mileage", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
+}
+
+async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date, basis?: Basis): Promise<ExportFile> {
+  const [r, fiscalStart] = await Promise.all([balanceSheet(db, asOf, basis), fiscalStartMonth(db)]);
   const year = fiscalYearOf(asOf, fiscalStart);
   const rows: Cell[][] = [["Section", "Code", "Account", "Amount"]];
   for (const b of r.assets) rows.push(["Assets", b.code, b.name, dollars(b.amountCents)]);
@@ -233,11 +392,11 @@ async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date): Promi
   rows.push(["Equity", "", "Total equity", dollars(r.totalEquity)]);
   rows.push(["", "", "Total liabilities and equity", dollars(r.totalLiabilitiesAndEquity)]);
   if (r.fxNote) rows.push(["Note", "", r.fxNote, ""]);
-  return { filename: name(slug, "balance-sheet", `as-of-${toInputDate(asOf)}`), csv: toCsv(rows) };
+  return { filename: name(slug, on("balance-sheet", basis), `as-of-${toInputDate(asOf)}`), csv: toCsv(rows) };
 }
 
-async function exportTrialBalance(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
-  const r = await trialBalance(db, asOf);
+async function exportTrialBalance(db: TenantDb, slug: string, asOf: Date, basis?: Basis): Promise<ExportFile> {
+  const r = await trialBalance(db, asOf, basis);
   const rows: Cell[][] = [["Code", "Account", "Type", "Debit", "Credit"]];
   for (const s of r.sections) {
     for (const b of s.rows) {
@@ -251,7 +410,7 @@ async function exportTrialBalance(db: TenantDb, slug: string, asOf: Date): Promi
     }
   }
   rows.push(["", "Totals", "", dollars(r.totalDebit), dollars(r.totalCredit)]);
-  return { filename: name(slug, "trial-balance", `as-of-${toInputDate(asOf)}`), csv: toCsv(rows) };
+  return { filename: name(slug, on("trial-balance", basis), `as-of-${toInputDate(asOf)}`), csv: toCsv(rows) };
 }
 
 /**
@@ -540,25 +699,90 @@ async function exportJournal(db: TenantDb, slug: string, from: Date, to: Date): 
   return { filename: name(slug, "journal", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: await collect(journalCsv(db, from, to)) };
 }
 
+/**
+ * The invoices and the bills dated in a range, one row a line, for the year-end
+ * download: nothing else the company takes away with it has them. None, no file.
+ */
+export async function documentRegisters(db: TenantDb, slug: string, range: { from: Date; to: Date }): Promise<ExportFile[]> {
+  const date = { gte: range.from, lte: range.to };
+  const order = [{ date: "asc" as const }, { createdAt: "asc" as const }];
+  const account = { select: { code: true, name: true } };
+  const [invoices, bills] = await Promise.all([
+    db.invoice.findMany({
+      where: { date, status: { not: "DRAFT" } },
+      orderBy: order,
+      select: {
+        id: true, number: true, status: true, date: true, dueDate: true, billToName: true, totalCents: true, taxCents: true, customer: { select: { name: true } }, taxAccount: account,
+        lines: { orderBy: { position: "asc" }, select: { description: true, quantityMilli: true, unitPriceCents: true, amountCents: true, account } },
+      },
+    }),
+    db.bill.findMany({
+      where: { date },
+      orderBy: order,
+      select: { id: true, vendorName: true, number: true, status: true, date: true, dueDate: true, totalCents: true, lines: { orderBy: { position: "asc" }, select: { description: true, amountCents: true, account } } },
+    }),
+  ]);
+  const [paidIn, paidOut] = [paidByDocument(await invoiceSettlements(db, invoices.map((i) => i.id))), paidByDocument(await billSettlements(db, bills.map((b) => b.id)))];
+  const period = `${toInputDate(range.from)}-to-${toInputDate(range.to)}`;
+  const out: ExportFile[] = [];
+  // What the document comes to is on its first line alone, so a column adds up.
+  if (invoices.length) {
+    const rows: Cell[][] = [["Number", "Customer", "Dated", "Due", "Status", "Total", "Paid", "Description", "Quantity", "Price", "Amount", "Code", "Account"]];
+    for (const i of invoices) {
+      const lines = [
+        ...i.lines.map((l): Cell[] => [l.description, l.quantityMilli / QUANTITY_ONE, dollars(l.unitPriceCents), dollars(l.amountCents), l.account.code, l.account.name]),
+        ...(i.taxCents > 0 ? [["Sales tax", "", "", dollars(i.taxCents), i.taxAccount?.code ?? "", i.taxAccount?.name ?? ""] as Cell[]] : []),
+      ];
+      lines.forEach((l, n) =>
+        rows.push([i.number ?? "", i.billToName ?? i.customer.name, toInputDate(i.date), toInputDate(i.dueDate), i.status.toLowerCase(), n ? "" : dollars(i.totalCents), n ? "" : dollars(paidIn.get(i.id) ?? 0), ...l])
+      );
+    }
+    out.push({ filename: name(slug, "invoices", period), csv: toCsv(rows) });
+  }
+  if (bills.length) {
+    const rows: Cell[][] = [["Vendor", "Number", "Dated", "Due", "Status", "Total", "Paid", "Description", "Amount", "Code", "Account"]];
+    for (const b of bills) {
+      b.lines.forEach((l, n) =>
+        rows.push([b.vendorName, b.number ?? "", toInputDate(b.date), toInputDate(b.dueDate), b.status.toLowerCase(), n ? "" : dollars(b.totalCents), n ? "" : dollars(paidOut.get(b.id) ?? 0), l.description ?? "", dollars(l.amountCents), l.account.code, l.account.name])
+      );
+    }
+    out.push({ filename: name(slug, "bills", period), csv: toCsv(rows) });
+  }
+  return out;
+}
+
+/**
+ * The days a report covers. `presetId`: the preset they came from, which
+ * decides what a comparison sets them beside (lib/compare.ts). `basis` is for
+ * the P&L, balance sheet and trial balance; the rest are the cash books whatever it says.
+ */
+export type ExportRange = { from: Date; to: Date; presetId?: PresetId | null; basis?: Basis };
+
 export async function exportReport(
   db: TenantDb,
   slug: string,
   report: ExportReport,
-  range: { from: Date; to: Date }
+  range: ExportRange
 ): Promise<ExportFile> {
   switch (report) {
     case "pnl":
-      return exportProfitAndLoss(db, slug, range.from, range.to);
+      return exportProfitAndLoss(db, slug, range.from, range.to, range.basis);
     case "pnl-by-month":
-      return exportProfitAndLossByMonth(db, slug, range.from, range.to);
+      return exportProfitAndLossByMonth(db, slug, range.from, range.to, range.basis);
+    case "tax":
+      return exportTaxReport(db, slug, range);
+    case "budget":
+      return exportBudget(db, slug, range);
+    case "pnl-compared":
+      return exportProfitAndLossCompared(db, slug, range);
     case "pnl-by-class":
-      return exportProfitAndLossByLabel(db, slug, range.from, range.to, "CLASS");
+      return exportProfitAndLossByLabel(db, slug, range, "CLASS");
     case "pnl-by-location":
-      return exportProfitAndLossByLabel(db, slug, range.from, range.to, "LOCATION");
+      return exportProfitAndLossByLabel(db, slug, range, "LOCATION");
     case "balance-sheet":
-      return exportBalanceSheet(db, slug, range.to);
+      return exportBalanceSheet(db, slug, range.to, range.basis);
     case "trial-balance":
-      return exportTrialBalance(db, slug, range.to);
+      return exportTrialBalance(db, slug, range.to, range.basis);
     case "general-ledger":
       return exportGeneralLedger(db, slug, range.from, range.to);
     case "cash-flow":
@@ -567,5 +791,9 @@ export async function exportReport(
       return exportJournal(db, slug, range.from, range.to);
     case "payees":
       return exportPayees(db, slug, range.from, range.to);
+    case "assets":
+      return exportAssets(db, slug, range.to);
+    case "mileage":
+      return exportMileage(db, slug, range.from, range.to);
   }
 }

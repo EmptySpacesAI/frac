@@ -21,6 +21,7 @@ import { SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
 import { updateWorkspaceSettings } from "@/lib/settings";
 import { TIME_ZONES } from "@/lib/period";
 import { noteWeb } from "@/lib/activity";
+import { aiConfigured } from "@/lib/ai/config";
 
 // Form action for the sidebar's workspace switcher. Only a workspace the user
 // is a member of is accepted; anything else is ignored rather than trusted.
@@ -35,12 +36,12 @@ export async function switchWorkspace(formData: FormData): Promise<void> {
 
 /**
  * The page to land on in the other company: the same section, without what
- * names a row of the first one — /accounts/<id> or ?account=<id> would be a
+ * names a row of the first one — /accounts/<id>, /loans/<id>, /assets/<id> or ?account=<id> would be a
  * not-found or an empty list there (A6-35). Period and view filters stay.
  */
 function withoutEntities(next: string): string {
   const url = new URL(next, "http://x");
-  const path = url.pathname.replace(/^\/accounts\/[^/]+$/, "/accounts");
+  const path = url.pathname.replace(/^\/(accounts|loans|assets)\/[^/]+$/, "/$1");
   url.searchParams.delete("account");
   url.searchParams.delete("page");
   const q = url.searchParams.toString();
@@ -119,8 +120,9 @@ export async function setFiscalYear(
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 12) {
     return { ok: false, error: "Pick a month from the list." };
   }
+  let budgets: boolean;
   try {
-    await setFiscalYearStart(ws.ctx.db, raw);
+    ({ budgets } = await setFiscalYearStart(ws.ctx.db, raw));
   } catch (e) {
     if (e instanceof Refused) return { ok: false, error: e.message };
     throw e;
@@ -129,7 +131,7 @@ export async function setFiscalYear(
   await noteWeb(ws.ctx, "Changed the fiscal year", `Starts in ${month}`);
   revalidateBooks();
   revalidatePath("/", "layout");
-  return { ok: true, message: `The fiscal year now starts on ${month} 1.` };
+  return { ok: true, message: `The fiscal year now starts on ${month} 1.${budgets ? " Your budgets stay with their year, which now covers other months: look them over." : ""}` };
 }
 
 /**
@@ -157,6 +159,24 @@ export async function setBusinessType(
   revalidatePath("/", "layout");
   const changes = [added ? `${added} account${added === 1 ? "" : "s"} added` : "", renamed ? `${renamed} renamed` : ""].filter(Boolean).join(", ");
   return { ok: true, message: `${profileLabel(profile.data)}. ${changes ? `${changes[0].toUpperCase()}${changes.slice(1)} on the chart.` : "The chart already had its accounts."}` };
+}
+
+/**
+ * Turns the AI features on or off for the company (Settings, which says what
+ * is sent to Anthropic). Owners only: it is the company's data that goes.
+ */
+export async function setAiEnabled(
+  workspaceId: string,
+  on: unknown
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const ws = await requireRenderedOwner(workspaceId, "Only an owner can turn AI on or off.");
+  if (!ws.ok) return ws;
+  if (typeof on !== "boolean") return { ok: false, error: "Turn it on or off." };
+  if (on && !aiConfigured()) return { ok: false, error: "AI isn't set up on this server." };
+  await updateWorkspaceSettings(ws.ctx.db, { aiEnabled: on });
+  await noteWeb(ws.ctx, on ? "Turned AI on" : "Turned AI off", on ? "Anthropic is sent what a question or a suggestion needs" : "Nothing more is sent to Anthropic");
+  revalidatePath("/", "layout");
+  return { ok: true, message: on ? "AI is on." : "AI is off. Nothing more is sent to Anthropic." };
 }
 
 /**

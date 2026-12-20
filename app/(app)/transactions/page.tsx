@@ -44,6 +44,9 @@ import { SelectAll, SelectionProvider, type Tickable } from "./Selection";
 import LabelFilters from "./LabelFilters";
 import { labelFilter, listLabels } from "@/lib/labels";
 import { NO_LABEL, type LabelOption } from "@/lib/labelKinds";
+import { aiOn } from "@/lib/ai/config";
+import { payeesToAsk, storedSuggestions, suggestionFor } from "@/lib/ai/suggest";
+import SuggestButton from "./SuggestButton";
 import { parseMoneyInput } from "@/lib/money";
 import { pageParam, single } from "@/lib/searchParams";
 import { likeText } from "@/lib/search";
@@ -98,7 +101,7 @@ type SP = Promise<{
 type LabelParams = { class?: string; location?: string; tag?: string };
 
 export default async function TransactionsPage({ searchParams }: { searchParams: SP }) {
-  const { db } = await requireWorkspace();
+  const { db, role, workspace } = await requireWorkspace();
   const sp = single(await searchParams);
   const query = sp.q?.trim() || undefined;
   const page = pageParam(sp.page);
@@ -108,12 +111,14 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   // among them. The idle check takes the same account list rather than
   // reading it again: one read, awaited by both.
   const accountsRead = Promise.resolve(db.account.findMany({ where: { isArchived: false }, orderBy: { code: "asc" } }));
-  const [now, allAccounts, idle, lockedThrough, labels] = await Promise.all([
+  const [now, allAccounts, idle, lockedThrough, labels, ai] = await Promise.all([
     companyNow(db),
     accountsRead,
     idleFeedAccountIds(db, accountsRead),
     booksLockedThrough(db, { view: true }),
     listLabels(db, { archived: true }),
+    // A viewer, the demo's visitor included, could accept no suggestion.
+    role !== "VIEWER" && aiOn(db),
   ]);
   // Default to "all" — daily workflow wants every historical entry visible
   // until the user actively narrows down. Reports default to YTD instead.
@@ -147,6 +152,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
       page={page}
       status={status}
       lockedThrough={lockedThrough}
+      ai={ai ? workspace.id : null}
     />
   );
 }
@@ -176,6 +182,7 @@ async function TransactionsView({
   page,
   status,
   lockedThrough,
+  ai,
 }: {
   db: WorkspaceDb;
   labels: LabelOption[];
@@ -187,6 +194,8 @@ async function TransactionsView({
   page: number;
   status: Status | null;
   lockedThrough: Date | null;
+  /** The company's id where suggestions may be asked for and accepted, else null. */
+  ai: string | null;
 }) {
   const baseFilter: Prisma.TransactionWhereInput = {
     date: { gte: period.from, lte: period.to },
@@ -243,7 +252,7 @@ async function TransactionsView({
     AND: [baseFilter, search, s ? view[s] : {}],
   });
   const where = filtered(status);
-  const [[all, review, moneyInCount, out, pending], rows, untransacted, knowledge, twins] = await Promise.all([
+  const [[all, review, moneyInCount, out, pending], rows, untransacted, knowledge, twins, suggested, toAsk] = await Promise.all([
     Promise.all([null, "review", "in", "out", "pending"].map((s) => db.transaction.count({ where: filtered(s as Status | null) }))),
     db.transaction.findMany({
       where,
@@ -305,6 +314,10 @@ async function TransactionsView({
     // Hand-added rows the feed has since imported too (S95): only this
     // period's can be on the page.
     manualTwins(db, period),
+    ai ? storedSuggestions(db) : new Map(),
+    // Only To review offers the button that asks, and only whole: it asks about
+    // the newest payees, which a search or a month might not be showing.
+    ai && status === "review" && !q && !account && period.presetId === "all" ? payeesToAsk(db).then((p) => p.length) : 0,
   ]);
   const counts: Record<Status | "all", number> = { all, review, in: moneyInCount, out, pending };
   const total = counts[status ?? "all"];
@@ -435,6 +448,7 @@ async function TransactionsView({
         })}
       </nav>
 
+      {ai && toAsk > 0 && transactions.length > 0 && <SuggestButton workspaceId={ai} payees={toAsk} />}
       {transactions.length === 0 ? (
         <NoTransactions
           q={q}
@@ -485,6 +499,7 @@ async function TransactionsView({
                     viewAccountId={account?.id}
                     why={whyCategorized(t, knowledge, mercuryCategory.get(t.id))}
                     hasBankTwin={twins.has(t.id)}
+                    suggestion={suggestionFor(t, suggested)}
                     reclassifiedTo={toReclassOption(t.journalEntry?.lines.map((l) => reclassified.get(l.id)).find(Boolean))}
                   />
                 ))}

@@ -256,6 +256,10 @@ export function labelFilter(f: { classId?: string; locationId?: string; tagId?: 
   };
 }
 
+/** Why there is no such report: for a download and an assistant; the page says it with a link. */
+export const NO_ACCRUAL_BY_LABEL =
+  "Classes and locations are set on transactions, and an accrual profit & loss is made of invoices and bills, which have neither. Ask for it on the cash basis.";
+
 // ── The P&L by class or by location ─────────────────────────────────────────
 
 export type LabelledProfitAndLoss = {
@@ -264,8 +268,8 @@ export type LabelledProfitAndLoss = {
   income: ColumnRow[];
   expense: ColumnRow[];
   totals: { income: number[]; expense: number[]; net: number[] };
-  /** Of the Unassigned column's net income, what no transaction is behind: entries written by hand. */
-  byHandCents: number;
+  /** Of the Unassigned column's net income, what no transaction is behind: entries written by hand, depreciation, mileage. */
+  noTransactionCents: number;
 };
 
 /**
@@ -276,8 +280,12 @@ export type LabelledProfitAndLoss = {
  * The label is the transaction's, so an entry has the one of the transaction it
  * books. A reversal, and a correcting entry that reclassifies a closed line,
  * have no transaction of their own and go with the one they correct, or a
- * reversed sale would stay in Retail and come off Unassigned. An entry written
- * by hand has none at all: it is Unassigned, and the report says how much.
+ * reversed sale would stay in Retail and come off Unassigned. An entry with
+ * none at all (written by hand, depreciation, mileage, stock going out) is
+ * Unassigned, and the report says how much.
+ *
+ * Cash basis: on accrual the figures come from invoices and bills, which have
+ * no class.
  */
 export async function profitAndLossByLabel(
   db: TenantDb,
@@ -287,8 +295,8 @@ export async function profitAndLossByLabel(
 ): Promise<LabelledProfitAndLoss> {
   const column = Prisma.raw(kind === "CLASS" ? `t."classId"` : `t."locationId"`);
   const { rows, accounts, labels } = await onOneSnapshot(db, async (tx) => ({
-    rows: await tx.$queryRaw<Array<{ accountId: string; labelId: string | null; byHand: boolean; debit: bigint; credit: bigint }>>`
-      SELECT jl."accountId", ${column} AS "labelId", t."id" IS NULL AS "byHand",
+    rows: await tx.$queryRaw<Array<{ accountId: string; labelId: string | null; noTransaction: boolean; debit: bigint; credit: bigint }>>`
+      SELECT jl."accountId", ${column} AS "labelId", t."id" IS NULL AS "noTransaction",
              SUM(jl."debitCents") AS debit, SUM(jl."creditCents") AS credit
       FROM "JournalLine" jl
       JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
@@ -313,7 +321,7 @@ export async function profitAndLossByLabel(
     { id: null, name: "Unassigned" },
   ];
   const at = new Map(columns.map((c, i) => [c.id, i]));
-  let byHandCents = 0;
+  let noTransactionCents = 0;
   const section = (type: "INCOME" | "EXPENSE"): ColumnRow[] =>
     accounts
       .filter((a) => a.type === type)
@@ -324,7 +332,7 @@ export async function profitAndLossByLabel(
           if (r.accountId !== a.id) continue;
           const cents = signedBalanceCents(type, Number(r.debit), Number(r.credit));
           amounts[at.get(r.labelId) ?? columns.length - 1] += cents;
-          if (r.byHand) byHandCents += type === "INCOME" ? cents : -cents;
+          if (r.noTransaction) noTransactionCents += type === "INCOME" ? cents : -cents;
         }
         return { id: a.id, code: a.code, name: a.name, amounts, total: amounts.reduce((s, x) => s + x, 0) };
       })
@@ -333,5 +341,5 @@ export async function profitAndLossByLabel(
   const expense = section("EXPENSE");
   const sum = (rs: ColumnRow[]) => columns.map((_, i) => rs.reduce((s, r) => s + r.amounts[i], 0));
   const totals = { income: sum(income), expense: sum(expense) };
-  return { columns, income, expense, totals: { ...totals, net: totals.income.map((v, i) => v - totals.expense[i]) }, byHandCents };
+  return { columns, income, expense, totals: { ...totals, net: totals.income.map((v, i) => v - totals.expense[i]) }, noTransactionCents };
 }

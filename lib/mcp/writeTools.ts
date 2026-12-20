@@ -8,6 +8,9 @@ import {
   restoreAccount,
   updateAccount,
 } from "@/lib/accountEdits";
+import { budgetYears, MAX_MONTHLY_CENTS, setBudget } from "@/lib/budget";
+import { companyNow } from "@/lib/companyClock";
+import { fiscalStartMonth } from "@/lib/settings";
 import { forgetRule } from "@/lib/categorize/rules";
 import { attachDocument, removeDocument } from "@/lib/documents";
 import { deleteEntry, editEntryMemo, reclassifyLine, recategorizeLine, reverseEntry, splitTransaction } from "@/lib/journalEdits";
@@ -968,6 +971,58 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         (parsed.data.bank_account === undefined || existing.type !== "ASSET" || parsed.data.bank_account === existing.isCash) &&
         (parsed.data.tax_line === undefined || parsed.data.tax_line === existing.taxLine);
       return same ? unchanged(out) : out;
+    }
+  );
+
+  tool(
+    "set_budget",
+    {
+      title: "Set the budget",
+      status: ["Writing the budget…", "Budget saved"],
+      description:
+        "Sets what income and expense accounts should come to each month of a fiscal year: one amount per account, the " +
+        "same every month (a yearly bill is its amount divided by twelve). Only the accounts you list change; 0 takes an " +
+        "account's budget away. No transaction is touched. Look at get_budget and last year's get_profit_and_loss first, " +
+        "and have the person agree the figures.",
+      input: {
+        year: z
+          .number()
+          .int()
+          .min(2000)
+          .max(2100)
+          .optional()
+          .describe("The fiscal year, named for the calendar year it ends in. Last year, this one (the default) or the next."),
+        lines: z
+          .array(
+            z.object({
+              account_code: AccountCode,
+              monthly_amount: z
+                .number()
+                .min(0)
+                .max(MAX_MONTHLY_CENTS / 100)
+                .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, "Use at most two decimal places.")
+                .describe("US dollars a month. 0 removes the budget."),
+            })
+          )
+          .min(1)
+          .max(200),
+      },
+      kind: "write",
+      destructive: true,
+      idempotent: true,
+    },
+    async ({ year, lines }) => {
+      const years = budgetYears(await companyNow(db), await fiscalStartMonth(db));
+      const y = year ?? years[1];
+      if (!years.includes(y)) throw new Refused(`A budget can be written for ${years[2]}, ${years[1]} or ${years[0]}.`);
+      const accounts = await accountsByCode(db, lines.map((l) => l.account_code));
+      const changed = await setBudget(
+        db,
+        y,
+        lines.map((l) => ({ accountId: accounts(l.account_code).id, monthlyCents: toCents(l.monthly_amount) }))
+      );
+      const out = { fiscal_year: y, accounts_changed: changed };
+      return changed === 0 ? unchanged(out) : out;
     }
   );
 

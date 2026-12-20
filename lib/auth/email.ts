@@ -51,7 +51,7 @@ export function askerOf(request: Pick<Request, "headers"> | undefined): string |
 }
 
 /** The inbox an address delivers to, as far as counting goes. */
-function inbox(address: string): string {
+export function inbox(address: string): string {
   const at = address.lastIndexOf("@");
   const domain = address.slice(at + 1).toLowerCase();
   let local = address.slice(0, at).toLowerCase().split("+")[0];
@@ -84,7 +84,7 @@ function refund(address: string): void {
   all.refund(ALL);
 }
 
-type Email = { to: string; subject: string; lines: string[]; url: string; action: string };
+type Email = { to: string; subject: string; lines: string[]; url: string; action: string; replyTo?: string };
 
 // Not awaited by the caller's response: the answer is "check your email"
 // whether or not the address has an account, and a Resend round trip for only
@@ -99,7 +99,7 @@ function send(to: string, email: Email | Promise<Email | null>): void {
     });
 }
 
-async function deliver({ to, subject, lines, url, action }: Email): Promise<void> {
+export async function deliver({ to, subject, lines, url, action, replyTo }: Email): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     if (process.env.NODE_ENV === "production") throw new Error("RESEND_API_KEY is not set: sign-in emails can't be sent.");
@@ -116,6 +116,7 @@ async function deliver({ to, subject, lines, url, action }: Email): Promise<void
     body: JSON.stringify({
       from: FROM,
       to: [to],
+      ...(replyTo ? { reply_to: replyTo } : {}),
       subject,
       text: [lines[0], "", url, "", ...lines.slice(1)].join("\n"),
       html:

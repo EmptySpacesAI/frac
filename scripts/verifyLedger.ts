@@ -1366,7 +1366,7 @@ async function main() {
     JSON.stringify(payeesAfter)
   );
   const payeeCsv = await exportReport(db, SLUG, "payees", { from: new Date(2024, 0, 1), to: endOfDay(new Date(2024, 11, 31)) });
-  check("…and exports, flagging the $600+", /ach jane doe,ACH JANE DOE 0412,5300,2,750\.00,yes/.test(payeeCsv.csv), payeeCsv.csv);
+  check("…and exports, flagging 2024's $600 or more", /ach jane doe,ACH JANE DOE 0412,5300,2,750\.00,yes/.test(payeeCsv.csv), payeeCsv.csv);
   // Filed wrong in a closed year and reclassified: the correction counts under
   // the payee, not its "Reclassified: …" memo, and in the year of the payment
   // it moves, not the year it was booked — and so does its reversal

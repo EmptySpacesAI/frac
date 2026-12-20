@@ -7,7 +7,9 @@ import ReportIntro from "@/components/ReportIntro";
 import AsOfPicker from "@/components/AsOfPicker";
 import StatCard from "@/components/StatCard";
 import ReportSection from "@/components/ReportSection";
-import ExportButton from "@/components/ExportButton";
+import ExportButton, { PdfButton } from "@/components/ExportButton";
+import BasisSwitch, { AccrualNote } from "@/components/BasisSwitch";
+import { basisOf } from "@/lib/accrual";
 import { balanceSheet, RETAINED_EARNINGS_CODE } from "@/lib/reports";
 import { resolveAsOf, toInputDate } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
@@ -21,11 +23,12 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Balance sheet" };
 
-type SP = Promise<{ asOf?: string }>;
+type SP = Promise<{ asOf?: string; basis?: string }>;
 
 export default async function BalanceSheetPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
-  const { asOf } = single(await searchParams);
+  const { asOf, basis: basisParam } = single(await searchParams);
+  const basis = basisOf(basisParam);
   // "Today" is the company's (R-M17).
   const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);
   const period = resolveAsOf(asOf, now, fiscalStart);
@@ -47,7 +50,7 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
     drift,
     balanced,
     fxNote,
-  } = await balanceSheet(db, period.date);
+  } = await balanceSheet(db, period.date, basis);
   const year = fiscalYearLabel(fiscalYearOf(period.date, fiscalStart), fiscalStart);
 
   return (
@@ -57,8 +60,10 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
         subtitle={period.label}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <BasisSwitch basis={basis} path="/reports/balance-sheet" params={{ asOf: toInputDate(period.date) }} />
             <AsOfPicker date={period.date} activePreset={period.preset} today={toInputDate(now)} fiscalStart={fiscalStart} />
-            <ExportButton report="balance-sheet" workspaceId={workspace.id} asOf={period.date} />
+            <ExportButton report="balance-sheet" workspaceId={workspace.id} asOf={period.date} basis={basis} />
+            <PdfButton statement="balance-sheet" workspaceId={workspace.id} asOf={period.date} basis={basis} />
           </div>
         }
       />
@@ -68,6 +73,7 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
         to its owners), and how it is funded (what owners put in, retained profit). Must
         always balance: Assets = Liabilities + Equity.
         {fxNote && <span className="mt-1 block">{fxNote}</span>}
+        <AccrualNote basis={basis} />
       </ReportIntro>
 
       <div className="mb-6 grid gap-4 sm:grid-cols-3">

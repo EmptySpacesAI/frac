@@ -190,7 +190,7 @@ export const INDUSTRIES = {
       SALES_TAX,
       { code: "4000", name: "Job Revenue", type: "INCOME", taxLine: "sales", description: "What customers pay for jobs." },
       { code: "6000", name: "Job Materials", type: "EXPENSE", taxLine: "cogs", description: "Materials bought for customers' jobs." },
-      { code: "6010", name: "Subcontractors", type: "EXPENSE", taxLine: "contract_labor", description: "Other trades paid to work on your jobs. A US subcontractor paid $600 or more in a year gets a 1099-NEC." },
+      { code: "6010", name: "Subcontractors", type: "EXPENSE", taxLine: "contract_labor", description: "Other trades paid to work on your jobs. A US subcontractor paid enough in a year gets a 1099-NEC: Reports → 1099s has the list." },
       { code: "6020", name: "Equipment Rental", type: "EXPENSE", taxLine: "rent_equipment" },
       { code: "6030", name: "Permits & Inspections", type: "EXPENSE", taxLine: "taxes_licenses" },
       { code: "6200", name: "Tools & Small Equipment", type: "EXPENSE", taxLine: "supplies", description: "Hand and power tools that aren't worth depreciating." },

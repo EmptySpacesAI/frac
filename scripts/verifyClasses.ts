@@ -170,7 +170,7 @@ async function withDatabase() {
     must(await createManualEntry(db, { date: new Date("2026-05-01"), memo: "Accrual", lines: [{ accountId: software.id, debitCents: 700, creditCents: 0 }, { accountId: (await byCode("2600")).id, debitCents: 0, creditCents: 700 }] }));
     const first = await by("CLASS");
     check("every column adds up to the P&L, account by account", first.adds, [first.r, first.whole]);
-    check("Unassigned is last and holds what has no class, the hand-written entry with it", first.r.columns.at(-1)?.id === null && first.at("Unassigned") === -5_700 && first.r.byHandCents === -700, first.r);
+    check("Unassigned is last and holds what has no class, the hand-written entry with it", first.r.columns.at(-1)?.id === null && first.at("Unassigned") === -5_700 && first.r.noTransactionCents === -700, first.r);
     check("a class with no money in the period has no column", !first.r.columns.some((c) => c.name === "Old line") && first.r.columns.length === 3, first.r.columns);
     const places = await by("LOCATION");
     check("by location, the same books split the other way", places.adds && places.at("Austin") === 100_000 && places.at("Unassigned") === -7_700, places.r);

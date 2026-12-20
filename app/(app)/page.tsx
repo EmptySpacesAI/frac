@@ -106,7 +106,7 @@ export default async function Overview() {
   // Banks whose own balance the books disagree with (lib/reconcile.ts): cash and
   // runway are only as good as that match (sweep S9).
   const mismatches = recon.filter((r) => r.differenceCents !== null && r.differenceCents !== 0);
-  const { monthExpenseTotal, topExpensesThisMonth, revenue30 } = figures;
+  const { monthIncomeTotal, monthExpenseTotal, topExpensesThisMonth, revenue30 } = figures;
   const lastMonthLabel = formatMonthYear(figures.lastMonthStart);
 
   return (
@@ -137,9 +137,10 @@ export default async function Overview() {
         foundersOverpaid={figures.foundersOverpaid}
       />
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <ProfitTile income={monthIncomeTotal} expense={monthExpenseTotal} waiting={figures.monthUncategorized} monthLabel={formatMonthYear(today)} />
         <BurnTile
-          thisMonth={monthExpenseTotal}
+          thisMonth={figures.monthBurn}
           thisMonthLabel={formatMonthYear(today)}
           sameDays={figures.lastMonthToDateBurn}
           sameDaysLabel={formatMonthThrough(figures.lastMonthToDateEnd)}
@@ -149,7 +150,7 @@ export default async function Overview() {
         <KPI
           label="Revenue · 30 days"
           value={<Money cents={revenue30} />}
-          sub="Subscription revenue. Money raised isn't counted."
+          sub="Sales only. Loans and money put in aren't counted."
           tone={revenue30 > 0 ? "positive" : undefined}
           // The window the figure is, not the P&L's year-to-date default (A6-20).
           // The figure counts from 30 days ago to the moment, and entries sit on
@@ -435,6 +436,48 @@ function KPI({
   return (
     <KpiLink href={href} label={label} value={<span className={cn("font-mono", toneClass)}>{value}</span>}>
       {sub}
+    </KpiLink>
+  );
+}
+
+// The month's profit and the two figures it is the difference of: the same
+// three the P&L opens with, so the tile links there.
+function ProfitTile({
+  income,
+  expense,
+  waiting,
+  monthLabel,
+}: {
+  income: number;
+  expense: number;
+  waiting: { in: number; out: number };
+  monthLabel: string;
+}) {
+  const profit = income - expense;
+  // A loan or a transfer nobody has filed yet is still counted as income or
+  // spending, so the tile says so rather than that it isn't.
+  const unsorted = waiting.in !== 0 || waiting.out !== 0;
+  return (
+    <KpiLink
+      href="/reports/pnl?period=month"
+      label={`Profit · ${monthLabel} so far`}
+      value={
+        <span className={cn("font-mono", profit > 0 ? "text-positive" : profit < 0 ? "text-negative" : undefined)}>
+          <Money cents={profit} />
+        </span>
+      }
+    >
+      <div className="space-y-0.5">
+        <div className="flex justify-between gap-2">
+          <span>Money in</span>
+          <span className="font-mono"><Money cents={income} /></span>
+        </div>
+        <div className="flex justify-between gap-2">
+          <span>Money out</span>
+          <span className="font-mono"><Money cents={expense} /></span>
+        </div>
+        <p>{unsorted ? "Counts money still waiting for a category." : "Not transfers, loans or an owner’s own money."}</p>
+      </div>
     </KpiLink>
   );
 }

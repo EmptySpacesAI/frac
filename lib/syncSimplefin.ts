@@ -313,13 +313,18 @@ export async function syncSimplefin(
  * themselves, so the days stay the feed's when the account is set not to
  * import or SimpleFIN is disconnected.
  */
+/** Whether SimpleFIN is connected and an account of its feeds this one, booked anything yet or not. */
+export async function simplefinFeeds(db: TenantDb, accountId: string): Promise<boolean> {
+  const s = await db.workspaceSettings.findFirst({ select: { simplefinAccessUrl: true, simplefinAccounts: true } });
+  return !!s?.simplefinAccessUrl && Object.values(readLinks(s.simplefinAccounts)).some((l) => l.accountId === accountId);
+}
+
 export async function simplefinFeedSpan(db: TenantDb, accountId: string): Promise<{ from: Date; to: Date; live: boolean } | null> {
-  const [s, span] = await Promise.all([
-    db.workspaceSettings.findFirst({ select: { simplefinAccessUrl: true, simplefinAccounts: true } }),
+  const [live, span] = await Promise.all([
+    simplefinFeeds(db, accountId),
     db.transaction.aggregate({ where: bookedOnto(accountId), _min: { date: true }, _max: { date: true } }),
   ]);
   if (!span._min.date || !span._max.date) return null;
-  const live = !!s?.simplefinAccessUrl && Object.values(readLinks(s.simplefinAccounts)).some((l) => l.accountId === accountId);
   return { from: span._min.date, to: span._max.date, live };
 }
 

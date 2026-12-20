@@ -102,6 +102,29 @@ const DOCUMENT_SUMMARY = {
   createdAt: true,
 } as const;
 
+/** What an upload is, or why it can't be kept: empty, over 10 MB, or not a type a browser shows inertly. */
+export function readUpload(filename: string, bytes: Uint8Array): { filename: string; contentType: DocumentType } {
+  if (bytes.byteLength === 0) throw new Refused("That file is empty.");
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Refused("That file is over 10 MB.");
+  const contentType = sniffType(bytes);
+  if (!contentType) throw new Refused("Attach a PDF, PNG, JPEG or WebP.");
+  return { filename: cleanFilename(filename, contentType), contentType };
+}
+
+/**
+ * Refuses a file that would take the company over its 2 GB, the bills' files
+ * counted with the transactions'. One company's uploads one at a time past
+ * this point: two at once each read the total before the other and both got
+ * in over the cap.
+ */
+export async function makeRoom(tx: TenantDb, workspaceId: string, bytes: number): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`frac-documents:${workspaceId}`}, 0))`;
+  const [documents, bills] = await Promise.all([tx.document.aggregate({ _sum: { sizeBytes: true } }), tx.billFile.aggregate({ _sum: { sizeBytes: true } })]);
+  if (Number(documents._sum.sizeBytes ?? 0) + Number(bills._sum.sizeBytes ?? 0) + bytes > MAX_COMPANY_DOCUMENT_BYTES) {
+    throw new Refused(`This company's files have reached 2 GB. Email ${BRAND.support} and we'll make room.`);
+  }
+}
+
 /**
  * Attaches a file to a transaction. Refused when the file is empty, over
  * 10 MB, or not a PDF/PNG/JPEG/WebP; when the transaction isn't this
@@ -114,11 +137,8 @@ export async function attachDocument(
   input: { transactionId: string; filename: string; bytes: Uint8Array; uploadedByUserId: string | null }
 ): Promise<{ ok: true; document: DocumentSummary } | { ok: false; error: string }> {
   const { bytes } = input;
-  if (bytes.byteLength === 0) return { ok: false, error: "That file is empty." };
-  if (bytes.byteLength > MAX_DOCUMENT_BYTES) return { ok: false, error: "That file is over 10 MB." };
-  const contentType = sniffType(bytes);
-  if (!contentType) return { ok: false, error: "Attach a PDF, PNG, JPEG or WebP." };
   try {
+    const { filename, contentType } = readUpload(input.filename, bytes);
     const document = await db.$tx(async (tx) => {
       // The row first, as every edit takes it: a delete of a hand-added
       // transaction counts its files and then deletes it, and a file attached
@@ -138,17 +158,11 @@ export async function attachDocument(
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       const same = await tx.document.findFirst({ where: { transactionId: txn.id, sha256 }, select: DOCUMENT_SUMMARY });
       if (same) return same;
-      // One company's uploads one at a time past this point: two at once
-      // each read the total before the other and both got in over the cap.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`frac-documents:${db.workspaceId}`}, 0))`;
-      const stored = await tx.document.aggregate({ _sum: { sizeBytes: true } });
-      if (Number(stored._sum.sizeBytes ?? 0) + bytes.byteLength > MAX_COMPANY_DOCUMENT_BYTES) {
-        throw new Refused(`This company's files have reached 2 GB. Email ${BRAND.support} and we'll make room.`);
-      }
+      await makeRoom(tx, db.workspaceId, bytes.byteLength);
       const doc = await tx.document.create({
         data: {
           transactionId: txn.id,
-          filename: cleanFilename(input.filename, contentType),
+          filename,
           contentType,
           sizeBytes: bytes.byteLength,
           sha256,

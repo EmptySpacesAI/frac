@@ -4,7 +4,7 @@ import Money from "@/components/Money";
 import ReportIntro from "@/components/ReportIntro";
 import PeriodPicker from "@/components/PeriodPicker";
 import StatCard from "@/components/StatCard";
-import ExportButton from "@/components/ExportButton";
+import ExportButton, { PdfButton } from "@/components/ExportButton";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatUSD } from "@/lib/money";
 import { cashFlow, type CashFlowRow, type CashFlowSection } from "@/lib/reports";
@@ -52,6 +52,7 @@ export default async function CashFlowPage({ searchParams }: { searchParams: SP 
           <div className="flex flex-wrap items-center justify-end gap-2">
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
             <ExportButton report="cash-flow" workspaceId={workspace.id} from={period.from} to={period.to} />
+            <PdfButton statement="cash-flow" workspaceId={workspace.id} from={period.from} to={period.to} />
           </div>
         }
       />

@@ -7,6 +7,7 @@ import { displayCents } from "@/lib/feedSigns";
 import { lockError } from "@/lib/lock";
 import { moveDocuments } from "@/lib/documents";
 import { moveLabels } from "@/lib/labels";
+import { movePayments } from "@/lib/settlements";
 import { Refused, fail } from "@/lib/result";
 
 // A transaction someone added by hand before the bank was connected — or on a
@@ -190,6 +191,14 @@ export async function mergeManualIntoFeed(
       });
       await moveDocuments(tx, manual.id, feed.id);
       await moveLabels(tx, manual.id, feed.id);
+      await movePayments(tx, manual.id, feed.id);
+      // What was decided about a loan payment's interest goes with the lines it
+      // is about (lib/loans.ts). The bank's row had been split as a second
+      // payment that month: that goes with the lines it had.
+      if (decided) {
+        await tx.loanPayment.deleteMany({ where: { transactionId: feed.id } });
+        await tx.loanPayment.updateMany({ where: { transactionId: manual.id }, data: { transactionId: feed.id, entryId: feed.journalEntryId! } });
+      }
       await tx.transaction.delete({ where: { id: manual.id } });
       if (manual.journalEntryId) await tx.journalEntry.delete({ where: { id: manual.journalEntryId } });
     });
