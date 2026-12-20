@@ -425,6 +425,8 @@ async function withDatabase() {
   const { systemDb, workspaceDb } = await import("@/lib/db");
   const { createWorkspace } = await import("@/lib/workspaces");
   const { importToolFile, removeToolEntries, toolRows } = await import("@/lib/tools/write");
+  const { moveToClearing, toolBank } = await import("@/lib/tools/deposits");
+  const { createJournalEntry } = await import("@/lib/journal");
   const { importedTools } = await import("@/lib/tools/status");
   const { profitAndLoss, trialBalance } = await import("@/lib/reports");
   const { closeBooks } = await import("@/lib/lock");
@@ -518,6 +520,65 @@ async function withDatabase() {
     check("a payroll corrected since is refused, not added", !fixed.ok && /A payroll was imported before with other figures \(2026-07-09\)/.test(fixed.error), fixed);
     check("wages can only go to an expense", !(await importToolFile(db, gusto, { ...input(JOURNAL), intoId: catering.id }, false)).ok);
     check("…and the import can be taken back", await removeToolEntries(db, gusto, day("2026-07-01"), day("2026-07-31")).then((r) => r.ok && r.removed === 2));
+
+    console.log("\n— database: against the bank —");
+    const shop = await createWorkspace({ slug: `${SLUG}-bank`, name: "Verify Tools Bank", ownerEmail: OWNER, profile: { entityType: "LLC_SINGLE", industry: "RETAIL" } });
+    const sdb = workspaceDb(shop.id);
+    const acct = async (code: string) => (await sdb.account.findUniqueOrThrow({ where: { workspaceId_code: { workspaceId: shop.id, code } } })).id;
+    const checking = await sdb.account.create({ data: { code: "1110", name: "Corner Bank Checking", type: "ASSET", normalBalance: "DEBIT", isCash: true } });
+    const bankRow = async (date: string, description: string, cents: number, code: string) => {
+      const side = (c: number) => ({ debitCents: Math.max(c, 0), creditCents: Math.max(-c, 0) });
+      const entry = await createJournalEntry({ date: day(date), memo: description, lines: [{ accountId: checking.id, ...side(cents) }, { accountId: await acct(code), ...side(-cents) }] }, sdb);
+      await sdb.transaction.create({ data: { source: "CSV", date: day(date), description, amountCents: cents, journalEntryId: entry.id } });
+    };
+    const square = tool("square");
+    check("nothing to match before anything is imported", (await toolBank(sdb, square)) === null);
+    await bankRow("2026-06-20", "SQUARE INC DES:SQ0620", 9900, "4990");
+    await bankRow("2026-07-01", "SQUARE INC DES:SQ0701", 5000, "4000");
+    await bankRow("2026-07-02", "SQUARE INC DES:SQ0702", 2289, "4000");
+    await bankRow("2026-07-03", "SQUARE INC DES:SQ0703", 520, "4990");
+    await bankRow("2026-07-03", "SQUARESPACE PAYMENT", 700, "4990");
+    await bankRow("2026-07-03", "SQUARE CAPITAL LOAN", 80000, "4990");
+    await bankRow("2026-07-11", "SQUARE INC DES:SQ0711", 4400, "4000");
+    await importToolFile(sdb, square, input(KNOWN[0].file), true);
+    const twice1 = await toolBank(sdb, square);
+    check(
+      "deposits filed as income are found by whole words, and counted as twice: not Squarespace, not a loan",
+      twice1?.rows.map((r) => `${r.date} ${r.outside}`).join("|") === "2026-07-01 true|2026-07-02 false|2026-07-03 false|2026-07-11 true" && twice1.twiceCents === 2809 && twice1.leftCents === 2809,
+      twice1
+    );
+    const ids = twice1!.rows.filter((r) => !r.outside).map((r) => r.lineId);
+    const movedNow = await moveToClearing(sdb, square, ids);
+    const after = await toolBank(sdb, square);
+    check("moved, the clearing account is at zero and nothing is counted twice", movedNow.ok && movedNow.moved === 2 && movedNow.more === 0 && after?.leftCents === 0 && after.twiceCents === 0 && after.rows.length === 2, [movedNow, after]);
+    const rule = await sdb.categoryRule.findFirst({ where: { account: { name: "Square Clearing" } } });
+    check("the next deposit goes to clearing on its own", rule?.direction === "IN" && /square/.test(rule.matchKey), rule);
+    const june = await sdb.journalLine.findFirstOrThrow({ where: { journalEntry: { date: day("2026-06-20") }, accountId: { not: checking.id } }, include: { account: true } });
+    check("…and one from before the import is left where it was: nothing else books its sales", june.account.code === "4990");
+    check("a row that isn't the tool's can't be moved by its id", !(await moveToClearing(sdb, square, [june.id])).ok);
+    await bankRow("2026-07-02", "BANKCARD DEP 1234", 100, "4990");
+    check("a bank that writes it another way is searched by its words", (await toolBank(sdb, square, "bankcard dep"))?.rows.length === 1 && (await toolBank(sdb, square))?.rows.length === 2);
+
+    await bankRow("2026-06-30", "GUSTO NET 60001", -92070, "5200");
+    await bankRow("2026-06-30", "GUSTO TAX 60001", -21408, "5200");
+    await bankRow("2026-07-08", "GUSTO 70002", -69880, "5200");
+    await bankRow("2026-07-08", "GUSTO 70003", -16760, "5200");
+    await bankRow("2026-07-05", "GUSTO FEE 70004", -4600, "5200");
+    await bankRow("2026-06-23", "GUSTO NET 50001", -50000, "5200");
+    await importToolFile(sdb, tool("gusto"), input(JOURNAL), true);
+    const pays = await toolBank(sdb, tool("gusto"));
+    check(
+      "a payroll's withdrawals are found from before the pay day; the fee stays a cost, and taxes are told by their words or amount",
+      pays?.rows.map((r) => `${r.cents} ${r.to}`).join("|") === "92070 Gusto Clearing|21408 Payroll Taxes Payable|69880 Gusto Clearing|16760 Payroll Taxes Payable" && pays.twiceCents === 200118 && pays.leftCents === 161950,
+      pays
+    );
+    await moveToClearing(sdb, tool("gusto"), pays!.rows.map((r) => r.lineId));
+    const paidOff = await toolBank(sdb, tool("gusto"));
+    const taxLeft = await sdb.journalLine.aggregate({ where: { account: { name: "Payroll Taxes Payable" } }, _sum: { debitCents: true, creditCents: true } });
+    check("moved, net pay and taxes are paid off, and wages are what people earned", paidOff?.leftCents === 0 && paidOff.rows.length === 0 && Number(taxLeft._sum.debitCents) === Number(taxLeft._sum.creditCents), [paidOff, taxLeft]);
+    await closeBooks(sdb, day("2026-07-31"));
+    const shut = await toolBank(sdb, square);
+    check("in a closed month what is counted twice is still shown, and can't be moved", shut?.rows.length === 2 && shut.rows.every((r) => r.stuck === "closed") && !(await moveToClearing(sdb, square, shut.rows.map((r) => r.lineId))).ok, shut);
 
     console.log("\n— database: refusals —");
     const short = await importToolFile(db, hcp, input(PAYMENTS.replace("219.15", "218.15").replace(/1001/g, "2001")), true);

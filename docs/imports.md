@@ -52,7 +52,7 @@ into one entry for each pay date; no name is kept.
 | Net pay | The tool's own clearing account, "Gusto Clearing" (`2230`–`2299`), a liability |
 
 The withdrawal for net pay then pays off the clearing account, and the one for
-taxes pays off Payroll Taxes Payable. Neither is an expense a second time.
+taxes pays off Payroll Taxes Payable, once they are filed there (below).
 
 Every row must come to its own net pay: gross, less taxes withheld and
 deductions, plus reimbursements. When the file has a total cost, the employer's
@@ -64,6 +64,33 @@ payrolls in one file are read together, and one entry is booked for each. ADP,
 Paychex and OnPay reports are laid out by each company, so their columns are
 picked by hand. Any report works that has a row for each employee with gross and
 net pay. Totals and subtotals in it are left out and listed.
+
+## Against the bank
+
+The categorizer files a processor's deposit as income and a payroll company's
+withdrawal as wages, which is right until the sales or the payroll behind it are
+imported too. Then they are counted twice, and the Imports page says so, with
+the amount (`lib/tools/deposits.ts`). It lists the tool's bank transactions
+around the imported days that are still filed as income or an expense, and moves
+the ones you pick: a deposit to the tool's clearing account, a payroll's
+withdrawal to its clearing account or to Payroll Taxes Payable.
+
+- Moving one teaches the usual rule, so the tool's next deposits go to clearing
+  on their own. Its sales then count when its file is imported, not when the
+  bank is paid.
+- A deposit from the first imported day, or from more than four days after the
+  last, is listed but not picked: it most likely pays out sales that weren't
+  imported, and nothing else books those.
+- A withdrawal counts as taxes if the bank says "tax", or if it is for exactly
+  the taxes of an imported payroll. One that says "fee" stays an expense.
+- Transactions in a closed period and split ones are listed and counted, and
+  can't be moved here.
+- If your bank writes something else than the tool's name ("BANKCARD DEP" for
+  Clover), search for what it writes.
+
+What is left on a clearing account is on the page too. Above zero, it hasn't
+reached the bank or isn't matched yet. Below zero, the bank has moved more than
+was imported: there is a file still to import.
 
 ## Which column is which
 

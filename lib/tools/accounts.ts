@@ -29,6 +29,8 @@ const coded = (code: string) => (a: { code: string }) => a.code === code;
 
 /** What a payroll's net pay line says. Its clearing account is found again by it, whatever it is called by then. */
 export const NET_PAY = "Net pay";
+/** And the line for the taxes on it, which the bank pays on their own (lib/tools/deposits.ts). */
+export const TAXES_OWED = "Withheld and employer taxes";
 
 /** 1210–1299: current assets that aren't banks, clear of 1200 Treasury and of the codes a QuickBooks import hands out (1100–1199 banks, 1300 and up). */
 const CLEARING = { code: 1210, to: 1299 };

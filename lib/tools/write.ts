@@ -6,7 +6,7 @@ import { lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { fail, Refused } from "@/lib/result";
 import { withSyncLock } from "@/lib/syncWorkspace";
-import { accountsFor, NET_PAY, type SlotAccount } from "@/lib/tools/accounts";
+import { accountsFor, NET_PAY, TAXES_OWED, type SlotAccount } from "@/lib/tools/accounts";
 import type { ToolDef } from "@/lib/tools/formats";
 import { readPayrollFile } from "@/lib/tools/payroll";
 import { MAX_TOOL_ROWS, readSalesFile, toolPrefix, type Choices, type PlannedEntry, type Slot, type ToolFile } from "@/lib/tools/read";
@@ -155,7 +155,7 @@ const LINE_MEMO: Partial<Record<Slot, string>> = {
   reimbursed: "Reimbursements",
   employerTaxes: "Employer taxes",
   benefits: "Employer benefits",
-  taxesOwed: "Withheld and employer taxes",
+  taxesOwed: TAXES_OWED,
   deductionsOwed: "Deductions and employer benefits",
 };
 

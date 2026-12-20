@@ -6,6 +6,8 @@ import { accountOption } from "@/lib/accounts";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatDate, toInputDate } from "@/lib/period";
 import { importedTools } from "@/lib/tools/status";
+import { toolBank } from "@/lib/tools/deposits";
+import BankMatch from "./BankMatch";
 import ImportTool from "./ImportTool";
 import RemoveImportButton from "./RemoveImportButton";
 
@@ -24,6 +26,7 @@ export default async function ImportsPage() {
     db.account.findMany({ where: { type: { in: ["INCOME", "EXPENSE"] }, isArchived: false }, orderBy: { code: "asc" }, select: { id: true, code: true, name: true, type: true } }),
     importedTools(db),
   ]);
+  const banks = await Promise.all(imported.map(({ tool }) => toolBank(db, tool)));
   const ofType = (type: string) => accounts.filter((a) => a.type === type).map(accountOption);
   const canEdit = role !== "VIEWER" && !demo;
 
@@ -70,6 +73,18 @@ export default async function ImportsPage() {
               </TableBody>
             </Table>
           </Card>
+        </section>
+      )}
+
+      {banks.some(Boolean) && (
+        <section className="mt-8">
+          <h2 className="mb-3 font-heading text-lg font-semibold">Against the bank</h2>
+          <div className="space-y-8">
+            {imported.map(
+              ({ tool }, i) =>
+                banks[i] && <BankMatch key={tool.id} workspaceId={workspace.id} tool={tool.id} name={tool.name} kind={tool.kind} bank={banks[i]} canEdit={canEdit} />
+            )}
+          </div>
         </section>
       )}
     </div>

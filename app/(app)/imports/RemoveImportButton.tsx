@@ -54,7 +54,8 @@ export default function RemoveImportButton({ workspaceId, tool, name, from, to }
         <AlertDialogHeader>
           <AlertDialogTitle>Remove what was imported from {name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            The entries imported between these days are deleted. Bank transactions stay as they are, and you can import the file again.
+            The entries imported between these days are deleted, and you can import the file again. Bank transactions stay where they are: ones
+            moved to the clearing account aren&rsquo;t income or an expense until you do.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="grid gap-4 sm:grid-cols-2">
