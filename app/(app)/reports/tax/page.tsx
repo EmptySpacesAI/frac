@@ -43,7 +43,7 @@ export default async function TaxReportPage({ searchParams }: { searchParams: SP
   const report = await taxReport(db, days.first, to);
   const yearName = fiscalYearLabel(year, fiscalStart);
   const ledger = (r: ReportRow) => `/accounts/${r.id}?from=${toInputDate(days.first)}&to=${toInputDate(to)}`;
-  const empty = report.lines.length + report.offForm.length + report.unassigned.length === 0;
+  const empty = report.lines.length + report.offForm.length + report.unassigned.length + report.notBooked.length === 0;
   const income = report.lines.filter((l) => l.kind === "INCOME");
   const expense = report.lines.filter((l) => l.kind === "EXPENSE");
 
@@ -125,6 +125,24 @@ export default async function TaxReportPage({ searchParams }: { searchParams: SP
                   <Money cents={report.netIncome} />
                 </TableCell>
               </TableRow>
+              {report.notBooked.length > 0 && (
+                <>
+                  <SectionRow>Worked out, not in the books</SectionRow>
+                  {report.notBooked.map((n) => (
+                    <TableRow key={n.what}>
+                      <TableCell className="pl-4">{n.line.replace(/^line/, "Line")}</TableCell>
+                      <TableCell className="whitespace-normal">
+                        <Link href={`/${n.what}?year=${days.first.getFullYear()}`} className="hover:underline">
+                          {n.label}
+                        </Link>
+                      </TableCell>
+                      <TableCell className="pr-4 text-right font-mono">
+                        <Money cents={n.amountCents} />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </>
+              )}
             </TableBody>
           </Table>
         </Card>

@@ -44,6 +44,8 @@ const SOURCES = {
     ),
     first: { label: "Journal", accept: SHEET },
     second: { label: "Account List", accept: SHEET },
+    total: "The Journal",
+    sameFigure: "QuickBooks shows the same figure on the report\u2019s last line.",
   },
   qbd: {
     label: "QuickBooks Desktop",
@@ -58,6 +60,37 @@ const SOURCES = {
     // .iif too: one another program wrote, with the transactions in it, goes here (lib/quickbooksImport.ts → readQuickbooks).
     first: { label: "Journal", accept: `.iif,${SHEET}` },
     second: { label: "Chart of accounts (.iif)", accept: `.iif,${SHEET}` },
+    total: "The Journal",
+    sameFigure: "QuickBooks shows the same figure on the report\u2019s last line.",
+  },
+  xero: {
+    label: "Xero",
+    name: "Xero",
+    how: (
+      <>
+        Two files from Xero. The <strong>Journal Report</strong> (Accounting, Reports), with dates that cover everything, exported
+        to Excel. And the <strong>chart of accounts</strong>: Accounting, Chart of accounts, Export. Xero
+        lists a credit card as a bank: change its Type in that file to Credit Card first. The books must be kept in US dollars.
+      </>
+    ),
+    first: { label: "Journal Report", accept: SHEET },
+    second: { label: "Chart of accounts", accept: SHEET },
+    total: "The Journal Report",
+    sameFigure: null,
+  },
+  wave: {
+    label: "Wave",
+    name: "Wave",
+    how: (
+      <>
+        In Wave open Settings, then Data Export, and choose <strong>Export all transactions as CSV</strong>. Wave emails you a .zip
+        file. Pick it here as it is: it holds your accounts and every transaction. The books must be kept in US dollars.
+      </>
+    ),
+    first: { label: "Wave export (.zip)", accept: ".zip,application/zip,.csv,text/csv,.xlsx" },
+    second: null,
+    total: "The export",
+    sameFigure: null,
   },
   gnucash: {
     label: "GnuCash",
@@ -70,13 +103,15 @@ const SOURCES = {
     ),
     first: { label: "GnuCash book", accept: ".gnucash,.xml,.xac,.gz" },
     second: null,
+    total: "The book",
+    sameFigure: null,
   },
 } as const;
 type Source = keyof typeof SOURCES;
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 /**
- * Moving in from QuickBooks Online, QuickBooks Desktop or GnuCash
+ * Moving in from QuickBooks Online, QuickBooks Desktop, Xero, Wave or GnuCash
  * (lib/quickbooksImport.ts), from the files each one exports. Checked first and shown — what
  * would be added, and the total to hold against QuickBooks' own — then
  * imported on a second press. Owners only; the server says so too.
@@ -97,15 +132,16 @@ export default function ImportBooksButton({ workspaceId }: { workspaceId: string
     if (pending) return;
     const j = journal.current?.files?.[0];
     const a = accounts.current?.files?.[0];
-    if (!j) return setError({ error: `Pick the ${from.first.label}${source === "gnucash" ? "" : " report"}.` });
+    if (!j) return setError({ error: `Pick the ${from.first.label}${/report/i.test(from.first.label) || !from.second ? "" : " report"}.` });
     if (j.size > MAX_BYTES || (a?.size ?? 0) > MAX_BYTES) {
-      return setError({ error: source === "gnucash" ? "That file is over 20 MB, more than one import takes." : "That file is over 20 MB. Export the Journal a year at a time and import each." });
+      return setError({ error: !from.second ? "That file is over 20 MB, more than one import takes." : "That file is over 20 MB. Export the Journal a year at a time and import each." });
     }
     setError(null);
     start(async () => {
       const body = new FormData();
       body.set("ws", workspaceId);
-      body.set(source === "gnucash" ? "book" : "journal", j);
+      body.set("source", source);
+      body.set(from.second ? "journal" : "book", j);
       if (a && from.second) body.set("accounts", a);
       if (write) body.set("write", "1");
       let refused: Refusal | null = null;
@@ -240,8 +276,8 @@ export default function ImportBooksButton({ workspaceId }: { workspaceId: string
             </div>
             <ul className="mt-1 space-y-0.5 text-muted-foreground">
               <li>
-                {source === "gnucash" ? "The book" : "The Journal"} totals <span className="font-mono">{formatUSD(preview.totalCents)}</span> in debits.
-                {source === "gnucash" ? "" : " QuickBooks shows the same figure on the report\u2019s last line."}
+                {from.total} totals <span className="font-mono">{formatUSD(preview.totalCents)}</span> in debits.
+                {from.sameFigure && ` ${from.sameFigure}`}
               </li>
               {preview.alreadyThere > 0 && <li>{plural(preview.alreadyThere, "entry", "entries")} already imported will be skipped.</li>}
               <li>

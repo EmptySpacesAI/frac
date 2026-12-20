@@ -1,6 +1,8 @@
 import type { TenantDb } from "@/lib/db";
 import { windowedBalances } from "@/lib/balances";
 import { taxFormOf } from "@/lib/companyProfile";
+import { homeOfficeDeduction } from "@/lib/homeOffice";
+import { mileageDeduction } from "@/lib/mileage";
 import type { ReportRow } from "@/lib/reports";
 import { isTaxCategory, TAX_CATEGORIES, TAX_FORMS, taxLineOn, type TaxCategory, type TaxForm } from "@/lib/taxForms";
 import { profileOf } from "@/lib/workspaces";
@@ -41,6 +43,14 @@ export type TaxReport = {
   /** Meals as booked, in full: usually half is deductible. Zero when there are none. */
   mealsCents: number;
   netIncome: number;
+  /**
+   * Deductions worked out for the return and in no account, so in no total
+   * here. Schedule C's: on any other form they are a person's own, or nobody's
+   * until they are booked, which the notes say.
+   */
+  notBooked: Array<{ what: "home-office" | "mileage"; label: string; line: string; amountCents: number }>;
+  unbookedMileageCents: number;
+  partnerHomeOfficeCents: number;
 };
 
 /** Where a line sits on its form: page 1 in order, then Schedule K. */
@@ -50,9 +60,13 @@ function lineOrder(line: string | null): [number, number, string] {
 }
 
 export async function taxReport(db: TenantDb, from: Date, to: Date): Promise<TaxReport> {
-  const [{ year }, settings] = await Promise.all([
+  // Both go by calendar year, so only a report on one can take them.
+  const calendarYear = from.getMonth() === 0 && from.getDate() === 1 && to.getFullYear() === from.getFullYear() ? from.getFullYear() : null;
+  const [{ year }, settings, homeOffice, mileage] = await Promise.all([
     windowedBalances(db, [{ key: "year", from, to }]),
     db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }),
+    calendarYear === null ? null : homeOfficeDeduction(db, calendarYear),
+    calendarYear === null ? null : mileageDeduction(db, calendarYear),
   ]);
   const profile = profileOf(settings);
   const formId = taxFormOf(profile?.entityType);
@@ -95,6 +109,16 @@ export async function taxReport(db: TenantDb, from: Date, to: Date): Promise<Tax
     lines.set(key, at);
   }
 
+  const onScheduleC = formId === "SCHEDULE_C";
+  const unbookedMileageCents = mileage?.notBookedCents ?? 0;
+  const notBooked: TaxReport["notBooked"] = [];
+  if (onScheduleC && unbookedMileageCents > 0) {
+    notBooked.push({ what: "mileage", label: "Mileage not booked yet", line: taxLineOn("SCHEDULE_C", "car_truck")!, amountCents: unbookedMileageCents });
+  }
+  if (onScheduleC && homeOffice?.basis === "SCHEDULE_C" && homeOffice.deductionCents > 0) {
+    notBooked.push({ what: "home-office", label: "Business use of your home", line: "line 30", amountCents: homeOffice.deductionCents });
+  }
+
   return {
     form: formId ? { id: formId, name: TAX_FORMS[formId].name, short: TAX_FORMS[formId].short, revision: TAX_FORMS[formId].revision } : null,
     noForm: formId ? null : profile?.entityType === "NONPROFIT" ? "nonprofit" : "not-set",
@@ -110,6 +134,9 @@ export async function taxReport(db: TenantDb, from: Date, to: Date): Promise<Tax
     unassigned,
     mealsCents: byCategory.get("meals")?.amountCents ?? 0,
     netIncome,
+    notBooked,
+    unbookedMileageCents,
+    partnerHomeOfficeCents: homeOffice?.basis === "PARTNER" ? homeOffice.deductionCents : 0,
   };
 }
 
@@ -140,6 +167,15 @@ export function taxReportNotes(r: TaxReport, money: (cents: number) => string): 
   if (categories.some((c) => c.category === "returns")) {
     notes.push("Returns and allowances are negative here because they take away from sales. The form asks for them as a positive figure.");
   }
-  notes.push("Cash basis, as booked. Depreciation, home office, mileage and any other adjustment made on the return are not here unless they were booked.");
+  if (r.notBooked.length > 0) {
+    notes.push(`${r.notBooked.map((n) => `${n.label} (${money(n.amountCents)})`).join(" and ")}: worked out from what was entered here, not booked, so not in the net income above.`);
+  } else if (r.unbookedMileageCents > 0) {
+    notes.push(`${money(r.unbookedMileageCents)} of mileage isn't booked, so it isn't here. Book it on the Mileage page first.`);
+  }
+  if (r.partnerHomeOfficeCents > 0) notes.push("The partners' home offices aren't here: each partner takes their own, on their own return. They are on the Home office page.");
+  if (r.lines.some((l) => l.categories.some((c) => c.category === "depreciation"))) {
+    notes.push("Depreciation is as booked, spread evenly over each asset's life. A return works it out by its own tables on Form 4562, so expect a different figure.");
+  }
+  notes.push("Cash basis, as booked. Any other adjustment made on the return is not here.");
   return notes;
 }

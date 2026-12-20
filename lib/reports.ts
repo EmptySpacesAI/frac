@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { fiscalYearDays, fiscalYearStart } from "@/lib/fiscalYear";
+import { fiscalYearDays, fiscalYearOf, fiscalYearStart } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import { accountBalances, STATEMENT_ENTRY_SQL, statementEntries, windowedBalances, type AccountBalance } from "@/lib/balances";
@@ -1198,6 +1198,17 @@ export type YearEnd = {
    */
   uncategorized: { out: number; in: number };
 };
+
+/**
+ * The fiscal years the books cover, each named for the calendar year it ends in
+ * (lib/fiscalYear.ts): the first entry's to the one `now` is in. What the
+ * Year-end page can open.
+ */
+export async function yearEndYears(db: TenantDb, now: Date, fiscalStart: number): Promise<{ first: number; current: number }> {
+  const entry = await db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } });
+  const current = fiscalYearOf(now, fiscalStart);
+  return { first: Math.min(Math.max(entry ? fiscalYearOf(entry.date, fiscalStart) : current - 1, 2000), current), current };
+}
 
 export async function yearEnd(db: TenantDb, year: number): Promise<YearEnd> {
   const days = fiscalYearDays(year, await fiscalStartMonth(db));

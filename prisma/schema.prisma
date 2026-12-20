@@ -70,6 +70,12 @@ model Account {
   lines     JournalLine[]
   rules     CategoryRule[]
   budgets   BudgetLine[]
+  loan          Loan?  @relation("LoanPrincipal")
+  loansInterest Loan[] @relation("LoanInterest")
+  assets             FixedAsset[] @relation("AssetCost")
+  assetsAccumulated  FixedAsset[] @relation("AssetAccumulated")
+  assetsDepreciation FixedAsset[] @relation("AssetDepreciation")
+  aiSuggestions AiSuggestion[]
 
   @@unique([workspaceId, code])
   // Target of JournalLine's composite foreign key; `id` alone is the PK.
@@ -101,6 +107,7 @@ model JournalEntry {
   workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lines       JournalLine[]
   transaction Transaction?
+  trips       MileageTrip[]
 
   // Target of the composite foreign keys; `id` alone is the PK.
   @@unique([workspaceId, id])
@@ -201,6 +208,7 @@ model Transaction {
 
   workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   documents Document[]
+  loanPayment LoanPayment?
 
   // Per workspace: two workspaces connecting the same bank account must not
   // collide on each other's transaction ids.
@@ -335,6 +343,180 @@ model TaxParty {
   @@index([workspaceId])
 }
 
+// A loan the company pays back in instalments: its terms, and the two accounts
+// its payments split between. The bank only ever says "payment, $500"; the
+// terms say how much of it was interest (lib/loanMath.ts, lib/loans.ts). What
+// was borrowed and what has been paid are in the ledger, not here.
+model Loan {
+  id          String @id @default(cuid())
+  workspaceId String @default(dbgenerated("current_workspace_id()"))
+  name        String
+  amountCents BigInt
+  // The yearly rate in thousandths of a percent: 6.875% is 6875.
+  rateMilli   Int
+  termMonths  Int
+  // The day it was borrowed, and the day the first payment is due; both at UTC midnight.
+  startedOn      DateTime
+  firstPaymentOn DateTime
+  // What the lender asks each month when it isn't what the terms work out to.
+  paymentCents   BigInt?
+  // LoanInterestMethod: MONTHLY (a twelfth of the year's rate each month) |
+  // DAILY (simple interest for the days since the last payment, over 365).
+  interestMethod String  @default("MONTHLY")
+  // A loan already under way when the books began: what was owed at the end of
+  // openingOn, by the lender's statement. Payments through that day are not ours.
+  openingBalanceCents BigInt?
+  openingOn           DateTime?
+  // Whether a sync splits its payments by itself.
+  autoSplit Boolean @default(true)
+
+  liabilityAccountId String
+  interestAccountId  String
+  // Where its interest went before interestAccountId was changed, so the
+  // payments split to those are still read as principal and interest.
+  pastInterestAccountIds String[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // NoAction: an account carrying a loan isn't deleted (lib/accountEdits.ts
+  // says so first), while deleting the whole company still takes both.
+  liabilityAccount Account   @relation("LoanPrincipal", fields: [workspaceId, liabilityAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  interestAccount  Account   @relation("LoanInterest", fields: [workspaceId, interestAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  payments         LoanPayment[]
+
+  @@unique([workspaceId, id])
+  // One loan per liability account: that is how a payment filed there is known to be this loan's.
+  @@unique([workspaceId, liabilityAccountId])
+  @@index([workspaceId, interestAccountId])
+}
+
+// A payment whose interest has been settled. By a person: a sync leaves it
+// alone from then on, even when the decision was "all principal", which leaves
+// nothing in the entry to show for it. By the terms: worked out again when an
+// older payment turns up. The amounts in force are the entry's own lines.
+model LoanPayment {
+  id            String   @id @default(cuid())
+  workspaceId   String   @default(dbgenerated("current_workspace_id()"))
+  loanId        String
+  transactionId String
+  // The entry as it was split. A rebuild books the payment afresh under
+  // another id, whole on the loan again, and this split is put back.
+  entryId       String
+  interestCents BigInt
+  // TERMS | PERSON
+  decidedBy     String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  loan        Loan        @relation(fields: [workspaceId, loanId], references: [workspaceId, id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, transactionId])
+  @@index([workspaceId, loanId])
+}
+
+// Something the company will use for years: equipment, a vehicle, a building.
+// Its purchase is a bank transaction filed to its asset account; this says how
+// its cost is spread over its life. Depreciation is booked a month at a time as
+// journal entries whose clientReference names the asset and the month
+// (lib/assets.ts), so a month can't be booked twice and nothing is counted here.
+model FixedAsset {
+  id          String @id @default(cuid())
+  workspaceId String @default(dbgenerated("current_workspace_id()"))
+  name        String
+  // lib/assets.ts → ASSET_KINDS
+  kind         String
+  costCents    BigInt
+  // What it will still be worth when its life ends.
+  salvageCents BigInt @default(0)
+  // STRAIGHT_LINE | NONE (land, or kept at cost)
+  method     String
+  lifeMonths Int?
+  // UTC midnight, as every ledger day.
+  inServiceOn DateTime
+  // Depreciation taken before these books, and the first month booked here.
+  openingDepreciationCents BigInt    @default(0)
+  depreciateFrom           DateTime?
+  // Sold or scrapped, and what it fetched.
+  disposedOn    DateTime?
+  proceedsCents BigInt?
+
+  assetAccountId       String
+  accumulatedAccountId String?
+  expenseAccountId     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace          Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // NoAction, as a loan's: its accounts can't be deleted from under it.
+  assetAccount       Account   @relation("AssetCost", fields: [workspaceId, assetAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  accumulatedAccount Account?  @relation("AssetAccumulated", fields: [workspaceId, accumulatedAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  expenseAccount     Account?  @relation("AssetDepreciation", fields: [workspaceId, expenseAccountId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, assetAccountId])
+  @@index([workspaceId, accumulatedAccountId])
+  @@index([workspaceId, expenseAccountId])
+}
+
+// A business trip in someone's own car. Nothing in the books until it is
+// booked at the IRS's rate (lib/mileage.ts): then journalEntryId is the entry
+// that has it, so no trip is booked twice, and it is fixed until that is undone.
+model MileageTrip {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  // UTC midnight, as every ledger day.
+  date        DateTime
+  purpose     String
+  fromPlace   String
+  toPlace     String
+  milesTenths Int
+  journalEntryId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // The migration writes ON DELETE SET NULL ("journalEntryId").
+  journalEntry JournalEntry? @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([workspaceId, date])
+  @@index([workspaceId, journalEntryId])
+}
+
+// A home office for a calendar year, as the tax return has it: what was used
+// and what the home cost (lib/homeOffice.ts). Never booked: the deduction is
+// worked out from this and the year's profit when it is asked for.
+model HomeOffice {
+  id          String @id @default(cuid())
+  workspaceId String @default(dbgenerated("current_workspace_id()"))
+  year        Int
+  // SCHEDULE_C | PARTNER: whose deduction it was when it was saved. A company
+  // that becomes a corporation later keeps the years before as they were.
+  basis       String
+  // Whose home, in a partnership; empty otherwise.
+  person      String @default("")
+  // SIMPLIFIED | ACTUAL
+  method      String
+  officeSqft  Int
+  homeSqft    Int?
+  // UTC midnight, when it wasn't the whole year.
+  startedOn   DateTime?
+  endedOn     DateTime?
+  // lib/homeOfficeMath.ts → COSTS, each in cents
+  costs       Json    @default("{}")
+  itemizes    Boolean @default(false)
+  carriedInCents BigInt  @default(0)
+  // A partner's income from the partnership: their limit, which the books don't have.
+  incomeCents    BigInt?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, year, person])
+}
+
 // A tenant: one company's books. Every ledger row belongs to exactly one.
 // Not itself under RLS — read through the system client (auth, the cron, the
 // ops scripts), always by id or by a membership. See docs/workspaces.md.
@@ -365,8 +547,15 @@ model Workspace {
   rules            CategoryRule[]
   budgetLines      BudgetLine[]
   taxParties       TaxParty[]
+  loans            Loan[]
+  loanPayments     LoanPayment[]
+  fixedAssets      FixedAsset[]
+  mileageTrips     MileageTrip[]
+  homeOffices      HomeOffice[]
   documents        Document[]
   activity         ActivityEvent[]
+  aiSuggestions    AiSuggestion[]
+  aiUsage          AiUsage[]
   documentContents DocumentContent[]
 }
 
@@ -691,6 +880,9 @@ model WorkspaceSettings {
   industry   String?
   // The month the fiscal year starts in, 1 (January) to 12 (lib/fiscalYear.ts).
   fiscalYearStartMonth Int @default(1)
+  // An owner turned the AI features on (Settings): until then nothing of this
+  // company's goes to Anthropic (lib/ai/config.ts → aiOn).
+  aiEnabled Boolean @default(false)
 
   syncingSince       DateTime?
   // What each bank last reported as its balance, by ledger account id:
@@ -738,4 +930,43 @@ model ActivityEvent {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, at])
+}
+
+// What the model suggested for a payee nobody has decided (lib/ai/suggest.ts):
+// shown on Transactions for a person to accept, never booked by itself. Keyed
+// as a CategoryRule is. Kept so a payee is asked about once: `accountId` null
+// is the model saying it can't tell.
+model AiSuggestion {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  matchKey    String
+  // Direction: IN | OUT
+  direction   String
+  accountId   String?
+  // Why, in a few words, as the row shows it.
+  reason      String
+  model       String
+  createdAt   DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // Composite, like CategoryRule's. An account deleted takes its suggestions
+  // with it, so its payees can be asked about again.
+  account   Account?  @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, matchKey, direction])
+  @@index([workspaceId, accountId])
+}
+
+// What a company has used of the model on a day (UTC): the daily limits are
+// counted here (lib/ai/usage.ts). `tokens` holds an estimate for a call still
+// running, corrected when it ends.
+model AiUsage {
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  day         DateTime @db.Date
+  calls       Int      @default(0)
+  tokens      Int      @default(0)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, day])
 }

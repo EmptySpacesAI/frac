@@ -53,15 +53,21 @@ the workspace knows now):
    Mercury row its merchant category (`lib/categorize/mercuryCategories.ts`) — a
    hint from the card network, coarser than the table, so it only fills a gap.
 5. **Uncategorized** — `6900` out, `4990` in. What's left is for a person, and
-   one click on it teaches rule 1. Deterministic all the way down: no model,
-   no API, nothing that answers differently twice.
+   one click on it teaches rule 1.
+
+All five are deterministic: no model, no API, nothing that answers differently twice.
+Where the server has a key and an owner has turned AI on, **To review** can also ask
+a model about the payees step 5 left, and shows what it says beside each row. That is
+a sixth opinion, not a sixth step: nothing is booked until a person picks the account,
+and what the pick teaches is an ordinary rule ([AI](ai.md)).
 
 Every sync ends with `finishSync` (`lib/syncWorkspace.ts`): pair the obvious
 transfers between the company's own banks (`lib/transfers.ts` — same amount in the
 same currency, opposite sign, different banks, within three days, and one side
 saying "transfer", "top up", "funding" or the company's name; card charges are never
 candidates), then re-run the categoriser over whatever is still uncategorised, so a
-rule learned today applies to last year too. A rebuild replays the feeds through the
+rule learned today applies to last year too, and last split the payments filed to a
+loan into principal and interest ([Loans](loans-and-deductions.md#loans)). A rebuild replays the feeds through the
 same categoriser, so learned rules survive it — pairings between two feed
 transactions, hand re-categorisations of *categorised* lines, splits, memos edited by
 hand and the category a merged hand-added duplicate brought are reset (the payload
@@ -157,6 +163,10 @@ chart from it; `pnpm run verify:company` holds all of it.
   Schedule C) — so it always adds up to the P&L's net income. Nothing is adjusted: meals
   stay whole with the 50% limit mentioned beside them, and when the year goes on a newer or
   older revision than the one the lines were read from, the report says to check them.
+  On Schedule C, a home office and mileage nobody has booked are set under the total, on
+  their own lines and in no sum: they are worked out for the return and aren't in the
+  books ([Loans and deductions](loans-and-deductions.md)). Both go by calendar year, so a
+  company with another fiscal year gets neither.
 - **Changing it** adds the accounts the new chart has and renames ours where a
   person never renamed them: always for the accounts that mean the same on every
   chart (`2600`, `3000`, `3050`, `3900`, `4000`, `5210`, `5850`), which keep the

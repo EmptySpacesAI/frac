@@ -21,6 +21,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { Suggestion } from "@/lib/ai/suggest";
 import CategoryCell from "./CategoryCell";
 import SplitButton from "./SplitButton";
 import EntryActions from "./EntryActions";
@@ -74,6 +75,7 @@ export default function TransactionRow({
   why = null,
   hasBankTwin = false,
   reclassifiedTo = null,
+  suggestion = null,
 }: {
   txn: Txn;
   isLast: boolean;
@@ -90,6 +92,8 @@ export default function TransactionRow({
   hasBankTwin?: boolean;
   /** Where a closed-period row's amount sits after "Reclassify…" (lib/reclassify.ts). */
   reclassifiedTo?: CategoryOption | null;
+  /** The model's guess for a row still in Uncategorized (lib/ai/suggest.ts). */
+  suggestion?: Suggestion | null;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -256,6 +260,7 @@ export default function TransactionRow({
                   options={bankLine ? categoryOptions.filter((o) => o.id !== bankLine.account.id) : categoryOptions}
                   disabled={!categoryEditable}
                   label={`Category for ${rowLabel}`}
+                  suggestion={suggestion}
                 />
                 {reclassifiedTo ? (
                   <div

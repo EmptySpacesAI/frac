@@ -199,7 +199,7 @@ async function main() {
   const owTools = await ow.tools();
   check("every tool has a description and a schema", owTools.every((t) => (t.description?.length ?? 0) > 40 && t.inputSchema.type === "object"));
   check("destructive tools are marked", owTools.find((t) => t.name === "delete_journal_entry")?.annotations?.destructiveHint === true);
-  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
+  check("…including the ones that re-book, not only delete", ["categorize_transaction", "match_transfer", "unmatch_transfer", "split_transaction", "split_loan_payment", "dispose_asset", "set_home_office", "import_bank_statement"].every((n) => owTools.find((t) => t.name === n)?.annotations?.destructiveHint === true));
   check("read tools are marked read-only", owTools.find((t) => t.name === "get_balance_sheet")?.annotations?.readOnlyHint === true);
 
   // What ChatGPT reads off the tool list (docs/chatgpt-plugin.md).
@@ -337,6 +337,8 @@ async function main() {
   check("list_transactions says why: the rule just learned (S27)", whys.length === 2 && whys.every((w: string) => w === "Your rule · “acme hosting”"), whys);
   const rules = await ow.call("list_category_rules");
   check("the rule is listed", rules.ok && rules.data.rules.length === 1 && rules.data.rules[0].account_code === "5100", rules);
+  const [found, past, none] = [await ow.call("list_category_rules", { search: "ACME", limit: 1 }), await ow.call("list_category_rules", { offset: 1 }), await ow.call("list_category_rules", { search: "no such payee" })];
+  check("…and can be searched, or read a page at a time", found.ok && found.data.rules.length === 1 && past.ok && past.data.rules.length === 0 && past.data.total === 1 && none.ok && none.data.total === 0, [found, past, none]);
   const unknownAccount = await ow.call("categorize_transaction", { transaction_id: acme1.id, account_code: "5999" });
   check("an unknown account code is refused in words", !unknownAccount.ok && /No account with code 5999/.test(unknownAccount.error), unknownAccount);
   const onlyIn = await ow.call("list_transactions", { direction: "in" });
@@ -773,6 +775,68 @@ async function main() {
   check("…and can't read this company's paperwork", !theirDoc.ok && /not found/i.test(theirDoc.error), theirDoc);
   const removedDoc = await ow.call("remove_document", { document_id: docId });
   check("remove_document removes the file too", removedDoc.ok && (await db.documentContent.count({ where: { documentId: docId } })) === 0, removedDoc);
+
+  console.log("\n— loans —");
+  const addedLoan = await ow.call("add_loan", { name: "Van loan", amount: 10000, rate_percent: 6, term_months: 12, first_payment_on: "2025-02-15" });
+  check("add_loan puts one on the register, with an account of its own", addedLoan.ok && addedLoan.data.file_payments_to === "2501 Van loan" && (await db.loan.count()) === 1, addedLoan);
+  const loanAgain = await ow.call("add_loan", { name: "Van loan", amount: 10000, rate_percent: 6, term_months: 12, first_payment_on: "2025-02-15" });
+  check("…and the same call again adds nothing", loanAgain.ok && addedLoan.ok && loanAgain.data.loan_id === addedLoan.data.loan_id && (await db.loan.count()) === 1, loanAgain);
+  const badRate = await ow.call("add_loan", { name: "x", amount: 100, rate_percent: 6.12345, term_months: 12, first_payment_on: "2025-02-15" });
+  check("…and refuses a rate it can't hold", !badRate.ok && /three decimals/.test(badRate.error), badRate);
+  const loanPayment = await ow.call("add_transaction", { direction: "out", date: "2025-02-15", description: "Van loan payment", amount: 860.66, bank_account_code: "2600", category_account_code: "2501" });
+  const loanId = addedLoan.ok ? addedLoan.data.loan_id : "";
+  const splitAll = await ow.call("split_loan_payment", { loan_id: loanId });
+  const loanList = await ow.call("list_loans", { loan_id: loanId });
+  const paidRow = loanList.ok ? loanList.data.loans[0]?.payments[0] : null;
+  check("split_loan_payment splits by the terms, and list_loans shows it", loanPayment.ok && splitAll.ok && loanList.ok && splitAll.data.split === 1 && paidRow?.interest === 50 && paidRow?.principal === 810.66 && paidRow?.status === "SPLIT" && loanList.data.loans[0].schedule.length === 11, { splitAll, loanList });
+  const byStatement = await ow.call("split_loan_payment", { loan_id: loanId, transaction_id: paidRow?.transaction_id, interest: 48.2 });
+  check("…or with the lender's own figure", byStatement.ok && byStatement.data.interest === 48.2 && byStatement.data.principal === 812.46, byStatement);
+  const whose = await ow.call("split_loan_payment", { loan_id: loanId, interest: 5 });
+  check("…but not a figure for no payment in particular", !whose.ok && /which payment/.test(whose.error), whose);
+  const theirLoan = await st.call("list_loans", { loan_id: loanId });
+  check("another company can't see the loan", !theirLoan.ok, theirLoan);
+
+  console.log("\n— equipment —");
+  const addedAsset = await ow.call("add_asset", { name: "Laser cutter", kind: "EQUIPMENT", cost: 3600, in_service_on: "2025-01-10", life_months: 36 });
+  check("add_asset books the months that have passed, and says where the purchase goes", addedAsset.ok && addedAsset.data.months_booked >= 12 && /Equipment & Vehicles/.test(addedAsset.data.file_purchase_to), addedAsset);
+  const assetId = addedAsset.ok ? addedAsset.data.asset_id : "";
+  const addedTwice = await ow.call("add_asset", { name: "Laser cutter", kind: "EQUIPMENT", cost: 3600, in_service_on: "2025-01-10", life_months: 36 });
+  check("…and the same call again adds nothing", addedTwice.ok && addedTwice.data.asset_id === assetId && addedTwice.data.already_there === true && (await db.fixedAsset.count()) === 1, addedTwice);
+  const assetOut = await ow.call("list_assets", { asset_id: assetId });
+  check("list_assets has it by year, in dollars", assetOut.ok && assetOut.data.assets[0].cost === 3600 && assetOut.data.assets[0].by_year[0].depreciation === 1200, assetOut);
+  const bookedAgain = await ow.call("book_depreciation");
+  check("book_depreciation has nothing more to book, and Activity doesn't list it", bookedAgain.ok && bookedAgain.data.months_booked === 0 && (await db.activityEvent.count({ where: { action: "Book depreciation" } })) === 0, bookedAgain);
+  const soldAsset = await ow.call("dispose_asset", { asset_id: assetId, on: "2025-07-20", proceeds: 3000 });
+  check("dispose_asset takes depreciation through the month before, and gives the gain or loss", soldAsset.ok && soldAsset.data.gain_or_loss === 0, soldAsset);
+
+  console.log("\n— mileage —");
+  const aTrip = { date: "2025-03-03", purpose: "Delivery", from: "Workshop", to: "12 Example St", miles: 100 };
+  const logged = await ow.call("add_trips", { trips: [aTrip, aTrip, { ...aTrip, date: "2025-04-01", miles: 10.5 }] });
+  const loggedAgain = await ow.call("add_trips", { trips: [aTrip] });
+  check("add_trips logs each once, however often it is sent", logged.ok && logged.data.added === 2 && loggedAgain.ok && loggedAgain.data.added === 0 && (await db.mileageTrip.count()) === 2, [logged, loggedAgain]);
+  const bookedTrips = await ow.call("book_mileage", { year: 2025 });
+  const rebookedTrips = await ow.call("book_mileage", { year: 2025 });
+  check("book_mileage books them once, in dollars", bookedTrips.ok && bookedTrips.data.amount === 77.35 && bookedTrips.data.entries === 2 && rebookedTrips.ok && rebookedTrips.data.trips === 0, [bookedTrips, rebookedTrips]);
+  const mileageList = await ow.call("list_mileage", { year: 2025 });
+  check("list_mileage has the year and each trip", mileageList.ok && mileageList.data.miles === 110.5 && mileageList.data.booked === 77.35 && mileageList.data.trips.length === 2, mileageList);
+
+  console.log("\n— home office —");
+  const noType = await ow.call("set_home_office", { year: 2025, method: "SIMPLIFIED", office_square_feet: 200 });
+  check("set_home_office needs to know the kind of business", !noType.ok && /business type/.test(noType.error), noType);
+  const kindBefore = await db.workspaceSettings.findFirst({ select: { entityType: true } });
+  await db.workspaceSettings.updateMany({ data: { entityType: "PARTNERSHIP" } });
+  const setOffice = await ow.call("set_home_office", { year: 2025, person: "Partner A", method: "ACTUAL", office_square_feet: 150, home_square_feet: 1500, rent: 24000, mortgage_interest: 100, partner_income: 2000 });
+  check("set_home_office gives the year's figure, and what carries over", setOffice.ok && setOffice.data.deduction === 2000 && setOffice.data.carried_to_a_later_year === 410 && setOffice.data.replaced === false, setOffice);
+  const resetOffice = await ow.call("set_home_office", { year: 2025, person: "partner a", method: "SIMPLIFIED", office_square_feet: 200, partner_income: 2000 });
+  const office = await ow.call("get_home_office", { year: 2025 });
+  check("again for the same partner replaces it, and get_home_office reads it", resetOffice.ok && resetOffice.data.replaced === true && office.ok && office.data.home_offices.length === 1 && office.data.deduction === 1000, [resetOffice, office]);
+  await db.homeOffice.deleteMany({});
+  await db.workspaceSettings.updateMany({ data: { entityType: "SOLE_PROP" } });
+  const named = await ow.call("set_home_office", { year: 2025, person: "Owner", method: "SIMPLIFIED", office_square_feet: 200 });
+  const ownersOwn = await ow.call("set_home_office", { year: 2025, method: "ACTUAL", office_square_feet: 150, home_square_feet: 1500, rent: 100, itemizes: true, carried_over: 14 });
+  const readBack = await ow.call("get_home_office", { year: 2025 });
+  check("a sole proprietor's takes no name, and reads back all that was set", !named.ok && ownersOwn.ok && readBack.ok && readBack.data.home_offices[0].itemizes === true && readBack.data.home_offices[0].carried_over === 14, [named, ownersOwn, readBack]);
+  await db.workspaceSettings.updateMany({ data: { entityType: kindBefore?.entityType ?? null } });
 
   console.log("\n— tokens end when access does —");
   const ownerView = await listApiTokens(ws.id, { userId: owner.id, role: "OWNER" });

@@ -20,6 +20,11 @@
     "verify:demo": "TZ=UTC tsx scripts/verifyDemo.ts",
     "verify:movein": "TZ=UTC tsx scripts/verifyMoveIn.ts",
     "verify:reports": "TZ=UTC tsx scripts/verifyReports.ts",
+    "verify:loans": "TZ=UTC tsx scripts/verifyLoans.ts",
+    "verify:assets": "TZ=UTC tsx scripts/verifyAssets.ts",
+    "verify:mileage": "TZ=UTC tsx scripts/verifyMileage.ts",
+    "verify:homeoffice": "TZ=UTC tsx scripts/verifyHomeOffice.ts",
+    "verify:ai": "TZ=UTC tsx scripts/verifyAi.ts",
     "verify:categorize": "TZ=UTC tsx scripts/verifyCategorize.ts",
     "verify:sync": "TZ=UTC tsx scripts/verifySync.ts",
     "verify:rls": "TZ=UTC tsx scripts/verifyRls.ts",
@@ -48,6 +53,7 @@
     }
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.23.0",
     "@modelcontextprotocol/sdk": "1.32.0",
     "@prisma/client": "^5.22.0",
     "better-auth": "^1.7.7",

@@ -249,14 +249,23 @@ export function parseInputDate(value: string | undefined): Date | undefined {
 }
 
 /**
+ * "YYYY-MM-DD" → the ledger's own Date for that day, UTC midnight, whatever
+ * the zone: for a client component that works out dates with the UTC getters
+ * (lib/loanMath.ts). On the server, which runs in UTC, it is parseInputDate.
+ */
+export function ledgerDay(value: string): Date | undefined {
+  const local = parseInputDate(value);
+  return local && new Date(Date.UTC(local.getFullYear(), local.getMonth(), local.getDate()));
+}
+
+/**
  * "YYYY-MM-DD" → "Mar 1, 2026", with no Date in between that a browser's
  * zone could shift: the picker's value is a calendar day, and formatDate is
  * pinned to UTC while parseInputDate builds a local midnight.
  */
 export function formatInputDate(value: string): string | null {
-  const local = parseInputDate(value);
-  if (!local) return null;
-  return formatDate(new Date(Date.UTC(local.getFullYear(), local.getMonth(), local.getDate())));
+  const day = ledgerDay(value);
+  return day ? formatDate(day) : null;
 }
 
 /**

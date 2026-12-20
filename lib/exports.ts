@@ -11,6 +11,8 @@ import { formatUSD } from "@/lib/money";
 import { changeRatio, profitAndLossCompared } from "@/lib/compare";
 import { sourceLabel } from "@/lib/types";
 import { plainMoney } from "@/lib/currency";
+import { ASSET_KINDS, assetStandings } from "@/lib/assets";
+import { rateOn, tripCents } from "@/lib/mileageRates";
 import { closingEntryIds, statementEntries } from "@/lib/balances";
 import {
   balanceSheet,
@@ -44,7 +46,9 @@ export type ExportReport =
   | "tax"
   | "budget"
   | "journal"
-  | "payees";
+  | "payees"
+  | "assets"
+  | "mileage";
 
 const EXPORT_REPORTS: ExportReport[] = [
   "pnl",
@@ -58,6 +62,8 @@ const EXPORT_REPORTS: ExportReport[] = [
   "budget",
   "journal",
   "payees",
+  "assets",
+  "mileage",
 ];
 
 export const EXPORT_LABEL: Record<ExportReport, string> = {
@@ -72,9 +78,11 @@ export const EXPORT_LABEL: Record<ExportReport, string> = {
   budget: "Budget against actual",
   journal: "Journal",
   payees: "Payments by payee",
+  assets: "Asset register",
+  mileage: "Mileage log",
 };
 
-/** Balance-sheet reports take one date; the rest take a range. */
+/** Balance-sheet reports take one date; the rest take a range (the asset register reads only its end). */
 export function isAsOfReport(report: ExportReport): boolean {
   return report === "balance-sheet" || report === "trial-balance";
 }
@@ -215,7 +223,9 @@ async function exportTaxReport(db: TenantDb, slug: string, range: ExportRange): 
   for (const c of r.offForm)
     for (const a of c.accounts) rows.push([form, "Not on the form", c.label, section(c.kind), a.code, a.name, dollars(a.amountCents), ""]);
   for (const a of r.unassigned) rows.push([form, "No tax line set", "", section(a.kind), a.code, a.name, dollars(a.amountCents), ""]);
-  rows.push(["", "", "", "", "", "Net income", dollars(r.netIncome), ""], []);
+  rows.push(["", "", "", "", "", "Net income", dollars(r.netIncome), ""]);
+  for (const n of r.notBooked) rows.push([form, n.line, n.label, "Not in the books", "", "", dollars(n.amountCents), ""]);
+  rows.push([]);
   for (const n of taxReportNotes(r, formatUSD)) rows.push([`Note: ${n}`]);
   return { filename: name(slug, "tax-report", `${toInputDate(range.from)}-to-${toInputDate(range.to)}`), csv: toCsv(rows) };
 }
@@ -270,6 +280,68 @@ async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): P
     rows.push(row);
   }
   return { filename: name(slug, "payments-by-payee", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
+}
+
+// What a tax preparer fills Form 4562 from: cost, date and what was sold when.
+// The depreciation is the books' own, straight-line, and the column says so.
+async function exportAssets(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
+  const optional = (cents: number | null) => (cents === null ? "" : dollars(cents));
+  const rows: Cell[][] = [
+    [
+      "Asset",
+      "Kind",
+      "In service",
+      "Cost",
+      "Life in months",
+      "Worth at the end",
+      "Taken before these books",
+      "Book depreciation to date (straight-line)",
+      "Book value",
+      "Disposed of",
+      "Proceeds",
+      "Gain or loss",
+      "Account",
+    ],
+  ];
+  for (const { asset: a, ...s } of await assetStandings(db, asOf)) {
+    rows.push([
+      a.name,
+      ASSET_KINDS[a.kind],
+      toInputDate(a.inServiceOn),
+      dollars(a.costCents),
+      a.lifeMonths ?? "",
+      dollars(a.salvageCents),
+      dollars(a.openingDepreciationCents),
+      dollars(s.accumulatedCents),
+      dollars(s.bookValueCents),
+      a.disposedOn ? toInputDate(a.disposedOn) : "",
+      optional(a.proceedsCents),
+      optional(s.gainCents),
+      `${a.assetAccount.code} ${a.assetAccount.name}`,
+    ]);
+  }
+  return { filename: name(slug, "asset-register", toInputDate(asOf)), csv: toCsv(rows) };
+}
+
+// The record the IRS asks for: when, where, how far and what for.
+async function exportMileage(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
+  const trips = await db.mileageTrip.findMany({ where: { date: { gte: from, lte: to } }, orderBy: [{ date: "asc" }, { id: "asc" }] });
+  const rows: Cell[][] = [["Date", "Purpose", "From", "To", "Miles", "Cents a mile", "Amount", "Booked"]];
+  for (const t of trips) {
+    const rate = rateOn(t.date);
+    const cents = tripCents(t);
+    rows.push([
+      toInputDate(t.date),
+      t.purpose,
+      t.fromPlace,
+      t.toPlace,
+      (t.milesTenths / 10).toFixed(1),
+      rate ? (rate.tenthCents / 10).toFixed(1) : "",
+      cents === null ? "" : dollars(cents),
+      t.journalEntryId ? "yes" : "no",
+    ]);
+  }
+  return { filename: name(slug, "mileage", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
 }
 
 async function exportBalanceSheet(db: TenantDb, slug: string, asOf: Date): Promise<ExportFile> {
@@ -628,5 +700,9 @@ export async function exportReport(
       return exportJournal(db, slug, range.from, range.to);
     case "payees":
       return exportPayees(db, slug, range.from, range.to);
+    case "assets":
+      return exportAssets(db, slug, range.to);
+    case "mileage":
+      return exportMileage(db, slug, range.from, range.to);
   }
 }

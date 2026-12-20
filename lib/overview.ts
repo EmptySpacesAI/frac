@@ -19,6 +19,7 @@ import {
   revenueCents,
   runwayFor,
   type Runway,
+  nonCash,
 } from "@/lib/runway";
 import { booksLockedThrough } from "@/lib/lock";
 import { resolvePeriod } from "@/lib/period";
@@ -123,7 +124,7 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
   const threeMonths = baselineWindow("3mo", now);
 
   // One aggregate for all six windows (M39), and where the books begin.
-  const [windows, firstEntry, cardActivity] = await Promise.all([
+  const [windows, { expense: unspent, booksStart }, cardActivity] = await Promise.all([
     windowedBalances(db, [
       { key: "all" },
       { key: "lastMonth", from: burnFrom, to: burnTo },
@@ -132,7 +133,10 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
       { key: "month", from: new Date(now.getFullYear(), now.getMonth(), 1), to: now },
       { key: "threeMonths", from: threeMonths.from, to: threeMonths.to },
     ]),
-    db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } }),
+    nonCash(db, [
+      { key: "lastMonth", from: burnFrom, to: burnTo },
+      { key: "threeMonths", from: threeMonths.from, to: threeMonths.to },
+    ]),
     // The Brex card's first charge, and its last payment — a debit to 2000
     // that isn't the card feed's own refund or credit.
     db.$queryRaw<Array<{ firstCharge: Date | null; lastPaid: Date | null }>>`
@@ -167,7 +171,7 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
   // Last month's expense — gross burn, no income offset: lumpy customer
   // invoices already sit in cash on hand, and shouldn't make the runway read
   // ∞ just because a big invoice landed in Feb. Net burn sits beside it.
-  const lastMonthBurn = expenseCents(windows.lastMonth);
+  const lastMonthBurn = expenseCents(windows.lastMonth) - unspent.lastMonth;
   const lastMonthNetBurn = lastMonthBurn - revenueCents(windows.lastMonth);
   // Runway divides what the cash can still pay for — cash less the card
   // balance, spending burn has already counted — by a month's burn, once the
@@ -185,7 +189,7 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
   const foundersOverpaid =
     dueToFounders && dueToFounders.signedCents < 0 ? { accountId: dueToFounders.id, cents: -dueToFounders.signedCents } : null;
   const lastMonthWindow = { from: burnFrom, to: burnTo, months: 1 };
-  const covered = coveredMonths(lastMonthWindow, firstEntry?.date ?? null);
+  const covered = coveredMonths(lastMonthWindow, booksStart);
   const burnRate = covered >= 1 ? lastMonthBurn : perMonth(lastMonthBurn, covered);
   const netBurnRate = covered >= 1 ? lastMonthNetBurn : perMonth(lastMonthNetBurn, covered);
 
@@ -231,8 +235,8 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
         ? NO_BANK
         : runwayFor(spendable, netBurnRate, now),
     runwayAverage:
-      banks.length > 0 && firstEntry && firstEntry.date <= threeMonths.from
-        ? runwayFor(spendable, Math.round(expenseCents(windows.threeMonths) / threeMonths.months), now)
+      banks.length > 0 && booksStart && booksStart <= threeMonths.from
+        ? runwayFor(spendable, Math.round((expenseCents(windows.threeMonths) - unspent.threeMonths) / threeMonths.months), now)
         : null,
     revenue30,
   };

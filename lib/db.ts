@@ -17,7 +17,7 @@ import { Prisma, PrismaClient } from "@prisma/client";
 // $21.4M per line, or ¥21M / ₩21M in native minor units). Prisma hands a
 // BIGINT back as a JavaScript bigint, which every reader would then have to
 // convert before adding, formatting or sending to a client component (bigint
-// does not serialise). This result extension converts the six cents columns
+// does not serialise). This result extension converts the cents columns
 // to number once, at the read edge, for every query on either client and
 // inside every transaction — a ledger line in number-safe range is
 // 9,007,199,254,740,991 cents, ninety trillion dollars. Writes accept plain
@@ -46,6 +46,33 @@ function makeClient() {
       },
       budgetLine: {
         monthlyCents: { needs: { monthlyCents: true }, compute: (l) => Number(l.monthlyCents) },
+      },
+      loan: {
+        amountCents: { needs: { amountCents: true }, compute: (l) => Number(l.amountCents) },
+        paymentCents: {
+          needs: { paymentCents: true },
+          compute: (l) => (l.paymentCents === null ? null : Number(l.paymentCents)),
+        },
+        openingBalanceCents: {
+          needs: { openingBalanceCents: true },
+          compute: (l) => (l.openingBalanceCents === null ? null : Number(l.openingBalanceCents)),
+        },
+      },
+      homeOffice: {
+        carriedInCents: { needs: { carriedInCents: true }, compute: (h) => Number(h.carriedInCents) },
+        incomeCents: { needs: { incomeCents: true }, compute: (h) => (h.incomeCents === null ? null : Number(h.incomeCents)) },
+      },
+      fixedAsset: {
+        costCents: { needs: { costCents: true }, compute: (a) => Number(a.costCents) },
+        salvageCents: { needs: { salvageCents: true }, compute: (a) => Number(a.salvageCents) },
+        openingDepreciationCents: { needs: { openingDepreciationCents: true }, compute: (a) => Number(a.openingDepreciationCents) },
+        proceedsCents: {
+          needs: { proceedsCents: true },
+          compute: (a) => (a.proceedsCents === null ? null : Number(a.proceedsCents)),
+        },
+      },
+      loanPayment: {
+        interestCents: { needs: { interestCents: true }, compute: (p) => Number(p.interestCents) },
       },
     },
   });
@@ -123,6 +150,13 @@ const TENANT_TABLES = [
   "ActivityEvent",
   "BudgetLine",
   "TaxParty",
+  "Loan",
+  "LoanPayment",
+  "FixedAsset",
+  "MileageTrip",
+  "HomeOffice",
+  "AiSuggestion",
+  "AiUsage",
 ] as const;
 
 // Global tables that carry a workspaceId anyway — who belongs where, and the
@@ -160,6 +194,13 @@ export type TenantDb = Pick<
   | "activityEvent"
   | "budgetLine"
   | "taxParty"
+  | "loan"
+  | "loanPayment"
+  | "fixedAsset"
+  | "mileageTrip"
+  | "homeOffice"
+  | "aiSuggestion"
+  | "aiUsage"
   | "$queryRaw"
   | "$executeRaw"
 >;
