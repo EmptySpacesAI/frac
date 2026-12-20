@@ -36,10 +36,34 @@ brings those), failed and unpaid rows, rows with no date paid.
 
 ## Which column is which
 
-A tool whose export is known is recognised by its headings
-(`lib/tools/presets.ts`). For any other file the columns are guessed from their
-headings, and the screen shows every one to check and change. The columns picked
-by hand are remembered in the browser for the next file with the same headings.
+Some tools' own exports are known by their headings (`lib/tools/presets.ts`),
+and are read without picking anything. Only an export whose headings come from
+the vendor's own reference, or from real files, is on that list:
+
+| Tool | The export that is known |
+|---|---|
+| Square | Transactions CSV |
+| Clover | Payments export. It has no fees in it |
+| Toast | `PaymentDetails.csv` from the data export, and the Payments report. It has no sales tax column |
+| Shopify | Shopify Payments, the transactions behind the payouts. It has no sales tax column |
+| Stripe | Balance change from activity, itemized. It has no sales tax column |
+| PayPal | Activity download with the default columns |
+| Venmo | Monthly statement. It has no net to check against |
+| Amazon | Date range report, transactions |
+| Etsy | Monthly statement |
+| Jobber | Invoices report. It has no processing fees |
+| FreshBooks | Invoice Details export. It has no processing fees |
+
+Housecall Pro, ServiceTitan and HoneyBook publish no headings, or let you choose
+the columns, so theirs are picked by hand. So is any other file from the tools
+above. The columns are guessed from their headings, and the screen shows every
+one to check and change. What is picked is remembered in the browser for the
+next file with the same headings.
+
+What a known export can't say is written above the Import button: sales tax that
+stays inside Sales, fees that only the bank shows. In a PayPal or Venmo file,
+money you spent from the balance is left out; book it by hand from the clearing
+account.
 
 Files differ on whether a fee is written `0.59` or `-0.59`, and on whether the
 sales figure already has the tax in it. When the file has a net, that is worked

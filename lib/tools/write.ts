@@ -115,7 +115,8 @@ async function importNow(db: WorkspaceDb, tool: ToolDef, input: ToolImportInput,
     alreadyThere,
     from: first && isoDay(first),
     to: last && isoDay(last),
-    accounts: ORDER.filter((s) => totals.has(s)).map((slot) => {
+    // One that comes to nothing over the file is only worth a line if it would be added.
+    accounts: ORDER.filter((s) => totals.get(s) || (totals.has(s) && found.accounts.get(s)!.id === null)).map((slot) => {
       const a = found.accounts.get(slot)!;
       return { slot, code: a.code, name: a.name, isNew: a.id === null, cents: totals.get(slot)! };
     }),

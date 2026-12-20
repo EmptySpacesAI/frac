@@ -151,7 +151,8 @@ export function presetColumns(preset: Preset, headings: string[]): Mapping {
   const mapping: Mapping = {};
   for (const [role, names] of Object.entries(preset.columns) as Array<[Role, string[]]>) {
     const at = names.map((n) => keys.indexOf(headingKey(n))).filter((i) => i >= 0);
-    if (at.length) mapping[role] = at;
+    // Amounts add up; any other role is the first of its headings the file has.
+    if (at.length) mapping[role] = SALES_ROLES[role].money ? at : at.slice(0, 1);
   }
   return mapping;
 }

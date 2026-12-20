@@ -7,7 +7,8 @@
 // amounts are not. Reading is pure and runs in CI's `check`; the import needs
 // a local database (CI's db-check has one). Workspaces are deleted afterwards.
 import { parseCsv } from "@/lib/csvImport";
-import { guessColumns, guessStatus, guessTreatment, toolOf, type ToolDef } from "@/lib/tools/formats";
+import { guessColumns, guessStatus, guessTreatment, toolOf, TOOLS, type ToolDef } from "@/lib/tools/formats";
+import { PRESETS } from "@/lib/tools/presets";
 import { readSalesFile, toolCents, toolDay, type Choices, type Slot, type ToolFile } from "@/lib/tools/read";
 
 let pass = 0;
@@ -46,6 +47,181 @@ const PAYMENTS = csv(
   "07/05/2026,1001,Ada Park,Refund,Paid,-200.00,0.00,-16.00,0.00,0.00,-216.00",
   "Total,,,,,150.00,-10.00,11.20,10.00,-9.97,151.23"
 );
+
+// ── the exports Frac knows ───────────────────────────────────────────────────
+// Each tool's own heading row, with made-up sales under it: what is in the file,
+// and what every account should get.
+type Case = { id: string; file: string; totals: Partial<Record<Slot, number>>; entries: number; leftOut?: string[] };
+const KNOWN: Case[] = [
+  {
+    id: "square",
+    file: csv(
+      "Date,Time,Time Zone,Gross Sales,Discounts,Service Charges,Net Sales,Gift Card Sales,Tax,Tip,Partial Refunds,Total Collected,Source,Card,Card Entry Methods,Cash,Square Gift Card,Other Tender,Other Tender Type,Tender Note,Fees,Net Total,Transaction ID,Payment ID,Description,Event Type,Transaction Status",
+      "2026-07-01,09:14:22,Eastern Time (US & Canada),$20.00,-$2.00,$1.00,$19.00,$0.00,$1.60,$3.00,$0.00,$23.60,Register,$23.60,Tapped,$0.00,$0.00,$0.00,,,-$0.71,$22.89,txA1,payA1,Latte x 4,Payment,Complete",
+      "2026-07-01,09:20:00,Eastern Time (US & Canada),$10.00,$0.00,$0.00,$10.00,$0.00,$0.80,$0.00,$0.00,$10.80,Register,$0.00,,$10.80,$0.00,$0.00,,,$0.00,$10.80,txA2,payA2,Beans,Payment,Complete",
+      "2026-07-01,10:00:00,Eastern Time (US & Canada),$5.00,$0.00,$0.00,$5.00,$25.00,$0.40,$0.00,$0.00,$30.40,Register,$25.40,Chip,$0.00,$5.00,$0.00,,,-$0.76,$29.64,txA3,payA3,Gift card,Payment,Complete",
+      "2026-07-02,11:00:00,Eastern Time (US & Canada),($20.00),$2.00,$0.00,($18.00),$0.00,($1.44),$0.00,$0.00,($19.44),Register,($19.44),,$0.00,$0.00,$0.00,,,$0.00,($19.44),txA4,payA4,Refund,Refund,Complete"
+    ),
+    entries: 4,
+    totals: { clearing: 2289 + 2464 - 1944, cash: 1080, gift: 500 - 2500, fees: 71 + 76, returns: 200 + 1800, sales: -2100 - 1000 - 500, tax: -160 - 80 - 40 + 144, tips: -300 },
+  },
+  {
+    id: "clover",
+    file: csv(
+      "Payment Date,Payment ID,Tender,Card Brand,Currency,Amount,Tax Amount,Tip Amount,Service Charge Amount,Customer Name,Order ID,Result,# Refunds,Refund Amount",
+      "23-Jul-2026 09:34 PM EDT,CLV1,Credit Card,VISA,USD,$21.60,$1.60,$4.00,$0.00,,O1,SUCCESS,0,$0.00",
+      "23-Jul-2026 09:40 PM EDT,CLV2,Cash,,USD,$10.80,$0.80,$0.00,$0.00,,O2,SUCCESS,0,$0.00",
+      "24-Jul-2026 10:00 AM EDT,CLV3,Debit Card,MC,USD,$32.40,$2.40,$0.00,$0.00,,O3,SUCCESS,1,$5.00",
+      "24-Jul-2026 10:05 AM EDT,CLV4,Credit Card,MC,USD,$50.00,$0.00,$0.00,$0.00,,O4,FAIL,0,$0.00"
+    ),
+    entries: 3,
+    leftOut: ["FAIL"],
+    totals: { clearing: 2560 + 2740, cash: 1080, returns: 500, sales: -2000 - 1000 - 3000, tax: -160 - 80 - 240, tips: -400 },
+  },
+  {
+    id: "toast",
+    file: csv(
+      "Payment Id,Order Id,Order #,Paid Date,Order Date,Check Id,Check #,Tab Name,Server,Table,Dining Area,Service,Dining Option,House Account #,Amount,Tip,Gratuity,Total,Swiped Card Amount,Keyed Card Amount,Amount Tendered,Refunded,Refund Date,Refund Amount,Refund Tip Amount,Void User,Void Approver,Void Date,Status,Type,Cash Drawer,Card Type,Other Type,Email,Phone,Last 4 Card Digits,V/MC/D Fees,Receipt,Source",
+      "9001,8001,12,7/3/26 6:30 PM,7/3/26 5:10 PM,7001,12,,Sam L,4,Main,Dinner,Dine In,,100.00,18.00,5.00,123.00,123.00,0.00,0.00,,,,,,,,CAPTURED,Credit,,VISA,,,,1111,3.10,r1,In Store",
+      "9002,8002,13,7/3/26 7:00 PM,7/3/26 6:10 PM,7002,13,,Sam L,5,Main,Dinner,Dine In,,40.00,0.00,0.00,40.00,0.00,0.00,50.00,,,,,,,,,Cash,Bar,,,,,,0.00,r2,In Store",
+      "9003,8003,14,7/4/26 7:00 PM,7/4/26 6:10 PM,7003,14,,Kim D,6,Main,Dinner,Dine In,,30.00,6.00,0.00,36.00,36.00,0.00,0.00,PARTIAL,7/5/26 9:00 AM,10.00,2.00,,,,CAPTURED,Credit,,MC,,,,2222,1.02,r3,In Store",
+      "9004,8004,15,7/4/26 8:00 PM,7/4/26 7:10 PM,7004,15,,Kim D,7,Main,Dinner,Dine In,,55.00,0.00,0.00,55.00,55.00,0.00,0.00,,,,,Kim D,Kim D,7/4/26 8:05 PM,VOIDED,Credit,,MC,,,,3333,0.00,r4,In Store"
+    ),
+    entries: 3,
+    leftOut: ["VOIDED"],
+    totals: { clearing: 12300 - 310 + 3600 - 1200 - 102, cash: 4000, fees: 412, returns: 1200, sales: -17000, tips: -2900 },
+  },
+  {
+    id: "shopify",
+    file: csv(
+      "Transaction Date,Type,Order,Card Brand,Card Source,Payout Status,Payout Date,Available On,Amount,Fee,Net,Checkout,Payment Method Name,Presentment Amount,Presentment Currency,Currency",
+      "2026-07-01 09:14:22 -0500,charge,#1001,visa,online,paid,2026-07-03,2026-07-03,54.00,1.87,52.13,c1,card,54.00,USD,USD",
+      "2026-07-02 10:00:00 -0500,refund,#1001,visa,online,paid,2026-07-05,2026-07-05,-20.00,0.00,-20.00,c1,card,-20.00,USD,USD",
+      "2026-07-03 00:00:00 -0500,payout,,,,paid,2026-07-03,2026-07-03,-52.13,0.00,-52.13,,,,,USD"
+    ),
+    entries: 2,
+    leftOut: ["payout"],
+    totals: { clearing: 5213 - 2000, fees: 187, returns: 2000, sales: -5400 },
+  },
+  {
+    id: "stripe",
+    file: csv(
+      "balance_transaction_id,created_utc,created,available_on_utc,available_on,currency,gross,fee,net,reporting_category,source_id,description",
+      "txn_a,2026-07-01 14:00:00,2026-07-01 10:00:00,2026-07-03,2026-07-03,usd,250.00,7.55,242.45,charge,ch_a,Invoice 14",
+      "txn_b,2026-07-04 14:00:00,2026-07-04 10:00:00,2026-07-04,2026-07-04,usd,-50.00,0.00,-50.00,refund,re_b,REFUND FOR CHARGE",
+      "txn_c,2026-07-05 14:00:00,2026-07-05 10:00:00,2026-07-05,2026-07-05,usd,-4.20,0.00,-4.20,fee,,Billing usage",
+      "txn_d,2026-07-06 14:00:00,2026-07-06 10:00:00,2026-07-06,2026-07-06,usd,-188.25,0.00,-188.25,payout,po_d,STRIPE PAYOUT"
+    ),
+    entries: 3,
+    leftOut: ["payout"],
+    totals: { clearing: 24245 - 5000 - 420, fees: 755 + 420, returns: 5000, sales: -25000 },
+  },
+  {
+    id: "paypal",
+    file: csv(
+      '"Date","Time","TimeZone","Name","Type","Status","Currency","Gross","Fee","Net","From Email Address","To Email Address","Transaction ID","Item Title","Shipping and Handling Amount","Sales Tax","Balance Impact"',
+      '"07/01/2026","09:00:00","PDT","Ivy Chen","Express Checkout Payment","Completed","USD","118.00","-4.61","113.39","ivy@example.com","shop@example.com","PP1","Vase","10.00","8.00","Credit"',
+      '"07/02/2026","09:00:00","PDT","Ivy Chen","Payment Refund","Completed","USD","-118.00","4.12","-113.88","shop@example.com","ivy@example.com","PP2","Vase","10.00","8.00","Debit"',
+      '"07/03/2026","09:00:00","PDT","Print House","PreApproved Payment Bill User Payment","Completed","USD","-30.00","0.00","-30.00","shop@example.com","print@example.com","PP3","","0.00","0.00","Debit"',
+      '"07/04/2026","09:00:00","PDT","","General Withdrawal","Completed","USD","-1,050.00","0.00","-1,050.00","shop@example.com","","PP4","","","","Debit"',
+      '"07/05/2026","09:00:00","PDT","Jo Bell","Mobile Payment","Pending","EUR","20.00","0.00","20.00","jo@example.com","shop@example.com","PP5","","","","Credit"'
+    ),
+    entries: 2,
+    leftOut: ["General Withdrawal", "Pending", "PreApproved Payment Bill User Payment: money you spent from the balance"],
+    totals: { clearing: 11339 - 11388, fees: 461 - 412, returns: 11000, sales: -10000, shipping: -1000 },
+  },
+  {
+    id: "venmo",
+    file: csv(
+      "Account Statement - (@corner-shop),,,,,,,,,,,,,,,,,,",
+      "Account Activity,,,,,,,,,,,,,,,,,,",
+      ",ID,Datetime,Type,Status,Note,From,To,Amount (total),Amount (tip),Amount (tax),Amount (fee),Tax Rate,Tax Exempt,Funding Source,Destination,Beginning Balance,Ending Balance,Statement Period Venmo Fees",
+      ",,,,,,,,,,,,,,,,$10.00,,",
+      ",4100000000000000001,2026-07-01T12:00:00,Payment,Complete,Candles,Ada Park,Corner Shop,+ $53.00,$3.00,$4.00,$1.11,8%,,,Venmo balance,,,",
+      ",4100000000000000002,2026-07-02T12:00:00,Payment,Complete,Lunch,Corner Shop,Deli,- $12.00,0,0,,,,Venmo balance,,,,",
+      ",4100000000000000003,2026-07-03T12:00:00,Standard Transfer,Issued,,,,- $40.00,0,0,,,,,Bank,,,",
+      ",,,,,,,,,,,,,,,,,$9.89,$1.11"
+    ),
+    entries: 1,
+    leftOut: ["Payment: money you spent from the balance", "Standard Transfer"],
+    totals: { clearing: 5189, fees: 111, sales: -4600, tax: -400, tips: -300 },
+  },
+  {
+    id: "amazon",
+    file: csv(
+      '"Includes Amazon Marketplace, Fulfillment by Amazon (FBA), and Amazon Webstore transactions"',
+      '"All amounts in USD, unless specified"',
+      '"Definitions:"',
+      '"Sales tax collected: Includes sales tax collected from buyers for product sales, shipping, and gift wrap."',
+      '"date/time","settlement id","type","order id","sku","description","quantity","marketplace","fulfillment","order city","order state","order postal","tax collection model","product sales","product sales tax","shipping credits","shipping credits tax","gift wrap credits","giftwrap credits tax","Regulatory Fee","Tax On Regulatory Fee","promotional rebates","promotional rebates tax","marketplace withheld tax","selling fees","fba fees","other transaction fees","other","total"',
+      '"Jul 1, 2026 12:03:04 AM PDT","55501","Order","111-1","SKU1","Mug","1","amazon.com","Amazon","AUSTIN","TX","78701","MarketplaceFacilitator","40.00","3.30","5.00","0.41","0","0","0","0","-5.00","-0.41","-3.30","-6.00","-4.75","0","0","29.25"',
+      '"Jul 2, 2026 1:00:00 PM PDT","55501","Refund","111-1","SKU1","Mug","1","amazon.com","Amazon","AUSTIN","TX","78701","MarketplaceFacilitator","-40.00","-3.30","0","0","0","0","0","0","0","0","3.30","4.80","0","0","0","-35.20"',
+      '"Jul 3, 2026 1:00:00 PM PDT","55501","Service Fee","","","Subscription","","","","","","","","0","0","0","0","0","0","0","0","0","0","0","0","0","0","-39.99","-39.99"',
+      '"Jul 4, 2026 1:00:00 PM PDT","55501","Transfer","","","To your account ending in: 999","","","","","","","","0","0","0","0","0","0","0","0","0","0","0","0","0","0","-100.00","-100.00"'
+    ),
+    entries: 3,
+    leftOut: ["Transfer"],
+    totals: { clearing: 2925 - 3520 - 3999, fees: 1075 - 480 + 3999, returns: 500 + 4000, sales: -4000, shipping: -500 },
+  },
+  {
+    id: "etsy",
+    file: csv(
+      "Date,Type,Title,Info,Currency,Amount,Fees & Taxes,Net,Tax Details",
+      '"July 30, 2026",Sale,Payment for Order #5001,Order #5001,USD,$32.00,--,$32.00,--',
+      '"July 30, 2026",Fee,Transaction fee: Scarf,Order #5001,USD,--,-$2.08,-$2.08,--',
+      '"July 29, 2026",Refund,Refund for Order #4990,Order #4990,USD,-$18.00,--,-$18.00,--',
+      '"July 29, 2026",Fee,Credit for transaction fee,Order #4990,USD,--,$1.17,$1.17,--',
+      '"July 28, 2026",Marketing,Etsy Ads,,USD,--,-$5.00,-$5.00,--',
+      '"July 27, 2026",Deposit,$120.00 sent to your bank account,,USD,--,--,--,--'
+    ),
+    entries: 5,
+    leftOut: ["Deposit"],
+    totals: { clearing: 3200 - 208 - 1800 + 117 - 500, fees: 208 - 117 + 500, returns: 1800, sales: -3200 },
+  },
+  {
+    id: "jobber",
+    file: csv(
+      "Invoice #,Client name,Job #s,Issued date,Due date,Marked paid date,Status,Line items,Pre-tax total ($),Total ($),Tax amount ($),Discount ($),Balance ($)",
+      '301,Faye Okafor,88,"Jul 01, 2026","Jul 31, 2026","Jul 12, 2026",Paid,Lawn care,180.00,194.85,14.85,20.00,0.00',
+      '302,Gus Albright,89,"Jul 02, 2026","Aug 01, 2026",,Awaiting Payment,Hedges,90.00,97.43,7.43,0.00,97.43'
+    ),
+    entries: 1,
+    leftOut: ["Awaiting Payment"],
+    totals: { clearing: 19485, sales: -18000, tax: -1485 },
+  },
+  {
+    id: "freshbooks",
+    file: csv(
+      "Client Name,Invoice #,Date Issued,Date Due,Invoice Status,Date Paid,Item Name,Item Description,Rate,Quantity,Discount Percentage,Line Subtotal,Tax 1 Type,Tax 1 Amount,Tax 2 Type,Tax 2 Amount,Line Total,Currency",
+      "Hale Studio,0000041,07/01/2026,07/31/2026,paid,07/09/2026,Design,Logo,100.00,5,0,500.00,Sales Tax,41.25,,0.00,541.25,USD",
+      "Hale Studio,0000041,07/01/2026,07/31/2026,paid,07/09/2026,Hosting,One year,120.00,1,0,120.00,,0.00,,0.00,120.00,USD",
+      "Ines Roy,0000042,07/02/2026,08/01/2026,sent,,Design,Banner,100.00,2,0,200.00,,0.00,,0.00,200.00,USD"
+    ),
+    entries: 1,
+    leftOut: ["sent"],
+    totals: { clearing: 66125, sales: -62000, tax: -4125 },
+  },
+];
+
+function knownExports() {
+  console.log("\n— the exports that are known —");
+  for (const c of KNOWN) {
+    const f = read(c.id, c.file);
+    const name = tool(c.id).name;
+    check(`${name}: known by its headings, and every row adds up`, f.known && f.problems.length === 0 && balanced(f) && f.entries.length === c.entries, [f.known, f.problems, f.entries.length]);
+    check(`${name}: each part goes where it belongs`, same(totals(f), c.totals), totals(f));
+    check(`${name}: what isn't a sale is left out and listed`, JSON.stringify(f.leftOut.map((l) => l.why).sort()) === JSON.stringify([...(c.leftOut ?? [])].sort()), f.leftOut);
+    check(`${name}: no other tool's export looks like it`, TOOLS.every((t) => t.id === c.id || !readSalesFile(t, parseCsv(c.file)).ok));
+  }
+  check("every known export has a file here", Object.keys(PRESETS).sort().join() === KNOWN.map((c) => c.id).sort().join());
+  const square = KNOWN.find((c) => c.id === "square")!.file;
+  check("a known export with a row that doesn't add up is refused", read("square", square.replace("$22.89", "$22.98")).problems.some((p) => /row 1 .*\$22\.89, the file says \$22\.98/.test(p)));
+  const wrong = readSalesFile(tool("stripe"), parseCsv(square));
+  check("one tool's export under another's name is sent back", !wrong.ok && /Square's export, not Stripe's/.test(wrong.error));
+  check("Amazon's euro file is refused by its own preamble", !readSalesFile(tool("amazon"), parseCsv(KNOWN.find((c) => c.id === "amazon")!.file.replace("amounts in USD", "amounts in EUR"))).ok);
+  const hand = read("stripe", "Date,Type,Amount\r\n2026-07-01,charge,5.00");
+  check("another file from a known tool still has its columns picked by hand", !hand.known && hand.entries.length === 1);
+}
 
 function pure() {
   console.log("\n— amounts and dates —");
@@ -260,6 +436,7 @@ async function withDatabase() {
 
 Promise.resolve()
   .then(pure)
+  .then(knownExports)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);
