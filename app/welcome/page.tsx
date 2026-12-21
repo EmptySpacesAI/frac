@@ -56,7 +56,7 @@ export default async function WelcomePage({ searchParams }: { searchParams: SP }
           )}
           <InvitationList invitations={invitations} />
           {invitations.length > 0 && (
-            <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Or start your own</div>
+            <div className="text-xs font-medium text-muted-foreground">Or start your own</div>
           )}
           <CreateCompanyForm />
         </CardContent>

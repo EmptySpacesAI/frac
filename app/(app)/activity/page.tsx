@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Activity" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const PAGE = 100;
 
 type SP = Promise<{ before?: string; id?: string }>;

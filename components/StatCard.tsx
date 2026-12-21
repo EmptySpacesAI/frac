@@ -24,8 +24,8 @@ export default function StatCard({
             which outranks a plain text-2xl — so override at the same variant. */}
         <CardTitle
           className={cn(
-            // Figures in mono, as on the Overview (S83).
-            "font-mono text-2xl tracking-tight group-data-[size=sm]/card:text-2xl",
+            // Large figures in Geist set tight, as on the Overview (S83).
+            "text-2xl tracking-[-0.045em] group-data-[size=sm]/card:text-2xl",
             emphasized ? "font-semibold" : "font-medium"
           )}
         >

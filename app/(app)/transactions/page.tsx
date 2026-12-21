@@ -61,7 +61,7 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Transactions" };
 
 // Column headings: small caps on a muted header row.
-const HEAD = "text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "text-xs font-medium text-muted-foreground";
 
 // Rows per page. Every row hydrates a combobox and a dialog or two, so the
 // page is paged rather than capped (H14).

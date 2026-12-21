@@ -505,7 +505,7 @@ export function SearchButton() {
       onClick={palette.open}
       // The platform's own shortcut once known (A6-35).
       aria-keyshortcuts={mac === null ? undefined : mac ? "Meta+K" : "Control+K"}
-      className="flex h-8 w-full min-w-0 items-center gap-2 border border-input bg-transparent px-2.5 text-sm text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:bg-input/30 dark:hover:bg-input/50"
+      className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 text-sm text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <Search className="size-4 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate text-left">Search…</span>

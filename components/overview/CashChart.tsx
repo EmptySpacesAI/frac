@@ -10,7 +10,7 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } f
 
 // UTC, like every formatter in lib/period.ts (H11).
 
-const config = { cash: { label: "Cash", color: "var(--foreground)" } } satisfies ChartConfig;
+const config = { cash: { label: "Cash", color: "var(--chart-1)" } } satisfies ChartConfig;
 
 // Cash on hand at each month end, the last point being today: the shape of the
 // balance behind the hero figure. One series, so no legend; no y-axis either —
@@ -83,7 +83,7 @@ export default function CashChart({ data }: { data: CashPoint[] }) {
             stroke="var(--color-cash)"
             strokeWidth={2}
             fill="var(--color-cash)"
-            fillOpacity={0.07}
+            fillOpacity={0.1}
             // Fill down to the lowest point, not to zero: an overdrawn month
             // would otherwise shade above the line.
             baseValue="dataMin"

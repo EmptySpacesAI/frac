@@ -40,7 +40,7 @@ export async function generateMetadata({ params }: { params: Params }) {
 }
 type SP = Promise<{ q?: string; from?: string; to?: string; period?: string; page?: string }>;
 
-const HEAD = "text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "text-xs font-medium text-muted-foreground";
 
 // Lines per page, as on /transactions.
 // A row is about 10 KB of page, and a small server takes seconds to write 250.

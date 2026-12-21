@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Rules" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 // What the books have been taught: one row per counterparty and direction,
 // learned every time someone changes a category on Transactions. Visible so a

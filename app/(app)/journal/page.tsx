@@ -47,7 +47,7 @@ export const metadata = { title: "Journal" };
 
 type SP = Promise<{ q?: string; from?: string; to?: string; period?: string; page?: string }>;
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 // Entries per page; each carries a menu and two dialogs to hydrate (H14).
 // A row is about 10 KB of page, and a small server takes seconds to write 250.

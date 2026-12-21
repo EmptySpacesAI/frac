@@ -6,7 +6,7 @@ import type { InvoiceView } from "@/lib/invoices";
 import { formatUSD } from "@/lib/money";
 import { formatDate } from "@/lib/period";
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export const STATE_VARIANT: Record<DocumentState, "secondary" | "positive" | "warning" | "destructive" | "outline"> = {
   draft: "outline",
@@ -36,12 +36,12 @@ export default function InvoiceDocument({ invoice: i, heading: Heading = "h2" }:
     <article className="space-y-8 p-5 sm:p-8">
       <header className="flex flex-wrap items-start justify-between gap-6">
         <div className="min-w-0 flex-1 basis-56">
-          <p className="font-heading text-lg font-semibold wrap-break-word">{i.company}</p>
+          <p className="font-heading text-lg font-medium wrap-break-word">{i.company}</p>
           {i.fromDetails && <p className="mt-1 text-sm whitespace-pre-line text-muted-foreground wrap-break-word">{i.fromDetails}</p>}
         </div>
         <div className="space-y-1 sm:text-right">
           <div className="flex items-center gap-2 sm:justify-end">
-            <Heading className="font-heading text-lg font-semibold">{i.number ? `Invoice ${i.number}` : "Invoice"}</Heading>
+            <Heading className="font-heading text-lg font-medium">{i.number ? `Invoice ${i.number}` : "Invoice"}</Heading>
             <Badge variant={STATE_VARIANT[i.state]}>{STATE_LABEL[i.state]}</Badge>
           </div>
           <p className="text-sm text-muted-foreground">Dated {formatDate(i.date)}</p>
@@ -50,7 +50,7 @@ export default function InvoiceDocument({ invoice: i, heading: Heading = "h2" }:
       </header>
 
       <div>
-        <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Bill to</p>
+        <p className="text-xs font-medium text-muted-foreground">Bill to</p>
         <p className="mt-1 text-sm font-medium wrap-break-word">{i.billToName}</p>
         {i.billToAddress && <p className="text-sm whitespace-pre-line text-muted-foreground wrap-break-word">{i.billToAddress}</p>}
       </div>

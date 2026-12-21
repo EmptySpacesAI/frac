@@ -39,7 +39,7 @@ the workspace knows now):
    in Uncategorized for a person to split (**Split**, part to 2600 and part to
    5210). If 2600 is ever paid past zero, the close checklist and the Overview
    say so. Tolerant of the bank spelling a name a little differently from
-   Google. A name comes from Google or GitHub, or is typed once when an email
+   Google. A name comes from Google, or is typed once when an email
    account is created (`/login/create`), and can't be changed afterwards: Better
    Auth's `/update-user` is disabled. So a name that matches a vendor is one an
    owner chose for themselves on their way in — only owners count as founders,

@@ -216,10 +216,10 @@ export default function SplitButton({
         <Table className="table-fixed" aria-label="Split parts">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-0 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <TableHead className="pl-0 text-xs font-medium text-muted-foreground">
                 Category
               </TableHead>
-              <TableHead className="w-48 text-right text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <TableHead className="w-48 text-right text-xs font-medium text-muted-foreground">
                 Amount
               </TableHead>
               <TableHead className="w-10 pr-0">
@@ -312,7 +312,7 @@ export default function SplitButton({
           </Button>
           <div className="flex flex-wrap items-center gap-4">
             <div>
-              <span className="mr-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <span className="mr-2 text-xs font-medium text-muted-foreground">
                 Allocated
               </span>
               <span className="font-mono">
@@ -320,7 +320,7 @@ export default function SplitButton({
               </span>
             </div>
             <div>
-              <span className="mr-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <span className="mr-2 text-xs font-medium text-muted-foreground">
                 Remaining
               </span>
               <span

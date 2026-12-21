@@ -15,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { bookOpeningFromBank } from "./actions";
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 // Do the books match the bank? Each bank account's balance in the books beside
 // the balance the bank last reported (lib/reconcile.ts, sweep S9). A gap that

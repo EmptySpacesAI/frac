@@ -124,7 +124,7 @@ function SectionBlock({
   return (
     <section className={divider ? "border-t" : undefined}>
       <div className="flex items-baseline justify-between gap-4 border-b bg-muted/50 px-4 py-2">
-        <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <h2 className="text-xs font-medium text-muted-foreground">
           {label}
         </h2>
         <p className="truncate text-xs text-muted-foreground">{blurb}</p>

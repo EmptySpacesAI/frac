@@ -95,7 +95,7 @@ export function safeNextPath(value: unknown): string {
 /**
  * Local-only auth bypass, for running the app without an IdP.
  *
- * Signing in for real needs a Google or GitHub OAuth app registered with a
+ * Signing in with Google for real needs an OAuth app registered with a
  * localhost redirect URI, and its credentials in .env — docs/sign-in.md.
  * The bypass runs the app with none.
  *

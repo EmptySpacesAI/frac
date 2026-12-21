@@ -228,7 +228,7 @@ function Compared({ period, report }: { period: Period; report: ComparedProfitAn
   const section = (title: string, rows: ComparedProfitAndLoss["income"], total: ComparedProfitAndLoss["totalIncome"], upIsGood: boolean) => (
     <>
       <tr className="bg-muted/50">
-        <th colSpan={columns} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <th colSpan={columns} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
           {title}
         </th>
       </tr>
@@ -261,7 +261,7 @@ function Compared({ period, report }: { period: Period; report: ComparedProfitAn
           <caption className="sr-only">Profit and loss compared with {comparisons.map((c) => c.label.toLowerCase()).join(" and ")}</caption>
           <thead>
             <tr className="border-b align-bottom">
-              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium text-muted-foreground">
                 Account
               </th>
               <th scope="col" className={head}>
@@ -359,7 +359,7 @@ function ColumnsTable({ caption, report, columns }: { caption: string; report: C
   const section = (title: string, rows: ColumnRow[], columnTotals: number[], label: string) => (
     <>
       <tr className="bg-muted/50">
-        <th colSpan={columns.length + 2} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <th colSpan={columns.length + 2} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
           {title}
         </th>
       </tr>
@@ -408,7 +408,7 @@ function ColumnsTable({ caption, report, columns }: { caption: string; report: C
           <caption className="sr-only">{caption}</caption>
           <thead>
             <tr className="border-b">
-              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium text-muted-foreground">
                 Account
               </th>
               {columns.map((c) => (

@@ -139,7 +139,7 @@ function BudgetTable({ report, running, yearName }: { report: BudgetReport; runn
   const section = (title: string, rows: BudgetRow[], total: BudgetFigures, moreIsGood: boolean) => (
     <Fragment>
       <tr className="bg-muted/50">
-        <th colSpan={7} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <th colSpan={7} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
           {title}
         </th>
       </tr>
@@ -184,7 +184,7 @@ function BudgetTable({ report, running, yearName }: { report: BudgetReport; runn
               </th>
             </tr>
             <tr className="border-b">
-              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium text-muted-foreground">
                 Account
               </th>
               {["month", "year"].map((k) => (

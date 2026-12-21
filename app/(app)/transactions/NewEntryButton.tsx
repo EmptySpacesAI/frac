@@ -226,13 +226,13 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
           <Table className="table-fixed" aria-label="Entry lines">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-0 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                <TableHead className="pl-0 text-xs font-medium text-muted-foreground">
                   Account
                 </TableHead>
-                <TableHead className="w-36 text-right text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                <TableHead className="w-36 text-right text-xs font-medium text-muted-foreground">
                   Debit
                 </TableHead>
-                <TableHead className="w-36 text-right text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                <TableHead className="w-36 text-right text-xs font-medium text-muted-foreground">
                   Credit
                 </TableHead>
                 <TableHead className="w-10 pr-0">
@@ -350,13 +350,13 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
           </Button>
           <div className="flex flex-wrap items-center gap-4">
             <div>
-              <span className="mr-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <span className="mr-2 text-xs font-medium text-muted-foreground">
                 Debits
               </span>
               <span className="font-mono">{formatUSD(debitTotal)}</span>
             </div>
             <div>
-              <span className="mr-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <span className="mr-2 text-xs font-medium text-muted-foreground">
                 Credits
               </span>
               <span className="font-mono">{formatUSD(creditTotal)}</span>

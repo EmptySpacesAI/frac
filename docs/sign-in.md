@@ -2,19 +2,20 @@
 
 [Better Auth](https://www.better-auth.com), configured in `lib/auth/server.ts`, runs
 inside the app: no auth vendor, nothing billed per user. People sign in with
-**GitHub**, **Google**, or an **email and a password**; a provider's button appears on
-`/login` only when both of its `.env` keys are set, and the email form is always
-there. Its tables sit beside the ledger in `rebase_books` — `User`,
+**Google** or an **email and a password**; the Google button appears on `/login` only
+when both of its `.env` keys are set, and the email form is always there. GitHub was a
+third way in until 2026-12-21; an account that only ever used it sets a password through
+*Forgot password?* (below). Its tables sit beside the ledger in `rebase_books` — `User`,
 `Session` (one row per signed-in browser; the `rbk.session_token` cookie —
 `__Secure-rbk.session_token` under https — holds its token), `AuthAccount` (a user's
-GitHub and Google identities and their password, as provider `credential`, scrypt-hashed:
+Google identity, any GitHub one from before 2026-12-21, and their password, as provider `credential`, scrypt-hashed:
 Better Auth's `account`, renamed because `Account` is the ledger) and `Verification`
 (OAuth state, and create-account and set-password links — those by a hash of their token, so a dump holds none that works). They are global tables, reached through `systemDb`.
 
 The rules, checked by `pnpm run verify:auth` (all but the rate limit and the 7-day
 expiry, which need a production build and a week):
 
-- **Anyone can create an account, with a verified email.** An email Google or GitHub
+- **Anyone can create an account, with a verified email.** An email Google
   doesn't vouch for is refused outright (`databaseHooks.user.create.before`) rather
   than left to squat on the address. A new account belongs to no workspace and lands
   on `/welcome`, which is where they name their company — self-serve, no operator.
@@ -33,7 +34,11 @@ expiry, which need a production build and a week):
   makes nothing; its owner is emailed instead ("You already have a Frac account", saying
   how it signs in). *Forgot password?* answers the same for any address.
 - **Only a password can be reset.** *Forgot password?* mails a link only to an account
-  that has a password; one that signs in with Google or GitHub is told so, with no link.
+  that has a password; one that signs in with Google is told so, with no link. The one
+  exception is an account whose only way in was GitHub, which Frac no longer offers:
+  it is mailed a link to *set* a password (`maySetPassword` in `lib/auth/email.ts`),
+  since it could never sign in again otherwise. For those accounts the inbox stands in
+  for the provider, as it does for an email sign-up.
   An inbox isn't the provider account: a Workspace address handed to someone new would
   otherwise let them put a password on the old holder's user — what
   `account_reassigned` refuses for Google itself — and a suspended Workspace user who
@@ -48,8 +53,8 @@ expiry, which need a production build and a week):
 - **No way to email, no email forms.** Without `RESEND_API_KEY` in production,
   `/login` offers only signing in with a password (`canSendEmail()`), not *Create an
   account* or *Forgot password?*, and the server warns at start.
-- **One person, several providers.** A GitHub sign-in with the same verified email as
-  an existing user attaches to that user. Better Auth links only when the provider
+- **One person, several ways in.** A Google sign-in with the same verified email as
+  an existing password user attaches to that user. Better Auth links only when the provider
   says the email is verified *and* the existing user's is — which, by the rule above,
   every user's is. But the *same* provider vouching for that address under a
   different account id (a Google Workspace user deleted and re-created, finance@
@@ -72,12 +77,11 @@ expiry, which need a production build and a week):
   inviter, 60 a day in all, counted apart from the sign-in links so inviting can't spend
   those. `pnpm run verify:team` holds it.
 - **Offboarding is removing access, not closing a mailbox.** A provider's "verified"
-  means the address was verified once. GitHub keeps vouching for it after the job is
-  gone, and so does Google for a Google account on a non-Google domain. So when someone
+  means the address was verified once. Google keeps vouching for it after the job is
+  gone for a Google account on a non-Google domain. So when someone
   leaves, `pnpm workspace remove-member` (or `disable`, for everywhere) — see
   [Managing workspaces](workspaces.md#managing-workspaces). For an address on a Google Workspace
-  domain, Google sign-in does still follow Workspace suspension; GitHub sign-in doesn't.
-  A password doesn't either: an email account is
+  domain, Google sign-in does still follow Workspace suspension. A password doesn't: an email account is
   someone's until they're removed or disabled, mailbox or no mailbox.
 - **Disabled users** (`User.isDisabled`) can't start a session; disabling deletes the
   open ones, and `requireWorkspace()` / `requireSession()` re-read the flag on every
@@ -101,12 +105,11 @@ expiry, which need a production build and a week):
   flooded, or the sending domain's reputation spent.
 - Provider tokens are stored encrypted (`encryptOAuthTokens`). Nothing uses them.
 
-## Setting up the providers
+## Setting up Google
 
 | | Where | Callback URL |
 |---|---|---|
 | Google | Google Cloud console → *Google Auth Platform*: set up the consent screen (External; scopes `openid`, `email`, `profile`), then *Clients* → Create client → Web application | `<APP_BASE_URL>/api/auth/callback/google` — add `http://localhost:4500/api/auth/callback/google` for local |
-| GitHub | GitHub → org settings → Developer settings → OAuth Apps → New OAuth App | `<APP_BASE_URL>/api/auth/callback/github` — an app has one callback URL, so localhost needs a second app |
 
 While Google's consent screen is in *Testing*, only the test users listed on it can
 sign in. Publish it (*Audience* → *Publish app*) to open sign-in to everyone; with only
@@ -118,6 +121,5 @@ The app's environment then carries, beside `BETTER_AUTH_SECRET` and `APP_BASE_UR
 | Key | |
 |---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | from the Google client |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | from the GitHub OAuth app |
 | `RESEND_API_KEY` | Resend's send-only key for a sending domain verified in Resend (its DKIM, SPF, MX and CNAME records in that domain's DNS). Mails the create-account and set-password links, and team invitations; without it `/login` offers neither and the server warns at start. `EMAIL_FROM` overrides the sender, by default `Frac <signin@notify.usefrac.app>`, which only Frac's own key may send as |
 | `OPENAI_APPS_CHALLENGE_TOKEN` | only while a ChatGPT plugin submission verifies the host ([ChatGPT plugin](chatgpt-plugin.md)); unset otherwise |

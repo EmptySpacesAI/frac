@@ -380,7 +380,7 @@ export default function TransactionRow({
         <TableRow id={`entry-${txn.id}`} className={cn("bg-muted/50 hover:bg-muted/50", isLast && "border-b-0")}>
           <TableCell colSpan={6} className="px-4 py-3 whitespace-normal">
             <div className="mb-2 flex items-center justify-between gap-4">
-              <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <div className="text-xs font-medium text-muted-foreground">
                 Journal entry
                 {txn.journalEntry.memo ? (
                   <span className="ml-2 font-normal tracking-normal normal-case">
@@ -425,13 +425,13 @@ export default function TransactionRow({
             <Table className="max-w-2xl" aria-label={`Journal entry for ${rowLabel}`}>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className="h-7 pl-0 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <TableHead className="h-7 pl-0 text-xs font-medium text-muted-foreground">
                     Account
                   </TableHead>
-                  <TableHead className="h-7 w-28 text-right text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <TableHead className="h-7 w-28 text-right text-xs font-medium text-muted-foreground">
                     Debit
                   </TableHead>
-                  <TableHead className="h-7 w-28 pr-0 text-right text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <TableHead className="h-7 w-28 pr-0 text-right text-xs font-medium text-muted-foreground">
                     Credit
                   </TableHead>
                 </TableRow>

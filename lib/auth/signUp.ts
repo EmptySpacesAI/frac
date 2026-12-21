@@ -6,7 +6,7 @@ import { setSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import { systemDb } from "@/lib/db";
 import { CREATE_PAGE, EMAIL_MAX_LENGTH, LINK_MINUTES, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, safeNextPath, withNext } from "./constants";
-import { askerOf, mayEmail, sendAlreadyHaveAccountEmail, sendCreateAccountEmail } from "./email";
+import { askerOf, mayEmail, maySetPassword, sendAlreadyHaveAccountEmail, sendCreateAccountEmail } from "./email";
 import { recordSignup } from "./referral";
 
 // Creating an account with an email and a password, email first. Better Auth's
@@ -56,7 +56,7 @@ export async function hashedLinkIdentifier(identifier: string): Promise<string> 
  * A person's name, cleaned: control characters to spaces, invisible format
  * characters (bidi overrides, zero-width spaces) out — but not the joiners
  * ZWNJ and ZWJ, which are part of how Persian and Indic names are spelled.
- * Also what Google's or GitHub's name goes through (lib/auth/server.ts, R-L8).
+ * Also what Google's name goes through (lib/auth/server.ts, R-L8).
  */
 export function cleanPersonName(raw: string): string {
   return raw
@@ -115,7 +115,7 @@ const start = createAuthEndpoint(
       // address needn't be them — a genuine Frac email shouldn't carry a
       // stranger's choice of where it lands (R-M5).
       const providerIds = existing.accounts.map((a) => a.providerId);
-      const login = providerIds.includes("credential") ? "/login?mode=forgot" : "/login";
+      const login = maySetPassword(providerIds) ? "/login?mode=forgot" : "/login";
       sendAlreadyHaveAccountEmail(existing.user.email, providerIds, new URL(login, ctx.context.baseURL).href);
     } else {
       sendCreateAccountEmail(email, new URL(withNext(`${CREATE_PAGE}?token=${token}`, next), ctx.context.baseURL).href);
@@ -146,8 +146,8 @@ const finish = createAuthEndpoint(
     const email = link.value;
     // The user and their password in one transaction: never a user without
     // the password they chose. Confirmed: the link reached the inbox. The
-    // unique email decides a race with another link, or with a Google or
-    // GitHub sign-in since the link was sent.
+    // unique email decides a race with another link, or with a Google
+    // sign-in since the link was sent.
     let user;
     try {
       user = await systemDb.$transaction(async (tx) => {

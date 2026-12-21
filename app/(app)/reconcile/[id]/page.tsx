@@ -95,7 +95,7 @@ export default async function StatementPage({ params }: { params: Params }) {
   );
 }
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 function Finished({ work: { items, currency } }: { work: { items: Array<{ key: string; date: Date; description: string; amountCents: number }>; currency: string } }) {
   const shown = items.slice(-LISTED);

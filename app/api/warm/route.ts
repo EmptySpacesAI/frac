@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 // Wakes the database while someone is on the sign-in page. Production's Aurora
 // pauses after five quiet minutes and takes ~15 s to resume; the sign-in
 // callback is the first thing that needs it, so starting the resume as /login
-// renders overlaps it with the time spent on Google's or GitHub's consent
+// renders overlaps it with the time spent on Google's consent
 // screen (D7-1). Public and cheap: one SELECT 1 at most once a minute per
 // task — and only for the sign-in page itself. Another site's page posting
 // here every minute kept a database that should sleep awake and billed

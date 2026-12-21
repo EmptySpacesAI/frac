@@ -1,20 +1,19 @@
 import type { Metadata, Viewport } from "next";
 import { BRAND } from "@/lib/brand";
-import { Chakra_Petch, IBM_Plex_Mono } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import RouteProgress from "@/components/RouteProgress";
 import "./globals.css";
 
-// The theme's two web fonts, self-hosted by next/font: downloaded at build
-// time, served from /_next/static with a size-adjusted fallback, so first
-// paint doesn't wait on fonts.googleapis.com and no visitor's IP goes to
-// Google (M41). globals.css's --font-sans / --font-mono read these variables.
-// Applying a tweakcn theme that names other fonts: change the imports here.
-// Neither is a variable font, so the weights the UI uses are listed.
-const chakraPetch = Chakra_Petch({ subsets: ["latin"], weight: ["400", "500", "600", "700"], variable: "--font-chakra-petch", display: "swap" });
-const plexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-plex-mono", display: "swap" });
+// The theme's two web fonts, the Frac website's: self-hosted by next/font,
+// downloaded at build time, served from /_next/static with a size-adjusted
+// fallback, so first paint doesn't wait on fonts.googleapis.com and no
+// visitor's IP goes to Google (M41). globals.css's --font-sans / --font-mono
+// read these variables. Both are variable fonts, so every weight comes along.
+const geist = Geist({ subsets: ["latin"], variable: "--font-geist", display: "swap" });
+const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono", display: "swap" });
 
 // Search and social, from lib/brand.ts. The icons (app/icon.svg, favicon.ico,
 // apple-icon.png) and the social card (app/opengraph-image.png,
@@ -48,15 +47,15 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    // Paper and Ink, the page backgrounds (app/globals.css) — A6-34.
-    { media: "(prefers-color-scheme: light)", color: "#fafaf6" },
-    { media: "(prefers-color-scheme: dark)", color: BRAND.colors.tile },
+    // The page backgrounds (app/globals.css --background) — A6-34.
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#15171b" },
   ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${chakraPetch.variable} ${plexMono.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${geist.variable} ${geistMono.variable}`}>
       <body className="min-h-svh">
         <ThemeProvider>
           <TooltipProvider>

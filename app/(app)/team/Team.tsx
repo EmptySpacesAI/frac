@@ -56,7 +56,7 @@ type Member = {
   expired: boolean;
 };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export default function TeamCard({
   workspaceId,
@@ -294,8 +294,8 @@ export default function TeamCard({
             </Button>
             <p className="basis-full text-xs text-muted-foreground">
               {emailed
-                ? `We email them how to join. They sign in with that address (Google, GitHub, or email and password) and accept it there, within ${invitationDays} days.`
-                : `${BRAND.name} doesn't email the invitation — tell them to sign in with that address (Google, GitHub, or email and password) and accept it there, within ${invitationDays} days.`}
+                ? `We email them how to join. They sign in with that address (Google, or email and password) and accept it there, within ${invitationDays} days.`
+                : `${BRAND.name} doesn't email the invitation — tell them to sign in with that address (Google, or email and password) and accept it there, within ${invitationDays} days.`}
             </p>
           </form>
         </CardFooter>

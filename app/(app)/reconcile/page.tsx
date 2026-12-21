@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Reconcile" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const NUM = "text-right font-mono tabular-nums";
 
 export default async function ReconcilePage() {
@@ -115,7 +115,7 @@ function Past({ standings }: { standings: StatementStanding[] }) {
   const shown = all.slice(0, PAST_SHOWN);
   return (
     <section className="mt-8">
-      <h2 className="mb-3 font-heading text-lg font-semibold">Past statements</h2>
+      <h2 className="mb-3 font-heading text-lg font-medium">Past statements</h2>
       <Card className="gap-0 overflow-hidden py-0">
         <Table aria-label="Past statements">
           <TableHeader className="bg-muted/50">

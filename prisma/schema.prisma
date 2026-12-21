@@ -809,7 +809,7 @@ model Membership {
 }
 
 // Someone invited to a workspace. Turned into a Membership when a user with
-// this (verified: by Google or GitHub, or by a create-account link) email clicks Join — /api/invitations/accept; never
+// this (verified: by Google, or by a create-account link) email clicks Join — /api/invitations/accept; never
 // on sign-in alone (M32). Lapses after 30 days. Not a User row: Better Auth only links a sign-in to an
 // existing user whose email is already verified, so a placeholder user would
 // lock the invitee out instead.
@@ -832,7 +832,7 @@ model Invitation {
 }
 
 // A person, across every workspace they belong to. Created by Better Auth on
-// their first sign-in with Google or GitHub, only when the provider says the
+// their first sign-in with Google, only when the provider says the
 // email is verified — or by a create-account link, once it reached the address
 // (lib/auth/signUp.ts). The User, Session, AuthAccount and Verification models are
 // Better Auth's — field names are its contract. See docs/sign-in.md.
@@ -994,9 +994,9 @@ model Session {
 model AuthAccount {
   id                    String    @id @default(cuid())
   userId                String
-  // Provider's own user id, and the provider ("google", "github", or
-  // "credential" for a password, which is in `password`; accountId is then
-  // the user's id).
+  // Provider's own user id, and the provider ("google", "credential" for a
+  // password, which is in `password`, accountId then being the user's id, or
+  // "github", from before GitHub sign-in ended on 2026-12-21).
   accountId             String
   providerId            String
   accessToken           String?

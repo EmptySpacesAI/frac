@@ -110,7 +110,7 @@ export default function MonthlyFlow({ data }: { data: MonthlyFlowPoint[] }) {
         <TabsContent value="table" className="mt-4 border-t">
           <Table aria-label="Money in and out by month">
             <TableHeader className="bg-muted/50">
-              <TableRow className="text-xs tracking-wide uppercase hover:bg-transparent">
+              <TableRow className="text-xs hover:bg-transparent">
                 <TableHead className="pl-4 text-muted-foreground">Month</TableHead>
                 <TableHead className="text-right text-muted-foreground">Income</TableHead>
                 <TableHead className="text-right text-muted-foreground">Expense</TableHead>
