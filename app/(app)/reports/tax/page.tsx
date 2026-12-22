@@ -24,7 +24,7 @@ export const metadata = { title: "Tax report" };
 
 type SP = Promise<{ year?: string }>;
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 // The year's income and expense in the order of the form they go on
 // (lib/taxReport.ts). Everything on the P&L is somewhere on this page, so its
@@ -164,7 +164,7 @@ export default async function TaxReportPage({ searchParams }: { searchParams: SP
 
 const SectionRow = ({ children }: { children: React.ReactNode }) => (
   <TableRow className="bg-muted/50 hover:bg-muted/50">
-    <TableCell colSpan={3} className="py-1.5 pl-4 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+    <TableCell colSpan={3} className="py-1.5 pl-4 text-xs font-medium text-muted-foreground">
       {children}
     </TableCell>
   </TableRow>

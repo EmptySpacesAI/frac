@@ -24,7 +24,7 @@ export const metadata = { title: "General ledger" };
 
 type SP = Promise<{ from?: string; to?: string; period?: string }>;
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 // Lines the page renders; the CSV has no cap. Every closing balance is the
 // period's whatever the cap (M5); past it the rows stop early and each account
@@ -91,7 +91,7 @@ export default async function GeneralLedgerPage({ searchParams }: { searchParams
         <div className="space-y-6">
           {sections.map((s) => (
             <section key={s.type}>
-              <h2 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <h2 className="mb-2 text-xs font-medium text-muted-foreground">
                 {ACCOUNT_TYPE_LABEL[s.type]}
               </h2>
               <div className="space-y-4">

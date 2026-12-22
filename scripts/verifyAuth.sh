@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verifies sign-in end to end: the real Better Auth handlers, the hooks in
-# lib/auth/server.ts, the middleware and the database. Only Google's and
-# GitHub's servers are stand-ins (scripts/mockOAuth.mjs), and Resend's, which
+# lib/auth/server.ts, the middleware and the database. Only Google's servers
+# are stand-ins (scripts/mockOAuth.mjs), and Resend's, which
 # writes each email to a file instead (scripts/mockResend.mjs).
 #
 #   pnpm run verify:auth
@@ -92,7 +92,6 @@ OUTBOX="$TMP/outbox.jsonl"; : > "$OUTBOX"
 DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL APP_BASE_URL=$B DEV_AUTH_BYPASS=0 \
   BETTER_AUTH_SECRET="verify-auth-$(openssl rand -hex 24)" \
   GOOGLE_CLIENT_ID=verify-auth.apps.googleusercontent.com GOOGLE_CLIENT_SECRET=verify-auth \
-  GITHUB_CLIENT_ID=verify-auth GITHUB_CLIENT_SECRET=verify-auth \
   ANTHROPIC_API_KEY=verify-auth ANTHROPIC_API_BASE=http://127.0.0.1:9 \
   RESEND_API_KEY=re_verify_auth VERIFY_AUTH_OUTBOX="$OUTBOX" \
   NODE_OPTIONS="--import $PWD/scripts/mockServices.mjs" NEXT_DIST_DIR="$DIST" \
@@ -208,7 +207,7 @@ check "accepting twice is harmless" "$(accept newbie ws_acme)" "303 $B/welcome?i
 echo "3. Invited before ever signing in: they join when they accept"
 check "add-member: invited" "$(workspace_cmd add-member acme Invited@Else.test | cut -d' ' -f1-6)" "Invited@Else.test is invited as MEMBER of"
 check "no placeholder user" "$(Q "SELECT count(*) FROM \"User\" WHERE email='invited@else.test'")" "0"
-check "callback lands on /" "$(signin github invited "$(ident 3003 invited@else.test true 'Invi Ted')")" "$B/"
+check "callback lands on /" "$(signin google invited "$(ident g-3003 invited@else.test true 'Invi Ted')")" "$B/"
 check "sent to /welcome, not straight in" "$(goes -b "$TMP/invited" "$B/")" "-> /welcome"
 check "Join" "$(accept invited ws_acme)" "303 $B/"
 check "membership with the invited role" "$(Q "SELECT m.role FROM \"Membership\" m JOIN \"User\" u ON u.id=m.\"userId\" WHERE u.email='invited@else.test'")" "MEMBER"
@@ -235,12 +234,11 @@ check "the last owner can't be demoted (M30)" "$(workspace_cmd add-member acme e
 check "…and still owns it" "$(Q "SELECT role FROM \"Membership\" WHERE id='m_existing'")" "OWNER"
 
 echo "4. Unverified emails"
-check "new unverified email refused" "$(signin github squat "$(ident 4004 squat@else.test false 'Squat Ter')" | cut -d'&' -f1)" "$B/login?error=email_not_verified"
+check "new unverified email refused" "$(signin google squat "$(ident g-4004 squat@else.test false 'Squat Ter')" | cut -d'&' -f1)" "$B/login?error=email_not_verified"
 check "no user made for it" "$(Q "SELECT count(*) FROM \"User\" WHERE email='squat@else.test'")" "0"
-check "unverified email of an existing user not linked" "$(signin github mallory "$(ident 5005 existing@acme.test false 'Mallory')")" "$B/login?error=account_not_linked"
-check "no GitHub identity on that user" "$(Q "SELECT count(*) FROM \"AuthAccount\" WHERE \"userId\"='u_existing' AND \"providerId\"='github'")" "0"
-check "verified GitHub, same email → second sign-in method" "$(signin github existing-gh "$(ident 6006 existing@acme.test true 'Ex')")" "$B/"
-check "one user, two methods" "$(Q "SELECT string_agg(\"providerId\", ',' ORDER BY \"providerId\") FROM \"AuthAccount\" WHERE \"userId\"='u_existing'")" "github,google"
+check "unverified email of an existing user not linked" "$(signin google mallory "$(ident g-5005 existing@acme.test false 'Mallory')" | cut -d'&' -f1)" "$B/login?error=account_not_linked"
+check "no second identity on that user" "$(Q "SELECT count(*) FROM \"AuthAccount\" WHERE \"userId\"='u_existing'")" "1"
+check "GitHub sign-in is gone" "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-forwarded-for: 10.8.0.9' -H 'content-type: application/json' -H "origin: $B" -X POST "$B/api/auth/sign-in/social" -d '{"provider":"github","callbackURL":"/"}')" "404"
 check "the same address at the same provider under a new account isn't linked (S62)" "$(signin google reassigned "$(ident g-NEW existing@acme.test true 'New Holder')" | cut -d'&' -f1)" "$B/login?error=account_reassigned"
 check "…and gets nothing of the old holder's" "$(Q "SELECT count(*) FROM \"AuthAccount\" WHERE \"accountId\"='g-NEW'")" "0"
 
@@ -323,7 +321,7 @@ check "answered the same" "$(api x /sign-up/start '{"email":"pw@else.test","next
 check "…the owner is told" "$(mail pw@else.test 2 subject)" "You already have a Frac account"
 check "…pointing at Forgot password, not a set-password link, nor the asker's next (R-M5)" "$(mail pw@else.test 2 link | sed "s#^$B##")" "/login?mode=forgot"
 check "…and their password is untouched" "$(api pw3 /sign-in/email '{"email":"pw@else.test","password":"correct-horse-1"}')" "200 ok"
-check "a Google and GitHub user's address" "$(api x /sign-up/start '{"email":"existing@acme.test"}') $(mail existing@acme.test 1 text | grep -o 'Sign in with [A-Za-z ]*' | head -1)" "200 ok Sign in with GitHub or Google"
+check "a Google user's address" "$(api x /sign-up/start '{"email":"existing@acme.test"}') $(mail existing@acme.test 1 text | grep -o 'Sign in with [A-Za-z]*' | head -1)" "200 ok Sign in with Google"
 check "…does the same work as a new one (a link row, never usable)" "$(Q "SELECT count(*) FROM \"Verification\" WHERE identifier LIKE 'hashed:sign-up:%' AND value='existing@acme.test'")" "1"
 check "…gets no password from it" "$(Q "SELECT count(*) FROM \"AuthAccount\" WHERE \"userId\"='u_existing' AND \"providerId\"='credential'")" "0"
 check "someone asking for an address that isn't theirs makes nothing" "$(api mallory /sign-up/start '{"email":"victim@else.test"}') $(Q "SELECT count(*) FROM \"User\" WHERE email='victim@else.test'")" "200 ok 0"
@@ -430,7 +428,7 @@ check "deep link survives sign-in" "$(signin google deep "$(ident g-1 existing@a
 check "off-site callbackURL refused" "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-forwarded-for: 10.8.0.1' -H 'content-type: application/json' -H "origin: $B" -X POST "$B/api/auth/sign-in/social" -d '{"provider":"google","callbackURL":"https://evil.example/x"}')" "403"
 check "cross-site sign-in POST refused" "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-forwarded-for: 10.8.0.2' -H 'content-type: application/json' -H 'origin: https://evil.example' -H 'cookie: x=1' -X POST "$B/api/auth/sign-in/social" -d '{"provider":"google","callbackURL":"/"}')" "403"
 check "callback with an unknown state refused" "$(curl -s -o /dev/null -w '%{redirect_url}' "$B/api/auth/callback/google?code=$(ident g-1 existing@acme.test true x)&state=bogus" | cut -d= -f1)" "$B/login?error"
-check "/login offers both providers" "$(curl -s "$B/login" | grep -o 'Continue with [A-Za-z]*' | sort -u | tr '\n' ',')" "Continue with GitHub,Continue with Google,"
+check "/login offers Google, and GitHub no longer" "$(curl -s "$B/login" | grep -o 'Continue with [A-Za-z]*' | sort -u | tr '\n' ',')" "Continue with Google,"
 check "/login explains an error code" "$(curl -s "$B/login?error=unable_to_create_session" | grep -o 'Your account is disabled' | head -1)" "Your account is disabled"
 check "/login survives a hostile error code" "$(curl -s -o /dev/null -w '%{http_code}' "$B/login?error=__proto__") $(curl -s "$B/login?error=__proto__" | grep -o 'Sign-in failed (__proto__)' | head -1)" "200 Sign-in failed (__proto__)"
 

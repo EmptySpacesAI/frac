@@ -20,7 +20,7 @@ import ItemButton from "./ItemButton";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Inventory" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export default async function InventoryPage({ searchParams }: { searchParams: Promise<{ archived?: string }> }) {
   const { db, workspace, role } = await requireWorkspace();

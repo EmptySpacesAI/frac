@@ -19,7 +19,7 @@ import { finishStatement, saveTicks, tickThrough } from "../actions";
 
 type Item = { key: string; day: string; description: string; amountCents: number };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const SAVE_AFTER_MS = 500;
 
 /**

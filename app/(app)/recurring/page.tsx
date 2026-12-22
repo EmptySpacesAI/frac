@@ -25,7 +25,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Recurring" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 /** "Rent, from Harbor Credit Union", or the accounts a journal entry is on. */
 function accountsOf(r: Recurring): string {

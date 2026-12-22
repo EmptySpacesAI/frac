@@ -39,9 +39,9 @@ export const BRAND = {
   url: (process.env.APP_BASE_URL || "https://my.usefrac.app").replace(/\/+$/, ""),
   // The Empty Spaces website's tokens: the icon tile is Empty Spaces' own
   // (its public/brand/icon.svg), dark is its dark theme's background, flame the
-  // palette's Flame, the logo's mark. flame and tile are also --color-brand
-  // and --color-brand-tile in app/globals.css (CSS can't import this) and are
-  // written into app/icon.svg and public/brand/frac-*; change them together.
+  // palette's Flame, the icon's mark. flame and tile are written into
+  // app/icon.svg and public/brand/frac-*; change them together. The app's own
+  // theme is app/globals.css, the Frac website's.
   colors: { tile: "#151515", dark: "#0e0e0d", flame: "#fa520f" },
 } as const;
 

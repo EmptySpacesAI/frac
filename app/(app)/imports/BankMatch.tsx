@@ -40,7 +40,7 @@ export default function BankMatch({ workspaceId, tool, name, kind, bank, canEdit
 
   return (
     <section aria-labelledby={`${id}-title`}>
-      <h3 id={`${id}-title`} className="font-heading font-semibold">
+      <h3 id={`${id}-title`} className="font-heading font-medium">
         {name}
       </h3>
       <p className="mt-1 mb-3 max-w-3xl text-sm text-muted-foreground">

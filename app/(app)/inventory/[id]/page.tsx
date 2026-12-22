@@ -21,7 +21,7 @@ import { MoveButton, RemoveItemButton, RestoreItemButton, UndoButton } from "./S
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Item" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const PER_PAGE = 50;
 const KIND: Record<MovementKind, string> = { PURCHASE: "Came in", SALE: "Sold", COUNT: "Counted" };
 

@@ -41,7 +41,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Runway" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 type SP = Promise<{
   baseline?: string;
@@ -267,7 +267,7 @@ function Stat({
       <div className="text-sm text-muted-foreground">{label}</div>
       <div
         className={cn(
-          "font-mono text-2xl font-medium tracking-tight",
+          "text-2xl font-medium tracking-[-0.045em]",
           tone === "positive" && "text-positive",
           tone === "negative" && "text-negative"
         )}

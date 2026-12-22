@@ -14,7 +14,7 @@ import { BRAND } from "@/lib/brand";
 export type EmailMode = "sign-in" | "sign-up" | "forgot";
 
 const MESSAGES: Record<string, string> = {
-  INVALID_EMAIL_OR_PASSWORD: "That email and password don't match. If you signed up with GitHub or Google, use that button.",
+  INVALID_EMAIL_OR_PASSWORD: "That email and password don't match. If you signed up with Google, use that button.",
   // 10 wrong passwords for one address hold it for up to 15 minutes (lib/auth/server.ts).
   TOO_MANY_ATTEMPTS: "Too many wrong passwords for this address. Try again in 15 minutes, or reset your password.",
   PASSWORD_TOO_LONG: "That password is too long.",
@@ -30,7 +30,7 @@ const HEADINGS: Record<EmailMode, string> = {
 };
 
 /**
- * Email and password, below the GitHub and Google buttons: sign in, ask for a
+ * Email and password, below the Google button: sign in, ask for a
  * link to create an account (lib/auth/signUp.ts), or ask for a link to set a
  * password. Both links answer the same whether or not the address has an
  * account; the email that arrives is what differs (lib/auth/email.ts). Without

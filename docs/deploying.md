@@ -38,7 +38,7 @@ backward-compatible ([Schema changes](database.md#schema-changes)).
 | `ANTHROPIC_API_KEY` | Optional: turns on the AI features ([AI](ai.md)). Without it the app has none and says nothing of them. With it, each company's owner still has to turn AI on in Settings |
 | `AI_MODEL`, `AI_DAILY_CALLS`, `AI_DAILY_TOKENS` | Optional: the model (default `claude-opus-5-5`), and what one company may use in a day (default 200 calls, 500,000 tokens) ([What it costs](ai.md#what-it-costs)) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Mail the create-account and set-password links; without the key `/login` offers neither. `EMAIL_FROM` must be on the domain verified in Resend — the default is Frac's own |
-| `GOOGLE_CLIENT_ID` / `_SECRET`, `GITHUB_CLIENT_ID` / `_SECRET` | A provider's button appears only when both its keys are set ([Setting up the providers](sign-in.md#setting-up-the-providers)) |
+| `GOOGLE_CLIENT_ID` / `_SECRET` | The Google button appears only when both keys are set ([Setting up Google](sign-in.md#setting-up-google)) |
 
 `instrumentation.ts` checks them when the server starts, in production against a
 database that isn't local. It **refuses to start** without `BETTER_AUTH_SECRET`
@@ -73,7 +73,7 @@ What the hosted instance taught, and holds for any host:
   3333 directly talks plain http with an `X-Forwarded-For` of their choosing. Admit the
   port from the load balancer alone; a CDN put in front needs its ranges added there.
 - **`APP_BASE_URL` is load-bearing.** Better Auth builds the OAuth redirect URIs from
-  it, and Google and GitHub refuse one that isn't registered. `BRAND.url`'s fallback in
+  it, and Google refuses one that isn't registered. `BRAND.url`'s fallback in
   `lib/brand.ts` must match it: the prerendered robots.txt and sitemap say that one.
 
 ## The database's CA

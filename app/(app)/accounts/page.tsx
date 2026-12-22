@@ -136,9 +136,9 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
           <Table aria-label={`${TAB_LABELS[activeType]} accounts`}>
             <TableHeader className="bg-muted/50">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="h-9 w-20 pl-4 text-xs font-medium tracking-wide text-muted-foreground uppercase">Code</TableHead>
-                <TableHead className="h-9 w-72 text-xs font-medium tracking-wide text-muted-foreground uppercase">Account</TableHead>
-                <TableHead className="h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase">Description</TableHead>
+                <TableHead className="h-9 w-20 pl-4 text-xs font-medium text-muted-foreground">Code</TableHead>
+                <TableHead className="h-9 w-72 text-xs font-medium text-muted-foreground">Account</TableHead>
+                <TableHead className="h-9 text-xs font-medium text-muted-foreground">Description</TableHead>
                 <TableHead className="h-9 w-12 pr-4">
                   <span className="sr-only">Edit</span>
                 </TableHead>

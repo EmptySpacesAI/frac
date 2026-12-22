@@ -66,7 +66,7 @@ const EXPIRY: Array<{ value: string; label: string; days: 30 | 90 | 365 | null }
   { value: "365", label: "1 year", days: 365 },
 ];
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 /**
  * The MCP page: the endpoint's address, the apps connected to it and the

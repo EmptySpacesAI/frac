@@ -121,7 +121,7 @@ Frac reads your bank and never moves money. Bank credentials are encrypted befor
 stored, each company's books are walled off by the database itself, and every change is
 logged, whether you made it or your assistant did.
 
-**[Start free →](https://my.usefrac.app/login?mode=sign-up)** &nbsp; Sign in with Google, GitHub or your email.
+**[Start free →](https://my.usefrac.app/login?mode=sign-up)** &nbsp; Sign in with Google or your email.
 
 ---
 

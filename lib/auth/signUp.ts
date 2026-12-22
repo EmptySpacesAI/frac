@@ -56,7 +56,7 @@ export async function hashedLinkIdentifier(identifier: string): Promise<string> 
  * A person's name, cleaned: control characters to spaces, invisible format
  * characters (bidi overrides, zero-width spaces) out — but not the joiners
  * ZWNJ and ZWJ, which are part of how Persian and Indic names are spelled.
- * Also what Google's or GitHub's name goes through (lib/auth/server.ts, R-L8).
+ * Also what Google's name goes through (lib/auth/server.ts, R-L8).
  */
 export function cleanPersonName(raw: string): string {
   return raw
@@ -146,8 +146,8 @@ const finish = createAuthEndpoint(
     const email = link.value;
     // The user and their password in one transaction: never a user without
     // the password they chose. Confirmed: the link reached the inbox. The
-    // unique email decides a race with another link, or with a Google or
-    // GitHub sign-in since the link was sent.
+    // unique email decides a race with another link, or with a Google
+    // sign-in since the link was sent.
     let user;
     try {
       user = await systemDb.$transaction(async (tx) => {

@@ -600,8 +600,8 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
  * re-reads memberships every time.
  *
  * This, not closing their mailbox, is how someone leaves. A provider's
- * "verified" means the address was verified once; a GitHub account (or a Google
- * account on a non-Google domain) keeps vouching for it after the job is gone.
+ * "verified" means the address was verified once; a Google account on a
+ * non-Google domain keeps vouching for it after the job is gone.
  *
  * Refuses to remove the last owner: a company with nobody who can manage it is
  * unreachable, not private. The owner rows are locked for the check, so two

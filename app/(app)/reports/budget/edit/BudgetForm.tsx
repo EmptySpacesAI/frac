@@ -81,7 +81,7 @@ export default function BudgetForm({
   const group = (title: string, type: BudgetAccount["type"], sum: number) => (
     <tbody>
       <tr className="bg-muted/50">
-        <th colSpan={4} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <th colSpan={4} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
           {title}
         </th>
       </tr>
@@ -160,7 +160,7 @@ export default function BudgetForm({
           <caption className="sr-only">Monthly budget by account</caption>
           <thead>
             <tr className="border-b">
-              <th scope="col" className="px-4 py-2 text-left text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <th scope="col" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
                 Account
               </th>
               <th scope="col" className={`${head} hidden sm:table-cell`}>{lastYearName}, average month</th>

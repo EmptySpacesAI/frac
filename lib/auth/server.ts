@@ -19,19 +19,10 @@ import { cleanPersonName, emailFirstSignUp, HASHED_LINK, hashedLinkIdentifier, S
 // provider links in our own Postgres (the global tables, through systemDb —
 // none of it is workspace data). See docs/sign-in.md.
 //
-// Three ways in: GitHub, Google, or an email and a password. A provider is
-// offered only when both of its env vars are set, so a missing credential
-// hides the button instead of failing at the provider. The order here is the
-// buttons' order: GitHub first, since most of Frac's customers are developers.
+// Two ways in: Google, or an email and a password. Google is offered only when
+// both of its env vars are set, so a missing credential hides the button
+// instead of failing at the provider.
 const socialProviders = {
-  ...(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET
-    ? {
-        github: {
-          clientId: process.env.GITHUB_CLIENT_ID,
-          clientSecret: process.env.GITHUB_CLIENT_SECRET,
-        },
-      }
-    : {}),
   ...(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
     ? {
         google: {
@@ -48,7 +39,7 @@ const socialProviders = {
 // Better Auth's prefix for a set-password link in Verification; the value is the user's id.
 const RESET_PREFIX = "reset-password:";
 
-export type SignInProvider = "google" | "github";
+export type SignInProvider = "google";
 
 export const signInProviders = Object.keys(socialProviders) as SignInProvider[];
 
@@ -61,8 +52,8 @@ export const auth = betterAuth({
   socialProviders,
   // Email and password: signing in and forgotten passwords are Better Auth's;
   // creating an account is lib/auth/signUp.ts's, email first, so its own
-  // sign-up is off. Every user's address is confirmed, as with Google and
-  // GitHub; requireEmailVerification is a backstop that never bites.
+  // sign-up is off. Every user's address is confirmed, as with Google;
+  // requireEmailVerification is a backstop that never bites.
   emailAndPassword: {
     enabled: true,
     disableSignUp: true,
@@ -71,7 +62,7 @@ export const auth = betterAuth({
     maxPasswordLength: PASSWORD_MAX_LENGTH,
     resetPasswordTokenExpiresIn: LINK_MINUTES * 60,
     // Sends a link only to an account that has a password (lib/auth/email.ts
-    // says why), so a Google or GitHub user can't gain one this way. The link
+    // says why), so a Google user can't gain one this way. The link
     // lands on /login/reset and nowhere else: whoever asks for it needn't be
     // its owner, and a `next` of theirs would pick where a genuine Frac email
     // sends the owner once signed in — an OAuth consent page for their own
@@ -137,8 +128,8 @@ export const auth = betterAuth({
         if (link && link.expiresAt > new Date()) {
           // Only a password is ever reset. Better Auth writes a link for any
           // user who asks, and its /reset-password gives one with no password
-          // a password; a Google or GitHub user is emailed no link (S62), and
-          // here one couldn't be used if it were.
+          // a password; a Google user is emailed no link (S62), and here one
+          // couldn't be used if it were.
           const credential = await systemDb.authAccount.findFirst({
             where: { userId: link.value, providerId: "credential" },
             select: { id: true },
@@ -176,13 +167,13 @@ export const auth = betterAuth({
   account: {
     // Better Auth's `account` model; ours is the ledger's chart of accounts.
     modelName: "authAccount",
-    // Nothing here calls Google or GitHub on the user's behalf, but the tokens
+    // Nothing here calls Google on the user's behalf, but the tokens
     // are stored anyway — so not in plain text.
     encryptOAuthTokens: true,
     // A second provider with the same email attaches to the existing user only
     // when that provider says the email is verified (Better Auth's rule; no
     // provider is "trusted" to skip it). A password user's address was
-    // confirmed before the account existed, so Google or GitHub links to it too.
+    // confirmed before the account existed, so Google links to it too.
     accountLinking: { enabled: true },
   },
   // Seven days from sign-in, then sign in again. Better Auth would otherwise push
@@ -244,8 +235,8 @@ export const auth = betterAuth({
         // user deleted and re-created). The same provider vouching for this
         // user under a *different* account id is that signature — a new
         // person behind the old address — so it is refused rather than
-        // linked into the old person's companies (S62). A second provider
-        // (Google, then GitHub) still links, as docs/sign-in.md describes.
+        // linked into the old person's companies (S62). A second way in (a
+        // password, then Google) still links, as docs/sign-in.md describes.
         before: async (account) => {
           const other = await systemDb.authAccount.findFirst({
             where: { userId: account.userId, providerId: account.providerId, accountId: { not: account.accountId } },

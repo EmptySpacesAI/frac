@@ -21,7 +21,7 @@ import { pageParam, single } from "@/lib/searchParams";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Bills" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const PER_PAGE = 50;
 
 export default async function BillsPage({ searchParams }: { searchParams: Promise<{ page?: string; vendor?: string }> }) {

@@ -5,7 +5,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { AGE_BUCKETS, type ageing } from "@/lib/documentMath";
 import { cn } from "@/lib/utils";
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 /** What is owed, a row for each customer (or vendor), a column for how late it is. */
 export default function AgeingTable({ aged, party, href }: { aged: ReturnType<typeof ageing>; party: string; href: (row: { party: string; partyId: string | null }) => string }) {

@@ -434,7 +434,7 @@ function KPI({
           ? "text-warning"
           : undefined;
   return (
-    <KpiLink href={href} label={label} value={<span className={cn("font-mono", toneClass)}>{value}</span>}>
+    <KpiLink href={href} label={label} value={<span className={toneClass}>{value}</span>}>
       {sub}
     </KpiLink>
   );
@@ -462,7 +462,7 @@ function ProfitTile({
       href="/reports/pnl?period=month"
       label={`Profit · ${monthLabel} so far`}
       value={
-        <span className={cn("font-mono", profit > 0 ? "text-positive" : profit < 0 ? "text-negative" : undefined)}>
+        <span className={cn(profit > 0 ? "text-positive" : profit < 0 ? "text-negative" : undefined)}>
           <Money cents={profit} />
         </span>
       }
@@ -513,7 +513,7 @@ function BurnTile({
       label={`Burn · ${thisMonthLabel} so far`}
       value={
         <span className="flex items-baseline gap-2">
-          <span className="font-mono"><Money cents={thisMonth} /></span>
+          <span><Money cents={thisMonth} /></span>
           {deltaPct !== null && (
             <span
               className={cn(

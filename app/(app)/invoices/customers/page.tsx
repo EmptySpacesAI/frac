@@ -15,7 +15,7 @@ import { RemoveCustomerButton, RestoreCustomerButton } from "./CustomerRowButton
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Customers" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export default async function CustomersPage() {
   const { db, workspace, role } = await requireWorkspace();

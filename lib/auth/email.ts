@@ -137,13 +137,9 @@ export async function deliver({ to, subject, lines, url, action, replyTo }: Emai
 
 const EXPIRY = `The link works once, for ${LINK_MINUTES} minutes.`;
 
-// "GitHub or Google": the ways in besides a password, for the wording.
+// "Google": the way in besides a password, for the wording.
 function providerNames(providerIds: string[]): string {
-  const names: Record<string, string> = { github: "GitHub", google: "Google" };
-  return providerIds
-    .flatMap((p) => names[p] ?? [])
-    .sort()
-    .join(" or ");
+  return providerIds.includes("google") ? "Google" : "";
 }
 
 /** The link to /login/create, for an address with no account. Counted by the caller (mayEmail). */
@@ -186,8 +182,8 @@ export function sendAlreadyHaveAccountEmail(to: string, providerIds: string[], l
 
 /**
  * Better Auth's forgot-password link — sent only to an account that has a
- * password. One that signs in with Google or GitHub is told so instead, with
- * no link: an inbox is not the same person as the provider account (S62). A
+ * password. One that signs in with Google is told so instead, with no link: an
+ * inbox is not the same person as the provider account (S62). A
  * Workspace address handed to someone new would otherwise let them set a
  * password on the old holder's account, and a suspended Workspace user who had
  * set one would keep getting in.

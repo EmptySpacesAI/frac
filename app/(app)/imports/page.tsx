@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Imports" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 // Sales and payroll from the tools that run them — Square, Stripe, Gusto and the
 // rest — from the file each exports (lib/tools). The bank only shows a payout
@@ -42,7 +42,7 @@ export default async function ImportsPage() {
 
       {imported.length > 0 && (
         <section className="mt-8">
-          <h2 className="mb-3 font-heading text-lg font-semibold">Imported so far</h2>
+          <h2 className="mb-3 font-heading text-lg font-medium">Imported so far</h2>
           <Card className="gap-0 overflow-hidden py-0">
             <Table aria-label="Imported so far">
               <TableHeader className="bg-muted/50">
@@ -78,7 +78,7 @@ export default async function ImportsPage() {
 
       {banks.some(Boolean) && (
         <section className="mt-8">
-          <h2 className="mb-3 font-heading text-lg font-semibold">Against the bank</h2>
+          <h2 className="mb-3 font-heading text-lg font-medium">Against the bank</h2>
           <div className="space-y-8">
             {imported.map(
               ({ tool }, i) =>

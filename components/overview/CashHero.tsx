@@ -86,9 +86,9 @@ export default function CashHero({
             Balance sheet
           </Link>
         </div>
-        <p className="mt-2 font-mono text-4xl font-medium tracking-tight sm:text-5xl">
+        <p className="mt-2 text-4xl font-medium tracking-[-0.05em] sm:text-5xl">
           {dollars}
-          <span className="text-muted-foreground">{cents}</span>
+          <span className="text-[0.78em] tracking-[-0.04em] text-muted-foreground">{cents}</span>
         </p>
         <p className="mt-2 text-sm">
           {change === 0 ? (
@@ -205,7 +205,7 @@ export default function CashHero({
         </div>
         <p
           className={cn(
-            "mt-2 font-mono text-4xl font-medium tracking-tight sm:text-5xl",
+            "mt-2 text-4xl font-medium tracking-[-0.05em] sm:text-5xl",
             runway.kind === "out" && "text-negative",
             runway.kind === "infinite" && "text-positive",
             runway.kind === "unknown" && "text-muted-foreground"

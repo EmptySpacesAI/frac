@@ -20,7 +20,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Loans" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export default async function LoansPage() {
   const { db, workspace } = await requireWorkspace();

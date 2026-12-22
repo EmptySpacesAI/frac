@@ -88,9 +88,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
           <CardDescription>
             {BRAND.tagline.charAt(0).toUpperCase() + BRAND.tagline.slice(1)}.
             {signInProviders.length > 0 && canEmail
-              ? " New here? GitHub or Google makes your account as you sign in, or create one below with your email."
+              ? " New here? Google makes your account as you sign in, or create one below with your email."
               : signInProviders.length > 0
-                ? " New here? GitHub or Google makes your account as you sign in."
+                ? " New here? Google makes your account as you sign in."
                 : canEmail
                   ? " New here? Create an account below with your email."
                   : ""}
@@ -152,7 +152,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
         </CardContent>
       </Card>
       {/* The site, the policy and the maker, linked from the sign-in page: a
-          page that is only "Continue with Google / GitHub" on a new domain is
+          page that is only "Continue with Google" on a new domain is
           what Chrome's Safe Browsing takes for a phishing kit (it flagged
           my.usefrac.app on 2026-10-13). */}
       <a href={BRAND.site.url} className="text-sm text-muted-foreground transition-colors hover:text-foreground">

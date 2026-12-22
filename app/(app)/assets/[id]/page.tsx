@@ -25,7 +25,7 @@ export async function generateMetadata({ params }: { params: Params }) {
   return { title: asset?.name ?? "Asset" };
 }
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const NUM = "text-right font-mono tabular-nums";
 
 export default async function AssetPage({ params }: { params: Params }) {

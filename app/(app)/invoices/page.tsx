@@ -22,7 +22,7 @@ import InvoiceSettingsButton from "./InvoiceSettingsButton";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Invoices" };
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const PER_PAGE = 50;
 
 export default async function InvoicesPage({ searchParams }: { searchParams: Promise<{ page?: string; customer?: string }> }) {

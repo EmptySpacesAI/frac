@@ -34,7 +34,7 @@ export const metadata = { title: "Trial balance" };
 
 type SP = Promise<{ asOf?: string; basis?: string }>;
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export default async function TrialBalancePage({ searchParams }: { searchParams: SP }) {
   const { db, workspace } = await requireWorkspace();
@@ -121,7 +121,7 @@ function Section({ label, rows, ledger, basis }: { label: string; rows: TrialBal
       <TableRow className="bg-muted/50 hover:bg-muted/50">
         <TableCell
           colSpan={4}
-          className="py-1.5 pl-4 text-xs font-medium tracking-wide text-muted-foreground uppercase"
+          className="py-1.5 pl-4 text-xs font-medium text-muted-foreground"
         >
           {label}
         </TableCell>

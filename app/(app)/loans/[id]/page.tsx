@@ -29,7 +29,7 @@ export async function generateMetadata({ params }: { params: Params }) {
   return { title: loan?.name ?? "Loan" };
 }
 
-const HEAD = "h-9 text-xs font-medium tracking-wide text-muted-foreground uppercase";
+const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const NUM = "text-right font-mono tabular-nums";
 
 const STATUS: Record<LoanPaymentRow["status"], { label: string; variant: "secondary" | "warning" | "outline" } | null> = {

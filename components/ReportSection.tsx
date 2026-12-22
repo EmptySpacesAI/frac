@@ -26,7 +26,7 @@ export default function ReportSection({
   const hasContent = rows.length > 0 || !!appendRows;
   return (
     <section className={showDivider ? "border-t" : undefined}>
-      <h2 className="border-b bg-muted/50 px-4 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+      <h2 className="border-b bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground">
         {title}
       </h2>
       {!hasContent ? (
