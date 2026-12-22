@@ -137,30 +137,9 @@ export async function deliver({ to, subject, lines, url, action, replyTo }: Emai
 
 const EXPIRY = `The link works once, for ${LINK_MINUTES} minutes.`;
 
-// "Google": the ways in besides a password that are still offered, for the wording.
+// "Google": the way in besides a password, for the wording.
 function providerNames(providerIds: string[]): string {
-  const names: Record<string, string> = { google: "Google" };
-  return [...new Set(providerIds.flatMap((p) => names[p] ?? []))].sort().join(" or ");
-}
-
-/**
- * Sign-in providers Frac has stopped offering. GitHub went on 2026-12-21; its
- * AuthAccount rows stay, but lead nowhere.
- */
-const RETIRED_PROVIDERS = ["github"];
-
-/**
- * Whether an account may set a password from an emailed link: one that has a
- * password, and one whose only ways in were providers Frac no longer offers —
- * without a link it could never sign in again. That second kind gives up what
- * sendSetPasswordEmail keeps for a Google user (the inbox standing in for the
- * provider account) because the alternative is a locked-out owner; it is the
- * same proof an email sign-up rests on. Read by the /reset-password hook in
- * ./server.ts, so a link written for anyone else stays unusable.
- */
-export function maySetPassword(providerIds: string[]): boolean {
-  if (providerIds.includes("credential")) return true;
-  return providerIds.length > 0 && providerIds.every((p) => RETIRED_PROVIDERS.includes(p));
+  return providerIds.includes("google") ? "Google" : "";
 }
 
 /** The link to /login/create, for an address with no account. Counted by the caller (mayEmail). */
@@ -195,17 +174,15 @@ export function sendAlreadyHaveAccountEmail(to: string, providerIds: string[], l
       `Someone, probably you, tried to create a ${BRAND.name} account with ${to}, which already has one. ` +
         (hasPassword
           ? `Sign in with your password${providers ? ` or with ${providers}` : ""}; if you've forgotten it, choose “Forgot password?” there.`
-          : maySetPassword(providerIds)
-            ? `It signed in with GitHub, which ${BRAND.name} no longer offers: choose “Forgot password?” there to set a password.`
-            : `Sign in with ${providers || "the way you did before"}.`),
+          : `Sign in with ${providers || "the way you did before"}.`),
       `If it wasn't you, ignore this email: nothing has changed.`,
     ],
   });
 }
 
 /**
- * Better Auth's forgot-password link — sent only to an account maySetPassword
- * allows. One that signs in with Google is told so instead, with no link: an
+ * Better Auth's forgot-password link — sent only to an account that has a
+ * password. One that signs in with Google is told so instead, with no link: an
  * inbox is not the same person as the provider account (S62). A
  * Workspace address handed to someone new would otherwise let them set a
  * password on the old holder's account, and a suspended Workspace user who had
@@ -224,19 +201,6 @@ export function sendSetPasswordEmail(user: { id: string; email: string }, url: s
 async function setPasswordEmail(user: { id: string; email: string }, url: string): Promise<Email | null> {
   const accounts = await systemDb.authAccount.findMany({ where: { userId: user.id }, select: { providerId: true } });
   const providerIds = accounts.map((a) => a.providerId);
-  if (!providerIds.includes("credential") && maySetPassword(providerIds)) {
-    return {
-      to: user.email,
-      subject: `Set a password for ${BRAND.name}`,
-      action: "Set a password",
-      url,
-      lines: [
-        `Someone asked to set a ${BRAND.name} password for ${user.email}. This account signed in with GitHub, which ${BRAND.name} no longer offers; if it was you, set a password with this link and sign in with your email from now on.`,
-        EXPIRY,
-        `If you didn't ask for this, ignore this email: nothing has changed.`,
-      ],
-    };
-  }
   if (providerIds.includes("credential")) {
     return {
       to: user.email,

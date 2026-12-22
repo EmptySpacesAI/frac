@@ -11,7 +11,7 @@ import {
   RESET_PAGE,
   SESSION_COOKIE_PREFIX,
 } from "./constants";
-import { askerOf, maySetPassword, sendSetPasswordEmail } from "./email";
+import { askerOf, sendSetPasswordEmail } from "./email";
 import { recordSignup } from "./referral";
 import { cleanPersonName, emailFirstSignUp, HASHED_LINK, hashedLinkIdentifier, SIGN_UP_PREFIX } from "./signUp";
 
@@ -21,8 +21,7 @@ import { cleanPersonName, emailFirstSignUp, HASHED_LINK, hashedLinkIdentifier, S
 //
 // Two ways in: Google, or an email and a password. Google is offered only when
 // both of its env vars are set, so a missing credential hides the button
-// instead of failing at the provider. GitHub was a third until 2026-12-21: its
-// accounts set a password instead (maySetPassword in ./email.ts).
+// instead of failing at the provider.
 const socialProviders = {
   ...(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
     ? {
@@ -127,15 +126,15 @@ export const auth = betterAuth({
         const link =
           typeof token === "string" ? await ctx.context.internalAdapter.findVerificationValue(RESET_PREFIX + token) : null;
         if (link && link.expiresAt > new Date()) {
-          // Only a password is ever reset, or set where GitHub was the only
-          // way in (maySetPassword). Better Auth writes a link for any user
-          // who asks, and its /reset-password gives one with no password a
-          // password; a Google user is emailed no link (S62), and here one
+          // Only a password is ever reset. Better Auth writes a link for any
+          // user who asks, and its /reset-password gives one with no password
+          // a password; a Google user is emailed no link (S62), and here one
           // couldn't be used if it were.
-          const accounts = await systemDb.authAccount.findMany({ where: { userId: link.value }, select: { providerId: true } });
-          if (!maySetPassword(accounts.map((a) => a.providerId))) {
-            throw APIError.from("BAD_REQUEST", { code: "INVALID_TOKEN", message: "Invalid token" });
-          }
+          const credential = await systemDb.authAccount.findFirst({
+            where: { userId: link.value, providerId: "credential" },
+            select: { id: true },
+          });
+          if (!credential) throw APIError.from("BAD_REQUEST", { code: "INVALID_TOKEN", message: "Invalid token" });
           // A good link and a password Better Auth will take: out goes
           // everyone before the new password is saved (onPasswordReset above
           // says why).

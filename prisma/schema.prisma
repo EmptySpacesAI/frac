@@ -994,9 +994,10 @@ model Session {
 model AuthAccount {
   id                    String    @id @default(cuid())
   userId                String
-  // Provider's own user id, and the provider ("google", "credential" for a
-  // password, which is in `password`, accountId then being the user's id, or
-  // "github", from before GitHub sign-in ended on 2026-12-21).
+  // Provider's own user id, and the provider ("google", or "credential" for a
+  // password, which is in `password`; accountId is then the user's id). A
+  // "github" row is from before GitHub sign-in ended on 2026-12-21: it signs
+  // nobody in.
   accountId             String
   providerId            String
   accessToken           String?

@@ -58,7 +58,7 @@ export async function register() {
 
   // Creating an account with an email, and setting a password, go by emailed
   // link (lib/auth/email.ts). Without the key /login offers neither. Loud, not
-  // fatal: GitHub, Google and existing passwords keep working meanwhile.
+  // fatal: Google and existing passwords keep working meanwhile.
   if (production && !process.env.RESEND_API_KEY) {
     console.warn(
       "\n" +

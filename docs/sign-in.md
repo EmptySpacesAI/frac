@@ -4,11 +4,10 @@
 inside the app: no auth vendor, nothing billed per user. People sign in with
 **Google** or an **email and a password**; the Google button appears on `/login` only
 when both of its `.env` keys are set, and the email form is always there. GitHub was a
-third way in until 2026-12-21; an account that only ever used it sets a password through
-*Forgot password?* (below). Its tables sit beside the ledger in `rebase_books` — `User`,
+third way in until 2026-12-21; its `AuthAccount` rows sign nobody in. Its tables sit beside the ledger in `rebase_books` — `User`,
 `Session` (one row per signed-in browser; the `rbk.session_token` cookie —
 `__Secure-rbk.session_token` under https — holds its token), `AuthAccount` (a user's
-Google identity, any GitHub one from before 2026-12-21, and their password, as provider `credential`, scrypt-hashed:
+Google identity and their password, as provider `credential`, scrypt-hashed:
 Better Auth's `account`, renamed because `Account` is the ledger) and `Verification`
 (OAuth state, and create-account and set-password links — those by a hash of their token, so a dump holds none that works). They are global tables, reached through `systemDb`.
 
@@ -34,11 +33,7 @@ expiry, which need a production build and a week):
   makes nothing; its owner is emailed instead ("You already have a Frac account", saying
   how it signs in). *Forgot password?* answers the same for any address.
 - **Only a password can be reset.** *Forgot password?* mails a link only to an account
-  that has a password; one that signs in with Google is told so, with no link. The one
-  exception is an account whose only way in was GitHub, which Frac no longer offers:
-  it is mailed a link to *set* a password (`maySetPassword` in `lib/auth/email.ts`),
-  since it could never sign in again otherwise. For those accounts the inbox stands in
-  for the provider, as it does for an email sign-up.
+  that has a password; one that signs in with Google is told so, with no link.
   An inbox isn't the provider account: a Workspace address handed to someone new would
   otherwise let them put a password on the old holder's user — what
   `account_reassigned` refuses for Google itself — and a suspended Workspace user who

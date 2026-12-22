@@ -6,7 +6,7 @@ import { setSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import { systemDb } from "@/lib/db";
 import { CREATE_PAGE, EMAIL_MAX_LENGTH, LINK_MINUTES, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, safeNextPath, withNext } from "./constants";
-import { askerOf, mayEmail, maySetPassword, sendAlreadyHaveAccountEmail, sendCreateAccountEmail } from "./email";
+import { askerOf, mayEmail, sendAlreadyHaveAccountEmail, sendCreateAccountEmail } from "./email";
 import { recordSignup } from "./referral";
 
 // Creating an account with an email and a password, email first. Better Auth's
@@ -115,7 +115,7 @@ const start = createAuthEndpoint(
       // address needn't be them — a genuine Frac email shouldn't carry a
       // stranger's choice of where it lands (R-M5).
       const providerIds = existing.accounts.map((a) => a.providerId);
-      const login = maySetPassword(providerIds) ? "/login?mode=forgot" : "/login";
+      const login = providerIds.includes("credential") ? "/login?mode=forgot" : "/login";
       sendAlreadyHaveAccountEmail(existing.user.email, providerIds, new URL(login, ctx.context.baseURL).href);
     } else {
       sendCreateAccountEmail(email, new URL(withNext(`${CREATE_PAGE}?token=${token}`, next), ctx.context.baseURL).href);

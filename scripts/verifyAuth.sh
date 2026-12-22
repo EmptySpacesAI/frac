@@ -380,17 +380,6 @@ known=$(openssl rand -hex 12)
 Q "INSERT INTO \"Verification\" (id, identifier, value, \"expiresAt\", \"updatedAt\") SELECT 'v_known', 'hashed:reset-password:' || translate(rtrim(encode(sha256(convert_to('reset-password:$known', 'UTF8')), 'base64'), '='), '+/', '-_'), id, now() + interval '1 hour', now() FROM \"User\" WHERE email='newbie@else.test'" >/dev/null
 check "…nor could they get one from a link (only a password is reset)" "$(api x /reset-password "{\"newPassword\":\"given-horse-6\",\"token\":\"$known\"}") $(Q "SELECT count(*) FROM \"AuthAccount\" a JOIN \"User\" u ON u.id=a.\"userId\" WHERE u.email='newbie@else.test' AND \"providerId\"='credential'")" "400 INVALID_TOKEN 0"
 
-echo "5e2. An account that only ever signed in with GitHub, which is gone"
-Q "INSERT INTO \"User\" (id, email, name, \"emailVerified\", \"createdAt\", \"updatedAt\") VALUES ('u_gh', 'gh@else.test', 'Git Hub', true, now(), now());
-   INSERT INTO \"AuthAccount\" (id, \"userId\", \"providerId\", \"accountId\", \"createdAt\", \"updatedAt\") VALUES ('a_gh', 'u_gh', 'github', '7007', now(), now())" >/dev/null
-check "a create-account request points it at Forgot password" "$(api x /sign-up/start '{"email":"gh@else.test"}') $(mail gh@else.test 1 link | sed "s#^$B##")" "200 ok /login?mode=forgot"
-check "…saying why" "$(mail gh@else.test 1 text | grep -o 'no longer offers' | head -1)" "no longer offers"
-check "Forgot password mails it a set-password link" "$(api x /request-password-reset '{"email":"gh@else.test","redirectTo":"/login/reset"}') $(mail gh@else.test 2 subject)" "200 ok Set a password for Frac"
-gh_token=$(python3 -c 'import sys,urllib.parse as u; print(u.parse_qs(u.urlsplit(sys.argv[1]).query)["token"][0])' "$(curl -s -o /dev/null -w '%{redirect_url}' "$(mail gh@else.test 2 link)")")
-check "…which sets one" "$(api x /reset-password "{\"newPassword\":\"github-horse-8\",\"token\":\"$gh_token\"}")" "200 ok"
-check "…and it signs in with it" "$(api gh /sign-in/email '{"email":"gh@else.test","password":"github-horse-8"}')" "200 ok"
-check "…as the same user" "$(Q "SELECT string_agg(\"providerId\", ',' ORDER BY \"providerId\") FROM \"AuthAccount\" WHERE \"userId\"='u_gh'")" "credential,github"
-
 echo "5f. A password account, disabled"
 workspace_cmd disable pw@else.test >/dev/null
 check "can't sign in, and isn't told the password was right (R-L2)" "$(api pw4 /sign-in/email '{"email":"pw@else.test","password":"brand-new-horse-2"}')" "401 INVALID_EMAIL_OR_PASSWORD"
