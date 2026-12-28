@@ -12,10 +12,11 @@
 // were checked against on 2026-12-19: Intuit's IIF Import Kit (the list file
 // QuickBooks exported and its transaction examples) and GnuCash's own example
 // books. Those were not copied in.
+import { local } from "./kit";
 import { deflateRawSync, gzipSync } from "node:zlib";
-import { parseCsv } from "@/lib/csvImport";
-import { readGnucash } from "@/lib/gnucash";
-import { looksLikeIif, readIif } from "@/lib/iif";
+import { decodeStatement, parseCsv, parseStatementAmount, readStatementFile } from "@/lib/csvImport";
+import { blocks, readGnucash } from "@/lib/gnucash";
+import { looksLikeIif, MAX_IIF_LINES, readIif } from "@/lib/iif";
 import { planQboImport, qboReferences, readQboJournal } from "@/lib/quickbooks";
 import { readWave } from "@/lib/wave";
 import { readXeroChart, readXeroJournal } from "@/lib/xero";
@@ -125,6 +126,26 @@ function pureIif() {
   check("…and so does a date that isn't one, said once", !!baddate && !baddate.ok && (baddate.problems ?? []).length === 1);
   const onlyEstimates = readIif(iif([...TRNS_HEAD, ["TRNS", "", "PURCHORD", "7/21/1998", "Purchase Orders", "", "", "-5", "", ""], ["SPL", "", "PURCHORD", "7/21/1998", "Truck", "", "", "5", "", ""], ["ENDTRNS"]])).journal;
   check("a file of only purchase orders has nothing for the books", !!onlyEstimates && !onlyEstimates.ok && /no transactions that post/.test(onlyEstimates.error));
+  const orphan = readIif(iif([...TRNS_HEAD, ["SPL", "", "CHECK", "7/20/1998", "Truck", "", "", "10", "", ""], ["ENDTRNS"], ["TRNS", "", "CHECK", "7/21/1998", "Checking", "", "", "-10", "", ""], ["SPL", "", "CHECK", "7/21/1998", "Truck", "", "", "10", "", ""], ["ENDTRNS"]])).journal;
+  check("a line with no transaction above it is named by its row, not dropped", !!orphan && !orphan.ok && (orphan.problems ?? []).some((p) => /^Row \d+: a line \(SPL\) with no transaction/.test(p)), JSON.stringify(orphan));
+
+  // Work done is counted, not time taken: a row of a million tabs is read to
+  // the column limit and no further, however many such rows there are.
+  const wide = { cells: 0 };
+  const wideRows = 200;
+  readIif(iif([["!ACCNT", "NAME", "ACCNTTYPE"], ...Array.from({ length: wideRows }, () => ["ACCNT", "Checking", "BANK", ...Array<string>(5_000).fill("x")])]), wide);
+  check("a row is read to the column limit and no further", wide.cells <= (wideRows + 2) * 200, String(wide.cells));
+  const repeated = readIif(iif([["!ACCNT", "NAME", "ACCNTTYPE", "NAME"], ["ACCNT", "Checking", "BANK", "Another"]]));
+  check("a header that names a column twice reads the first", repeated.accounts.length === 1 && repeated.accounts[0].name === "Checking");
+  const endless = (() => {
+    try {
+      readIif("!ACCNT\tNAME\tACCNTTYPE\n" + "\n".repeat(MAX_IIF_LINES + 1));
+      return "read";
+    } catch (e) {
+      return e instanceof Error ? e.message : "";
+    }
+  })();
+  check("a file of more lines than an import takes is refused, not read to its end", /more than/.test(endless) && /lines/.test(endless), endless);
 }
 
 // A GnuCash book as GnuCash writes it: one element per line, accounts in a
@@ -183,7 +204,7 @@ function pureGnucash() {
   );
   check("an account's own code and description come along", b.accounts.find((a) => a.name === "Income:Sales & Service")?.number === "4010" && b.accounts.find((a) => a.name === "Assets:Checking One")?.description === "The operating account");
   const j = b.journal;
-  check("every transaction with money in it, and the one with none counted", j.entries.length === 4 && j.emptySkipped === 1 && j.totalCents === 500_000 + 120_000 + 30_000 + 100_000, JSON.stringify([j.entries.length, j.emptySkipped, j.totalCents]));
+  check("every transaction with money in it, and the one with none left out", j.entries.length === 4 && j.totalCents === 500_000 + 120_000 + 30_000 + 100_000, JSON.stringify([j.entries.length, j.totalCents]));
   check("a fraction over any denominator is cents", j.entries[0].lines.some((l) => l.account === "Assets:Checking One" && l.debitCents === 500_000));
   check("the day is the one the book wrote, whatever its clock", j.entries[0].date.toISOString().slice(0, 10) === "2024-01-02");
   check("a transaction keeps its number, description and each split's memo", j.entries[1].num === "1001" && j.entries[1].name === "Landlord <Main St>" && j.entries[1].lines.some((l) => l.memo === "January" && l.debitCents === 120_000) && j.entries[1].lines.some((l) => l.memo === "Landlord <Main St>"));
@@ -228,6 +249,47 @@ function pureGnucash() {
   check("a book with no transactions has nothing to import", !empty.ok && /no transactions/.test(empty.error));
   const odd = readGnucash(bytes(book([...ACCOUNTS_XML, account("odd", "Odd one", "HOLOGRAM", "root")], TXNS_XML)));
   check("an account type nobody knows is reported, and the rest read", odd.ok && odd.unknownTypes.join() === "HOLOGRAM" && odd.accounts.length === 14);
+
+  // The same, by work done: every opening tag of a longer name was once a
+  // search to the end of the file for a closing tag that wasn't its own.
+  const work = { searches: 0 };
+  const lookalikes = 50_000;
+  const found = [...blocks(`${"<trn:splits>".repeat(lookalikes)}<trn:split><a>1</a></trn:split>${"<trn:splits>".repeat(lookalikes)}`, "trn:split", work)];
+  check("a tag is looked for once for each block it has, not once for each tag that starts like it", found.length === 1 && work.searches === 1, JSON.stringify([found.length, work.searches]));
+  const unclosed = { searches: 0 };
+  check("…and a file of opening tags with no closing one is given up on at the first", [...blocks("<gnc:account ".repeat(lookalikes), "gnc:account", unclosed)].length === 0 && unclosed.searches === 1, String(unclosed.searches));
+  const badDay = readGnucash(bytes(book(ACCOUNTS_XML, [...TXNS_XML, txn("2024-02-31 10:59:00 +0000", "the 31st of February", [split("rent", "100/100"), split("checking", "-100/100")])])));
+  check("a day no calendar has refuses the book, not rolled into the next month", !badDay.ok && (badDay.problems ?? []).length === 1, JSON.stringify(badDay).slice(0, 300));
+}
+
+// A bank's statement (lib/csvImport.ts), as far as moving in touches it: the
+// history moved in is the bank's as the old books had it, and a statement
+// carries on from the day after (the database half below).
+function pureStatement() {
+  console.log("\n— a statement beside the books moved in —");
+  const read = (...lines: string[]) => readStatementFile(lines.join("\r\n") + "\r\n");
+  const cents = (r: ReturnType<typeof read>) => (r.ok ? r.rows.map((x) => x.amountCents).join() : r.error);
+  check("amounts with no sign take it from a debit or credit column", cents(read("Date,Description,Amount,Type", "01/02/2026,Coffee,5.00,Debit", "01/03/2026,Pay,100.00,Credit")) === "-500,10000");
+  check("…whatever it is called and however it is spelled", cents(read("Date,Description,Amount,Dr/Cr", "01/02/2026,Coffee,5.00,DR", "01/03/2026,Pay,100.00,CR")) === "-500,10000");
+  const mixed = read("Date,Description,Amount,Type", "01/02/2026,Coffee,5.00,Debit", "01/03/2026,Pay,100.00,Wire");
+  check("a row whose direction can't be told refuses the file, by its row", !mixed.ok && /“Wire” on row 3/.test(mixed.error) && /Nothing was imported/.test(mixed.error), JSON.stringify(mixed));
+  check("signed amounts are left as they are, whatever a type column says", cents(read("Details,Posting Date,Description,Amount,Type", "DEBIT,01/02/2026,Coffee,-5.00,ACH_DEBIT", "CREDIT,01/03/2026,Pay,100.00,ACH_CREDIT")) === "-500,10000");
+  check("a type column that never says debit is not a direction", cents(read("Date,Description,Amount,Type", "01/02/2026,Refund,5.00,Card", "01/03/2026,Pay,100.00,Wire")) === "500,10000");
+  const euro = read("Date,Description,Amount,Currency", "01/02/2026,Coffee,-5.00,USD", "01/03/2026,Croissant,-4.00,EUR");
+  check("a row in another currency is left out and named, not booked as dollars", euro.ok && euro.rows.length === 1 && euro.unreadable === 1 && /^Row 3: .*EUR/.test(euro.unreadableRows[0]), JSON.stringify(euro));
+  const deep = read(...Array<string>(30).fill("Account summary,,"), "Date,Description,Amount", "01/02/2026,Coffee,-5.00");
+  check("headings under a long preamble are found", deep.ok && deep.rows.length === 1);
+  const some = read("Date,Description,Amount", "01/02/2026,Coffee,-5.00", "", "not a date,Tea,-1.00", "01/04/2026,Bun,(-2.00)");
+  check(
+    "a row that can't be read is named by the row a spreadsheet shows it on, blank rows counted, with why",
+    some.ok && some.rows.length === 1 && some.unreadable === 2 && some.unreadableRows.join("|") === "Row 4: “not a date” isn't a date.|Row 5: “(-2.00)” isn't an amount.",
+    JSON.stringify(some)
+  );
+  check("brackets around a minus are not an amount; brackets alone are a minus", parseStatementAmount("(-5.00)") === null && parseStatementAmount("(5.00)") === -500);
+  const utf16 = new Uint8Array([0xff, 0xfe, ...[..."Date,Amount"].flatMap((c) => [c.charCodeAt(0), 0])]);
+  check("a statement saved as UTF-16 is read as text", decodeStatement(utf16) === "Date,Amount");
+  const workbook = readStatementFile("PK\u0003\u0004 the rest of a workbook");
+  check("an Excel workbook is told to be saved as CSV", !workbook.ok && /Excel workbook/.test(workbook.error));
 }
 
 // Wave's accounting.csv, in the columns its data export has (docs/moving-in.md → "Wave").
@@ -292,7 +354,7 @@ function pureWave() {
   check("the .zip Wave emails reads the same as the accounting.csv in it", w.ok && JSON.stringify(w) === JSON.stringify(readWave(bytes(WAVE_CSV))), JSON.stringify(w).slice(0, 300));
   if (!w.ok) return;
   const kind = (name: string) => w.accounts.find((a) => a.name === name)?.kind;
-  check("lines of one transaction are one entry, and one of nothing is counted and left out", w.journal.entries.length === 3 && w.journal.emptySkipped === 1 && w.journal.totalCents === 584_000, JSON.stringify(w.journal));
+  check("lines of one transaction are one entry, and one of nothing is left out", w.journal.entries.length === 3 && w.journal.totalCents === 584_000, JSON.stringify(w.journal));
   check("debits and credits come from their own columns, not the signed one", w.journal.entries[0].lines[0].debitCents === 500_000 && w.journal.entries[0].lines[1].creditCents === 500_000);
   check("an invoice keeps its number, description and the line's own words", w.journal.entries[1].num === "12" && w.journal.entries[1].name === "Invoice for Harbor Dental" && w.journal.entries[1].lines[1].memo === "Logo");
   check("each account is the kind Wave says, and a colon in a name is not a level", kind("Business Checking")?.cash === true && kind("Accounts Receivable")?.band === "currentAsset" && kind("Owner Investment")?.type === "EQUITY" && kind("Sales - Design")?.band === "income");
@@ -376,7 +438,6 @@ function pureXero() {
   check("Xero's three-digit codes give way to the chart's own, each in its kind's range", plan.ok && plan.accounts.find((a) => a.name === "Business Bank Account")?.code === "1100" && plan.accounts.find((a) => a.name === "Rent")?.code === "5000" && plan.accounts.length === 3, JSON.stringify(plan));
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-movein-verify";
 const OWNER = "zz-movein-verify@example.invalid";
 
@@ -472,6 +533,24 @@ async function withDatabase() {
     check("with it, every journal comes in and the books balance", xeroed.ok && xeroed.entries === 2 && xeroed.totalCents === 620_050 && (await trialBalance(x, endOfDay(new Date("2024-12-31")))).balanced, JSON.stringify(xeroed));
     const xagain = await importXero(x, { journal: xj, accounts: null }, true);
     check("the same report again adds nothing, and needs no chart", xagain.ok && xagain.entries === 0 && xagain.alreadyThere === 2, JSON.stringify(xagain));
+
+    console.log("\n— database: a statement onto a bank whose history was moved in —");
+    const { importStatement, movedInThrough } = await import("@/lib/csvImport");
+    const { reverseEntry } = await import("@/lib/journalEdits");
+    // The GnuCash books above: Checking One has moved-in entries up to 2024-02-03.
+    const through = await movedInThrough(g, checking.id);
+    check("the history moved in reaches the day of its last entry on the bank", through?.toISOString().slice(0, 10) === "2024-02-03", String(through));
+    const statement = ["Date,Description,Amount", "01/05/2024,LANDLORD RENT,-1200.00", "02/03/2024,LANDLORD RENT,-1200.00", "02/10/2024,COFFEE,-4.50"].join("\r\n");
+    const onto = await importStatement(g, { accountId: checking.id, text: statement });
+    check(
+      "a statement's rows on days the moved-in history covers are left out and counted, and the rest come in",
+      onto.ok && onto.created === 1 && onto.movedIn === 2 && onto.alreadyThere === 0,
+      JSON.stringify(onto)
+    );
+    const ontoAgain = await importStatement(g, { accountId: checking.id, text: statement });
+    check("…and the same statement again adds nothing", ontoAgain.ok && ontoAgain.created === 0 && ontoAgain.movedIn === 2 && ontoAgain.alreadyThere === 1, JSON.stringify(ontoAgain));
+    const lastMoved = await g.journalEntry.findFirstOrThrow({ where: { memo: { contains: "February rent" } } });
+    check("a moved-in entry reversed since no longer counts", (await reverseEntry(g, lastMoved.id)).ok && (await movedInThrough(g, checking.id))?.toISOString().slice(0, 10) === "2024-01-11", String(await movedInThrough(g, checking.id)));
   } finally {
     await cleanup();
   }
@@ -482,6 +561,7 @@ Promise.resolve()
   .then(pureGnucash)
   .then(pureWave)
   .then(pureXero)
+  .then(pureStatement)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

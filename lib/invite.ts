@@ -22,6 +22,7 @@ export async function inviteByEmail(input: {
   // A member's address typed again changes nothing: it logged a role change
   // that hadn't happened, or quietly demoted them. Their row has the role picker.
   const grant = await addMember(workspace.id, email, role, inviter.userId, "leave");
+  if (grant === "not an owner") return { ok: false, error: "Only an owner can invite someone. Reload the page." };
   if (grant !== "invited") {
     return { ok: false, error: `${email} is already a member. Change their role on their row above.` };
   }

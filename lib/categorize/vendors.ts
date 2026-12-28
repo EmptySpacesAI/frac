@@ -25,7 +25,7 @@
  * granola bar, a sushi bar's wasabi: the phrases then need the vendor's own
  * qualifier ("apollo io", "linear app").
  */
-export type VendorRule = { phrases: string[]; code: string; unless?: string[]; alone?: string[] };
+type VendorRule = { phrases: string[]; code: string; unless?: string[]; alone?: string[] };
 
 export const VENDORS: VendorRule[] = [
   // ── 5100 Cloud Infrastructure: what it costs to run the product ──────────

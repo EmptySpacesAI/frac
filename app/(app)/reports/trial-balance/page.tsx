@@ -18,15 +18,7 @@ import { CircleCheck, TriangleAlert } from "lucide-react";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Card } from "@/components/ui/card";
 import { single } from "@/lib/searchParams";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableFooter,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 
 export const dynamic = "force-dynamic";
 
@@ -87,7 +79,7 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
           <TableFooter>
             <TableRow className="hover:bg-transparent">
               <TableCell className="pl-4" />
-              <TableCell>Totals</TableCell>
+              <TableRowHead className="font-[weight:inherit]">Totals</TableRowHead>
               <TableCell className="text-right font-mono"><Money cents={totalDebit} /></TableCell>
               <TableCell className="pr-4 text-right font-mono"><Money cents={totalCredit} /></TableCell>
             </TableRow>
@@ -119,17 +111,15 @@ function Section({ label, rows, ledger, basis }: { label: string; rows: TrialBal
   return (
     <>
       <TableRow className="bg-muted/50 hover:bg-muted/50">
-        <TableCell
-          colSpan={4}
-          className="py-1.5 pl-4 text-xs font-medium text-muted-foreground"
-        >
+        {/* A header for the rows under it, so a screen reader says which kind of account a balance is. */}
+        <TableHead colSpan={4} scope="colgroup" className="h-auto py-1.5 pl-4 text-xs text-muted-foreground">
           {label}
-        </TableCell>
+        </TableHead>
       </TableRow>
       {rows.map((r) => (
         <TableRow key={r.id}>
           <TableCell className="pl-4 text-muted-foreground">{r.code}</TableCell>
-          <TableCell>
+          <TableRowHead>
             {/* An account's ledger is the cash books', so it wouldn't end on an accrual balance. */}
             {basis === "accrual" && !accrualHref(r.id) ? (
               r.name
@@ -138,7 +128,7 @@ function Section({ label, rows, ledger, basis }: { label: string; rows: TrialBal
                 {r.name}
               </Link>
             )}
-          </TableCell>
+          </TableRowHead>
           <TableCell className="text-right font-mono">
             {r.debitBal > 0 ? formatUSD(r.debitBal) : ""}
           </TableCell>

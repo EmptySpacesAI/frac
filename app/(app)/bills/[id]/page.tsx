@@ -9,19 +9,27 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { DUE_TO_FOUNDERS_CODE, accountOption, isCashAccount } from "@/lib/accounts";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { billPayments, listBills, paymentsFor } from "@/lib/bills";
 import { companyToday } from "@/lib/companyClock";
+import { paymentFunds } from "@/lib/documentPayments";
 import { shownFilename } from "@/lib/documents";
 import { formatQuantity, STATE_LABEL } from "@/lib/documentMath";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
 import { formatDate, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { matchPayment, recordPayment, removePayment, searchPayments } from "../actions";
 import { BillFilePanel, RemoveBillButton } from "./BillActions";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Bill" };
+
+/** Who the bill is from, so several open in tabs, or in the history, can be told apart. */
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const { db } = await requireWorkspace();
+  const b = await db.bill.findUnique({ where: { id }, select: { vendorName: true, number: true } });
+  return { title: b ? `Bill from ${b.vendorName}${b.number ? `, ${b.number}` : ""}` : "Bill" };
+}
 
 const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
@@ -34,25 +42,19 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
       where: { id },
       select: {
         notes: true,
-        file: { select: { filename: true, contentType: true, sizeBytes: true } },
+        file: { select: { filename: true, contentType: true } },
         lines: { orderBy: { position: "asc" }, select: { id: true, description: true, amountCents: true, quantityMilli: true, item: { select: { id: true, name: true } }, account: { select: { code: true, name: true } } } },
       },
     }),
   ]);
   if (!bill || !detail) notFound();
-  const canEdit = role !== "VIEWER";
+  const canEdit = mayEdit(role);
   const live = canEdit && bill.state !== "void";
   const owing = live && bill.openCents > 0;
   const [payments, candidates, funds, lockedThrough, today] = await Promise.all([
     billPayments(db, id),
     owing ? paymentsFor(db, id) : [],
-    owing
-      ? db.account.findMany({
-          where: { isArchived: false, currency: "USD", OR: [{ type: "ASSET" }, { code: DUE_TO_FOUNDERS_CODE }] },
-          orderBy: { code: "asc" },
-          select: { id: true, code: true, name: true, type: true, isCash: true },
-        })
-      : [],
+    owing ? paymentFunds(db) : [],
     booksLockedThrough(db, { view: true }),
     companyToday(db),
   ]);
@@ -137,12 +139,12 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
             openCents={bill.openCents}
             payments={payments}
             candidates={candidates}
-            funds={funds.filter((a) => a.type !== "ASSET" || isCashAccount(a)).map(accountOption)}
+            funds={funds}
             today={toInputDate(today)}
             canEdit={canEdit}
             actions={{ search: searchPayments, match: matchPayment, record: recordPayment, remove: removePayment }}
           />
-          <BillFilePanel id={id} file={detail.file && { filename: shownFilename(detail.file), sizeBytes: detail.file.sizeBytes }} closed={closed} canEdit={canEdit} />
+          <BillFilePanel id={id} file={detail.file && { filename: shownFilename(detail.file) }} closed={closed} canEdit={canEdit} />
         </div>
       </div>
     </div>

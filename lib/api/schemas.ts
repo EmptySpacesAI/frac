@@ -1,6 +1,7 @@
 import { z } from "zod/v4";
 import { ACCOUNT_TYPES, TXN_SOURCES } from "@/lib/types";
 import { ERROR_CODES, type ErrorCode } from "@/lib/api/errors";
+import { MAX_ENTRY_LINES } from "@/lib/api/input";
 import { parseInputDate } from "@/lib/period";
 
 // What the REST API takes and gives, once: the handlers are typed by these,
@@ -78,7 +79,7 @@ export const PeriodQuery = z.strictObject({ ...Period });
 export const PeriodBasisQuery = z.strictObject({ ...Period, basis });
 export const AsOfBasisQuery = z.strictObject({ asOf: dayIn("The end of this day. Today unless given").optional(), basis });
 
-export const INVOICE_STATES = ["draft", "open", "part", "paid", "overdue", "void"] as const;
+const INVOICE_STATES = ["draft", "open", "part", "paid", "overdue", "void"] as const;
 const INVOICE_FILTERS = ["owed", ...INVOICE_STATES] as const;
 export const InvoicesQuery = z.strictObject({
   status: z.enum(INVOICE_FILTERS).optional().describe("owed is everything issued and not paid in full, overdue included. Every invoice unless given."),
@@ -134,7 +135,7 @@ export const NewJournalEntry = z.strictObject({
         .refine((l) => (l.debitCents === undefined) !== (l.creditCents === undefined), "Give a debit or a credit, and not both.")
     )
     .min(2)
-    .max(500)
+    .max(MAX_ENTRY_LINES)
     .describe("Each a debit or a credit on one account. The debits must equal the credits."),
   clientReference,
 });
@@ -163,7 +164,7 @@ export const Company = z
   })
   .meta({ id: "Company" });
 
-export const Account = z
+const Account = z
   .strictObject({
     code: z.string().describe("The four digits it is named by everywhere."),
     name: z.string(),
@@ -366,7 +367,7 @@ export const Bill = z
   })
   .meta({ id: "Bill" });
 
-export const Customer = z
+const Customer = z
   .strictObject({
     id: z.string(),
     name: z.string(),

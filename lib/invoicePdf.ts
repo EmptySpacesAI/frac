@@ -1,4 +1,5 @@
 import { formatQuantity, formatTaxRate, STATE_LABEL } from "@/lib/documentMath";
+import { contentDisposition } from "@/lib/documents";
 import type { InvoiceView } from "@/lib/invoices";
 import { formatUSD } from "@/lib/money";
 import { drawTable, fitText, PAGE, Pdf, textWidth, wrapText, type Font } from "@/lib/pdf";
@@ -133,12 +134,13 @@ export function invoicePdf(i: InvoiceView): Buffer {
 /** The response both downloads give: the owner's and the customer's. */
 export function invoicePdfResponse(i: InvoiceView): Response {
   const bytes = invoicePdf(i);
-  // The number is letters, digits and dashes (lib/invoices.ts), so it is a safe filename as it is.
+  // A prefix may hold "/" (lib/invoices.ts), which no filename can: a browser would rewrite it its own way.
+  const filename = `invoice-${(i.number ?? "draft").replace(/\//g, "-")}.pdf`;
   return new Response(new Uint8Array(bytes), {
     headers: {
       "content-type": "application/pdf",
       "content-length": String(bytes.byteLength),
-      "content-disposition": `attachment; filename="invoice-${i.number ?? "draft"}.pdf"`,
+      "content-disposition": contentDisposition(filename, "attachment"),
       "x-content-type-options": "nosniff",
       "x-robots-tag": "noindex, nofollow",
       "referrer-policy": "no-referrer",

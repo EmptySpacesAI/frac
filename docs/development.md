@@ -48,22 +48,28 @@ Already have a `books-pg` from before workspaces? Run just the `docker exec` and
 The last line marks the database **disposable**: the `verify:*` suites that create and
 delete workspaces run only against a localhost database that says so, since an SSH
 tunnel to a production Postgres is localhost too. Never set it on a database you'd miss.
+A suite reads the two URLs from the environment, so export them first
+(`set -a; . ./.env; set +a`): without a local `APP_DATABASE_URL` it runs its pure half and
+says the database half was skipped. Each URL a suite connects with is asked, over its own
+connection, whether its database is disposable (`scripts/localOnly.ts`).
 
 To load a dump (`pg_dump -Fc`) into a fresh `rebase_books`, restore it, then re-run
 the `docker exec` grants above (schema grants and default privileges are per-database,
-so a recreated database has none), take back the two that migrations took — the dump's
-own record says those migrations already ran, so `migrate deploy` won't again — and
-`pnpm exec prisma migrate deploy`. Use the container's `pg_restore`; Homebrew's may be
+so a recreated database has none), take back the two that migrations took and set the
+time zone one set — the dump's own record says those migrations already ran, so
+`migrate deploy` won't again — and `pnpm exec prisma migrate deploy`. Use the container's `pg_restore`; Homebrew's may be
 too old for the dump format:
 
 ```bash
 docker exec books-pg psql -U books -d postgres \
   -c "DROP DATABASE rebase_books WITH (FORCE)" -c "CREATE DATABASE rebase_books"
 docker exec -i books-pg pg_restore --no-owner --role=books -U books -d rebase_books < latest.dump
-# …the docker exec grants above, then:
+# …the docker exec grants above (the last of them marks the new database
+# disposable again, or the verify:* suites refuse it), then:
 docker exec books-pg psql -U books -d rebase_books \
   -c 'REVOKE ALL ON TABLE "_prisma_migrations" FROM books_app' \
-  -c 'REVOKE UPDATE, DELETE, TRUNCATE ON TABLE "ActivityEvent" FROM books_app'
+  -c 'REVOKE UPDATE, DELETE, TRUNCATE ON TABLE "ActivityEvent" FROM books_app' \
+  -c "ALTER DATABASE rebase_books SET timezone TO 'UTC'"
 ```
 
 With `DEV_AUTH_BYPASS=1` you then see every workspace in the dump.
@@ -97,7 +103,7 @@ are printed in the dev server's log instead of mailed), or with an OAuth app reg
 `http://localhost:4500` and its keys in `.env` ([Sign-in](sign-in.md)).
 `pnpm run verify:auth` exercises the real sign-in path without any of it. It makes a
 database of its own beside yours and starts its own `next dev` on port 3461
-(`VERIFY_AUTH_PORT`), building into `.next/verify-auth` (`NEXT_DIST_DIR` in
+(`VERIFY_AUTH_PORT`; it won't start on a port something else is using), building into `.next/verify-auth` (`NEXT_DIST_DIR` in
 `next.config.ts`), so it can run while your `pnpm dev` does. CI runs it in `db-check`.
 
 **This cannot be switched on in production.** `devAuthBypassEnabled()` in
@@ -112,15 +118,20 @@ production's environment regardless.
 `.github/workflows/deploy.yml`, on GitHub-hosted `ubuntu-latest` runners. Two jobs run
 on every pull request and every push to `main`, in parallel:
 
-- **`check`** — `tsc`, `verify:wise`, `verify:categorize`, `verify:sync`,
-  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:classes`, `verify:statements`, `verify:tools`, `verify:invoices`, `verify:bills`, `verify:accrual`, `verify:inventory`, `verify:loans`, `verify:assets`, `verify:mileage`, `verify:recurring`, `verify:homeoffice`, `verify:demo`, `verify:reports`, `verify:ai`, `plugin:package` (the ChatGPT plugin's skills still
+- **`check`** — `tsc`, `check:actions` (`scripts/checkActionGuards.ts`: every export of a
+  `"use server"` file reaches a `require…` guard from `lib/auth`, or is named there as an
+  exception with its reason), `verify:wise`, `verify:categorize`, `verify:sync`,
+  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:classes`, `verify:statements`, `verify:tools`, `verify:invoices`, `verify:bills`, `verify:accrual`, `verify:inventory`, `verify:loans`, `verify:assets`, `verify:mileage`, `verify:recurring`, `verify:homeoffice`, `verify:demo`, `verify:reports`, `verify:ai`, `verify:api`, `verify:receipts`, `verify:referral`, `verify:db`, `plugin:package` (the ChatGPT plugin's skills still
   name tools the server has), `next build`, and `scripts/checkClientBundle.mjs` (no
-  server code reached a browser chunk).
+  server code reached a browser chunk). The suites with a database half run their pure
+  half here and say the other was skipped.
 - **`db-check`** — `scripts/ciDbCheck.sh`: a throwaway Postgres in Docker, every new
   migration checked for a `lock_timeout`, all of them applied from empty and diffed
   against `schema.prisma`, the seed, then `verify:rls`, `ledger`, `mcp`, `api`, `oauth`, `team` and `notes`;
   the database halves of `verify:mercury`, `verify:ramp` and `verify:simplefin`, which play each bank's API
-  in its documented shapes (their sandbox halves run only by hand); `verify:company`'s, `verify:fiscal`'s, `verify:quickbooks`'s, `verify:movein`'s, `verify:classes`'s, `verify:statements`'s, `verify:tools`'s, `verify:invoices`'s, `verify:bills`'s, `verify:accrual`'s, `verify:inventory`'s, `verify:receipts`'s, `verify:loans`'s, `verify:assets`'s, `verify:mileage`'s, `verify:recurring`'s, `verify:homeoffice`'s, `verify:demo`'s, `verify:reports`'s and `verify:ai`'s (against a stand-in for Anthropic's API); and last
+  in its documented shapes (their sandbox halves run only by hand). The script sets
+  `REQUIRE_DB=1`, under which a suite that would skip its database half fails instead
+  (`scripts/kit.ts`), so a changed host can't leave these green and unrun. Then `verify:company`'s, `verify:fiscal`'s, `verify:quickbooks`'s, `verify:movein`'s, `verify:classes`'s, `verify:statements`'s, `verify:tools`'s, `verify:invoices`'s, `verify:bills`'s, `verify:accrual`'s, `verify:inventory`'s, `verify:receipts`'s, `verify:loans`'s, `verify:assets`'s, `verify:mileage`'s, `verify:recurring`'s, `verify:homeoffice`'s, `verify:demo`'s, `verify:reports`'s and `verify:ai`'s (against a stand-in for Anthropic's API); and last
   `verify:auth`, the one suite over sign-in, the middleware, password reset, the
   wrong-password hold, invitations and sign-out: `next dev` against a database of its
   own on the same server, with Google and Resend stood in for. It runs on a

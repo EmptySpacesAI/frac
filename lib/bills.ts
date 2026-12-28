@@ -2,13 +2,12 @@ import { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { isCashAccount, RAMP_CLEARING_CODE } from "@/lib/accounts";
 import { companyToday } from "@/lib/companyClock";
-import { ageing, MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI, stateOf, type Aged, type DocumentState } from "@/lib/documentMath";
+import { ageing, MAX_DOCUMENT_CENTS, MAX_LINES, MAX_QUANTITY_MILLI, stateOf, type Aged, type DocumentState } from "@/lib/documentMath";
 import * as payments from "@/lib/documentPayments";
-import { paidOn, type DocumentKind } from "@/lib/documentPayments";
+import { checkDates, paidOn, refuseChangedSince, settledFor, trimmed, type DocumentKind } from "@/lib/documentPayments";
 import { makeRoom, readUpload, shownFilename } from "@/lib/documents";
 import { itemsOn, returnStock, syncBillStock } from "@/lib/inventory";
-import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
-import { manualDateError } from "@/lib/manual";
+import { booksLockedThrough, isLocked, lockError, oneAtATime } from "@/lib/lock";
 import { formatUSD } from "@/lib/money";
 import { formatDate } from "@/lib/period";
 import { likeText } from "@/lib/likeText";
@@ -20,9 +19,7 @@ import { billSettlements, paidByDocument } from "@/lib/settlements";
 // but a payment typed in by hand: a bill is paid by pointing it at a bank or
 // card payment the books already have. See docs/bills.md.
 
-export const MAX_LINES = 50;
-
-export type BillLineInput = {
+type BillLineInput = {
   description: string | null;
   amountCents: number;
   /** For an item it is the item's Inventory account, whatever is sent. */
@@ -31,7 +28,7 @@ export type BillLineInput = {
   itemId?: string | null;
   quantityMilli?: number | null;
 };
-export type BillInput = {
+type BillInput = {
   vendorName: string;
   number: string | null;
   date: Date;
@@ -42,21 +39,12 @@ export type BillInput = {
   clientReference?: string;
 };
 
-const trimmed = (s: string | null, max: number, what: string): string | null => {
-  const t = s?.trim() || null;
-  if (t && t.length > max) throw new Refused(`${what} is too long: ${max.toLocaleString("en-US")} characters at most.`);
-  return t;
-};
-
 async function prepared(tx: TenantDb, input: BillInput, id?: string) {
   const vendorName = input.vendorName.replace(/\s+/g, " ").trim();
   if (!vendorName) throw new Refused("Say who the bill is from.");
   if (vendorName.length > 120) throw new Refused("That name is too long: 120 characters at most.");
   const number = trimmed(input.number, 60, "The bill's number");
-  const bad = manualDateError(input.date);
-  if (bad) throw new Refused(bad);
-  if (Number.isNaN(input.dueDate.getTime()) || input.dueDate.getTime() < input.date.getTime()) throw new Refused("The due date can't be before the bill's own date.");
-  if (input.dueDate.getTime() - input.date.getTime() > 5 * 366 * 86_400_000) throw new Refused("That due date is more than five years away. Check the year.");
+  checkDates("bill", input.date, input.dueDate, await companyToday(tx));
   if (input.lines.length === 0) throw new Refused("Add at least one line.");
   if (input.lines.length > MAX_LINES) throw new Refused(`A bill takes ${MAX_LINES} lines at most.`);
   const items = await itemsOn(tx, input.lines.map((l) => l.itemId));
@@ -99,7 +87,7 @@ async function lockBill(tx: TenantDb, id: string) {
   await tx.$queryRaw`SELECT 1 FROM "Bill" WHERE "id" = ${id} FOR UPDATE`;
   const bill = await tx.bill.findUnique({
     where: { id },
-    select: { id: true, vendorName: true, number: true, status: true, date: true, totalCents: true, lines: { orderBy: { position: "asc" }, select: { accountId: true, amountCents: true } } },
+    select: { id: true, vendorName: true, number: true, status: true, date: true, totalCents: true, updatedAt: true, lines: { orderBy: { position: "asc" }, select: { accountId: true, amountCents: true } } },
   });
   if (!bill) throw new Refused("Bill not found. It may have been deleted.");
   return bill;
@@ -134,9 +122,11 @@ const BILL: DocumentKind = {
 /**
  * Saves a new bill or changes one. It is owed from the moment it is saved. It
  * can be corrected while both the day it had and the day it gets are open and
- * it stays at or above what has been paid.
+ * it stays at or above what has been paid. `seen`: the bill's `updatedAt` as
+ * the page it was changed on loaded it, so a change somebody else saved in
+ * between isn't written over unread.
  */
-export async function saveBill(db: WorkspaceDb, input: BillInput, id?: string): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+export async function saveBill(db: WorkspaceDb, input: BillInput, id?: string, opts: { seen?: Date } = {}): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   // A retry whose first answer was lost: the bill is there, so this changes it.
   const again = async () => {
     if (!input.clientReference || id) return null;
@@ -147,8 +137,13 @@ export async function saveBill(db: WorkspaceDb, input: BillInput, id?: string): 
     const before = await again();
     if (before) return before;
     return await db.$tx(async (tx) => {
+      // A new bill's number is checked against the ones already here, and no
+      // index backs that: two people typing the same bill in at once wait
+      // their turn, so the second finds the first.
+      if (!id && input.number?.trim()) await oneAtATime(tx);
       const old = id ? await lockBill(tx, id) : null;
       if (old?.status === "VOID") throw new Refused("A void bill can't be changed. Add it again.");
+      if (old) refuseChangedSince("bill", old.updatedAt, opts.seen);
       const p = await prepared(tx, input, id);
       const locked = await lockError(tx, input.date, ...(old ? [old.date] : []));
       if (locked) throw new Refused(locked);
@@ -270,7 +265,7 @@ export async function billFile(db: TenantDb, billId: string): Promise<{ filename
 
 // ── Reading them ────────────────────────────────────────────────────────────
 
-export type BillRow = {
+type BillRow = {
   id: string;
   vendorName: string;
   number: string | null;
@@ -283,18 +278,22 @@ export type BillRow = {
   hasFile: boolean;
 };
 
-/** Every bill with what is still owed on it, newest first. */
-export async function listBills(db: TenantDb, where: Prisma.BillWhereInput = {}): Promise<BillRow[]> {
-  const [today, rows, settlements] = await Promise.all([
+/**
+ * Every bill with what is still owed on it, newest first; with `page`, that
+ * many of them. Narrowed by `where` or to a page, only those bills' payments
+ * are read: one bill's page mustn't cost the company's whole history.
+ */
+export async function listBills(db: TenantDb, where: Prisma.BillWhereInput = {}, page?: { skip: number; take: number }): Promise<BillRow[]> {
+  const [today, rows] = await Promise.all([
     companyToday(db),
     db.bill.findMany({
       where,
-      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+      ...page,
       select: { id: true, vendorName: true, number: true, status: true, date: true, dueDate: true, totalCents: true, file: { select: { billId: true } } },
     }),
-    billSettlements(db),
   ]);
-  const paid = paidByDocument(settlements);
+  const paid = paidByDocument(await settledFor(BILL, db, rows, page !== undefined || Object.keys(where).length > 0));
   return rows.map(({ status, file, ...r }) => {
     const paidCents = paid.get(r.id) ?? 0;
     return {
@@ -308,15 +307,35 @@ export async function listBills(db: TenantDb, where: Prisma.BillWhereInput = {})
 }
 
 /** One vendor whatever the capitals, as the ageing groups them. */
-export const vendorKey = (name: string) => name.toLowerCase();
+const vendorKey = (name: string) => name.toLowerCase();
 
-/** What is still unpaid, by vendor and by how late: the What you owe page, and list_bills. */
-export async function billsOwed(db: TenantDb, where: Prisma.BillWhereInput = {}): Promise<Aged> {
-  const [rows, today] = await Promise.all([listBills(db, { ...where, status: "ISSUED" }), companyToday(db)]);
+/** Bills from one vendor, whatever the capitals: what vendorKey groups, asked of the database. */
+export const fromVendor = (name: string): Prisma.BillWhereInput => ({ vendorName: { equals: likeText(name), mode: "insensitive" } });
+
+/** The figures above the list: how many there are, what the open ones still owe, and when the next falls due. Only bills still standing are read for it. */
+export async function billSummary(db: TenantDb, where: Prisma.BillWhereInput = {}): Promise<{ count: number; openCents: number; overdueCents: number; nextDue: Date | null }> {
+  const [count, issued] = await Promise.all([db.bill.count({ where }), listBills(db, { ...where, status: "ISSUED" })]);
+  const owed = issued.filter((r) => r.openCents > 0);
+  return {
+    count,
+    openCents: owed.reduce((s, r) => s + r.openCents, 0),
+    overdueCents: owed.filter((r) => r.state === "overdue").reduce((s, r) => s + r.openCents, 0),
+    nextDue: owed.reduce<Date | null>((d, r) => (d === null || r.dueDate.getTime() < d.getTime() ? r.dueDate : d), null),
+  };
+}
+
+/** Rows already read, by vendor and by how late: a caller that has listed them needn't read them again. */
+export function ageBills(rows: BillRow[], today: Date): Aged {
   return ageing(
     rows.filter((r) => r.openCents > 0).map((r) => ({ party: r.vendorName, partyId: vendorKey(r.vendorName), dueDate: r.dueDate, openCents: r.openCents })),
     today
   );
+}
+
+/** What is still unpaid, by vendor and by how late: the What you owe page, and list_bills. */
+export async function billsOwed(db: TenantDb, where: Prisma.BillWhereInput = {}): Promise<Aged> {
+  const [rows, today] = await Promise.all([listBills(db, { ...where, status: "ISSUED" }), companyToday(db)]);
+  return ageBills(rows, today);
 }
 
 /** Names bills were from before, for the form to offer. */

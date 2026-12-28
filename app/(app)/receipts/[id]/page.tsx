@@ -11,14 +11,23 @@ import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatUSD } from "@/lib/money";
 import { bankDay, formatDate, toInputDate } from "@/lib/period";
 import { matchesFor, readReceipt } from "@/lib/receipts";
+import { mayEdit } from "@/lib/roles";
 import { single } from "@/lib/searchParams";
 import { companyTimeZone } from "@/lib/settings";
 import { AttachButton, DeleteReceiptButton, ReceiptDetails } from "./ReceiptDetails";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Receipt" };
 
-export default async function ReceiptPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ q?: string }> }) {
+type Params = Promise<{ id: string }>;
+
+// The file's own name, so two open tabs can be told apart.
+export async function generateMetadata({ params }: { params: Params }) {
+  const { db } = await requireWorkspace();
+  const r = await readReceipt(db, (await params).id);
+  return { title: r ? r.filename : "Receipt" };
+}
+
+export default async function ReceiptPage({ params, searchParams }: { params: Params; searchParams: Promise<{ q?: string }> }) {
   const { id } = await params;
   const { db, role } = await requireWorkspace();
   const r = await readReceipt(db, id);
@@ -27,7 +36,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   const search = single(await searchParams).q?.trim().slice(0, 200) || undefined;
   const [timeZone, matches] = await Promise.all([companyTimeZone(db), matchesFor(db, r, search)]);
   const added = bankDay(r.createdAt, timeZone);
-  const canEdit = role !== "VIEWER";
+  const canEdit = mayEdit(role);
   const known = r.amountCents !== null || r.date !== null;
   const file = `/api/receipts/${id}`;
 

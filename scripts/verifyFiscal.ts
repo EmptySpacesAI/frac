@@ -8,6 +8,7 @@
 // The calendar arithmetic and the presets are pure and run in CI's `check`.
 // The statements need a local database (CI's db-check has one). Workspaces are
 // deleted afterwards.
+import { local } from "./kit";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -75,7 +76,6 @@ function pure() {
   check("the column defaults to January and takes 1 to 12 only", /"fiscalYearStartMonth" INTEGER NOT NULL DEFAULT 1/.test(MIGRATION) && /CHECK \("fiscalYearStartMonth" BETWEEN 1 AND 12\)/.test(MIGRATION) && /SET lock_timeout/.test(MIGRATION));
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-fiscal-verify";
 const OWNER = "zz-fiscal-verify@example.invalid";
 

@@ -7,20 +7,28 @@ import DocumentPayments from "@/components/DocumentPayments";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { DUE_TO_FOUNDERS_CODE, accountOption, isCashAccount } from "@/lib/accounts";
 import { originFromHeaders } from "@/lib/auth/constants";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { companyToday } from "@/lib/companyClock";
+import { paymentFunds } from "@/lib/documentPayments";
 import { canEmailInvoices } from "@/lib/invoiceEmail";
 import { invoiceLinkToken, invoicePath } from "@/lib/invoiceLinks";
 import { depositsFor, invoicePayments, invoiceView } from "@/lib/invoices";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
 import { formatDateTime, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { matchPayment, recordPayment, removePayment, searchDeposits } from "../actions";
 import InvoiceActions from "./InvoiceActions";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Invoice" };
+
+/** The invoice's own number, so several open in tabs, or in the history, can be told apart. */
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const { db } = await requireWorkspace();
+  const i = await db.invoice.findUnique({ where: { id }, select: { number: true, customer: { select: { name: true } } } });
+  return { title: i ? (i.number ? `Invoice ${i.number}` : `Draft invoice for ${i.customer.name}`) : "Invoice" };
+}
 
 export default async function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -30,19 +38,13 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
     db.invoice.findUnique({ where: { id }, select: { emailedAt: true, customer: { select: { email: true } } } }),
   ]);
   if (!view || !row) notFound();
-  const canEdit = role !== "VIEWER";
+  const canEdit = mayEdit(role);
   const draft = view.state === "draft";
   const owing = canEdit && !draft && view.state !== "void" && view.paidCents < view.totalCents;
   const [payments, deposits, funds, token, lockedThrough, today, h] = await Promise.all([
     invoicePayments(db, id),
     owing ? depositsFor(db, id) : [],
-    owing
-      ? db.account.findMany({
-          where: { isArchived: false, currency: "USD", OR: [{ type: "ASSET" }, { code: DUE_TO_FOUNDERS_CODE }] },
-          orderBy: { code: "asc" },
-          select: { id: true, code: true, name: true, type: true, isCash: true },
-        })
-      : [],
+    owing ? paymentFunds(db) : [],
     canEdit && !draft ? invoiceLinkToken(db, id) : null,
     booksLockedThrough(db, { view: true }),
     companyToday(db),
@@ -103,7 +105,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             openCents={view.state === "void" ? 0 : Math.max(0, view.totalCents - view.paidCents)}
             payments={payments}
             candidates={deposits}
-            funds={funds.filter((a) => a.type !== "ASSET" || isCashAccount(a)).map(accountOption)}
+            funds={funds}
             today={toInputDate(today)}
             canEdit={canEdit}
             actions={{ search: searchDeposits, match: matchPayment, record: recordPayment, remove: removePayment }}

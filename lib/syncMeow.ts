@@ -3,9 +3,10 @@ import { meow, type MeowDepositTxn } from "@/lib/meow";
 import type { JournalLineInput } from "@/lib/journal";
 import type { Categorizer } from "@/lib/categorize";
 import { bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
-import { existingExternalIds, loadAccountsAndCategorizer, type AccountRow, type SyncOptions } from "@/lib/sync";
+import { credentialChanged, existingExternalIds, loadAccountsAndCategorizer, type AccountRow, type SyncOptions } from "@/lib/sync";
+import { PAST_PULL_CAP } from "@/lib/http";
 import { paysBrexCard } from "@/lib/feedSigns";
-import { bankDay } from "@/lib/period";
+import { bankDay, DAY_MS } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
 // Half away from zero, like every other dollars-to-cents in the app (D5-11).
 import { toCents } from "@/lib/money";
@@ -105,8 +106,30 @@ export function meowAmountCents(t: MeowDepositTxn): number {
 }
 
 // How far back a first sync reaches. Meow defaults to a narrow window without
-// the hint; later syncs pass lastSyncAt less an overlap instead.
-const HISTORY_DAYS = 365;
+// the hint; later syncs pass lastSyncAt less an overlap instead
+// (lib/syncWorkspace.ts → meowSince, which reads this).
+export const MEOW_HISTORY_DAYS = 365;
+
+/**
+ * The accounts whose rows book. Every Meow row books to 1020 as US dollars,
+ * which is all Meow says it holds; an account that says otherwise is left out
+ * and said, each sync, rather than booked at one for one. The cursor isn't
+ * held for it: no later pull would read differently.
+ */
+export function meowDollarAccounts<A extends { accountId: string; nickname?: string | null; accountNumberDisplay?: string | null; currency?: { currencyCode?: string | null } | null }>(
+  accounts: A[]
+): { dollars: A[]; notes: string[] } {
+  const notes: string[] = [];
+  const dollars = accounts.filter((a) => {
+    const currency = (a.currency?.currencyCode || "USD").trim().toUpperCase();
+    // Only a three-letter code other than USD is another currency: a value in
+    // some form nobody has seen from Meow books as it always has.
+    if (currency === "USD" || !/^[A-Z]{3}$/.test(currency)) return true;
+    notes.push(`Meow account ${a.nickname || a.accountNumberDisplay || a.accountId} is in ${currency}, not US dollars, so its transactions aren't booked. Record them by hand.`);
+    return false;
+  });
+  return { dollars, notes };
+}
 
 export async function syncMeow(
   db: WorkspaceDb,
@@ -137,16 +160,19 @@ export async function syncMeow(
   }
 
   const [ctx, timeZone] = await Promise.all([loadContext(db), companyTimeZone(db)]);
-  const startTime = (opts.since ?? new Date(startedAt.getTime() - HISTORY_DAYS * 24 * 60 * 60 * 1000)).toISOString();
+  const startTime = (opts.since ?? new Date(startedAt.getTime() - MEOW_HISTORY_DAYS * DAY_MS)).toISOString();
+
+  const { dollars, notes } = meowDollarAccounts(accounts);
+  res.errors.push(...notes);
 
   const txnsByAccount = await Promise.all(
-    accounts.map(async (a) => {
+    dollars.map(async (a) => {
       try {
         const pulled = await meow.listTransactions(apiKey, a.accountId, { entityId, startTime });
         res.errors.push(...pulled.rejected.map((r) => `${a.accountId} ${r}`));
         if (pulled.truncated) {
           res.fetchedThrough = null;
-          res.errors.push(`txns ${a.accountId}: more than the pull cap; older rows were not fetched — sync again to continue.`);
+          res.errors.push(`txns ${a.accountId}: ${PAST_PULL_CAP}`);
         }
         return { id: a.accountId, items: pulled.items };
       } catch (e) {
@@ -196,6 +222,7 @@ export async function syncMeow(
       res.errors.push(`${t.transactionId}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  if (await credentialChanged(opts, res, "Meow key")) return res;
   const wrote = await bookFeedTransactions(db, bookings);
   // A row that failed for a reason that may pass holds the cursor, so the
   // next sync pulls it again (sweep S11).

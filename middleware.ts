@@ -9,8 +9,9 @@ import { REFERRAL_COOKIE, referralPage } from "@/lib/auth/referral";
 // /api/mcp is the same for AI assistants: a bearer API token per request
 // (lib/apiTokens.ts), never a cookie. /api/oauth/* is how an assistant gets
 // one (lib/oauth.ts): registration, the token endpoint and the metadata take
-// no cookie. The consent page, /oauth/authorize, is not public — signing in
-// is the point of it.
+// no cookie. Neither is listed below because neither gets here: the matcher
+// at the foot of this file leaves both out. The consent page,
+// /oauth/authorize, is not public — signing in is the point of it.
 // /api/v1/* is the REST API (docs/api.md): the same bearer tokens, and no cookie.
 // /api/warm only starts the database waking for the sign-in page (no data);
 // /api/version says which commit is serving, for the deploy's smoke test.
@@ -25,8 +26,6 @@ const PUBLIC_PREFIXES = [
   "/demo",
   "/api/auth/",
   "/api/cron/",
-  "/api/mcp",
-  "/api/oauth/",
   "/api/v1",
   "/api/openai-apps-challenge",
   "/api/warm",

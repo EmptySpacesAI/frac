@@ -7,17 +7,7 @@ import { createJournalEntry } from "@/lib/journal";
 import { balanceSheet, cashFlow, profitAndLoss, trialBalance } from "@/lib/reports";
 import { endOfDay, toInputDate } from "@/lib/period";
 
-export function checker() {
-  const counts = { pass: 0, fail: 0 };
-  const check = (name: string, ok: boolean, detail: unknown = "") => {
-    if (ok) counts.pass++;
-    else counts.fail++;
-    console.log(`  ${ok ? "ok  " : "FAIL"} ${name}${ok || detail === "" ? "" : `\n       ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
-  };
-  /** Refused, with words that match. */
-  const refused = (name: string, r: { ok: boolean; error?: string }, match: RegExp) => check(name, !r.ok && match.test(r.error ?? ""), r);
-  return { counts, check, refused };
-}
+export { checker } from "./kit";
 
 export const on = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d));
 /** `n` days before today, as a ledger day. */

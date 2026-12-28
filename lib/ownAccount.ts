@@ -24,7 +24,7 @@ export type Wanted = {
 };
 
 /** The account already on the chart that `want` describes, or null. An archived one isn't offered. */
-export async function findOwnAccount(tx: TenantDb, want: Wanted) {
+async function findOwnAccount(tx: TenantDb, want: Wanted) {
   const candidates = await tx.account.findMany({
     where: { type: want.type, isArchived: false, currency: "USD", OR: [{ code: want.code }, { name: want.name }, ...(want.taxLine ? [{ taxLine: want.taxLine }] : []), ...(want.named ? [{ name: { contains: want.named, mode: "insensitive" as const } }] : [])] },
     select: { id: true, code: true, name: true, taxLine: true },

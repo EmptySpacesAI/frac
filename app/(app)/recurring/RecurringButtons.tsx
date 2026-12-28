@@ -1,14 +1,20 @@
 "use client";
 
-import { BookCheck, Trash2 } from "lucide-react";
+import { BookCheck } from "lucide-react";
 import ConfirmButton from "@/components/ConfirmButton";
-import { bookOne, removeRecurring, skipOne } from "./actions";
+import { bookOne, skipOne } from "./actions";
 
 type One = { id: string; date: string; label: string };
 
 export function BookButton({ id, date, label }: One) {
   return (
-    <ConfirmButton size="sm" action={() => bookOne(id, date)} done="Booked.">
+    <ConfirmButton
+      size="sm"
+      action={() => bookOne(id, date)}
+      done="Booked."
+      // It writes an entry, so it asks first, as Skip beside it does.
+      confirm={{ title: "Book this one?", description: `${label} goes into the books, dated the day it was due.`, yes: "Book it" }}
+    >
       <BookCheck />
       Book
       <span className="sr-only"> {label}</span>
@@ -27,28 +33,6 @@ export function SkipButton({ id, date, label }: One) {
     >
       Skip
       <span className="sr-only"> {label}</span>
-    </ConfirmButton>
-  );
-}
-
-export function RemoveButton({ id, name }: { id: string; name: string }) {
-  return (
-    <ConfirmButton
-      variant="ghost"
-      size="icon-sm"
-      className="text-muted-foreground"
-      aria-label={`Remove ${name}`}
-      action={() => removeRecurring(id)}
-      done={`Removed ${name}.`}
-      confirm={{
-        title: `Remove ${name}?`,
-        description: "It won't be booked again, and any still waiting go with it. What it has booked stays in the books.",
-        yes: "Remove it",
-        no: "Keep it",
-        destructive: true,
-      }}
-    >
-      <Trash2 />
     </ConfirmButton>
   );
 }

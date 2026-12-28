@@ -1,15 +1,17 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useId, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Ban, Link2, Mail, Send, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { announce } from "@/components/Announcer";
 import ConfirmButton from "@/components/ConfirmButton";
 import CopyButton from "@/components/CopyButton";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import type { DocumentState } from "@/lib/documentMath";
 import { runAction } from "@/lib/runAction";
 import { deleteDraft, emailLink, issueInvoice, makeLink, revokeLink, voidInvoice } from "../actions";
@@ -32,7 +34,6 @@ export default function InvoiceActions({
   email: { to: string | null; sent: boolean } | null;
 }) {
   const router = useRouter();
-  const [pending, start] = useTransition();
   if (state === "draft") {
     return (
       <>
@@ -50,20 +51,20 @@ export default function InvoiceActions({
         >
           <Trash2 />
         </ConfirmButton>
-        <Button
-          type="button"
-          aria-disabled={pending}
-          onClick={() =>
-            !pending &&
-            start(async () => {
-              const r = await runAction(() => issueInvoice(id));
-              if (r.ok) toast.success(`Issued as ${r.number}`);
-            })
-          }
+        {/* It takes a number for good and can't be deleted after, so it asks first. Issued, this button goes: ConfirmButton sends focus on. */}
+        <ConfirmButton
+          action={() => issueInvoice(id)}
+          confirm={{
+            title: "Issue this invoice?",
+            description: "It gets the next number and is owed from now on. Goods on it leave stock. An issued invoice can be changed or voided, but not deleted.",
+            yes: "Issue invoice",
+          }}
+          variant="default"
+          done="Invoice issued."
         >
-          {pending ? <Spinner /> : <Send />}
+          <Send />
           Issue invoice
-        </Button>
+        </ConfirmButton>
       </>
     );
   }
@@ -87,32 +88,42 @@ export default function InvoiceActions({
         </ConfirmButton>
       )}
       <ShareLink id={id} url={linkUrl} />
-      {email && state !== "void" && (
+      {email && state !== "void" && email.to && (
         <ConfirmButton
           action={() => emailLink(id)}
           confirm={{
             title: email.sent ? "Send it again?" : "Email this invoice?",
-            description: email.to
-              ? `${email.to} gets a short email with the amount, the due date and a link to the invoice. The words are the same for everyone, and replies come to you.`
-              : "This customer has no email address. Add one under Customers, or copy the link and send it yourself.",
+            description: `${email.to} gets a short email with the amount, the due date and a link to the invoice. The words are the same for everyone, and replies come to you.`,
             yes: "Send",
           }}
           variant="default"
-          done={`Sent to ${email.to}.`}
+          done="Sent."
         >
           <Mail />
           {email.sent ? "Email again" : "Email it"}
         </ConfirmButton>
+      )}
+      {/* With nowhere to send it, the way on is the customer's address, not a Send that can only fail. */}
+      {email && state !== "void" && !email.to && (
+        <Button asChild variant="outline">
+          <Link href="/invoices/customers">
+            <Mail />
+            Add their email to send it
+          </Link>
+        </Button>
       )}
     </>
   );
 }
 
 function ShareLink({ id, url }: { id: string; url: string | null }) {
-  const [pending, start] = useTransition();
   // Made just now, before the page's own refresh brings it.
   const [made, setMade] = useState<string | null>(null);
+  // The page has it now, and from here on only the page says whether there is
+  // one: kept, a link taken back in another tab would still show here.
+  if (url && made) setMade(null);
   const shown = url ?? made;
+  const linkId = useId();
   return (
     <Dialog>
       <DialogTrigger asChild>
@@ -131,7 +142,7 @@ function ShareLink({ id, url }: { id: string; url: string | null }) {
         {shown ? (
           <>
             <div className="flex gap-2">
-              <Input readOnly value={shown} aria-label="Link to the invoice" onFocus={(e) => e.target.select()} className="font-mono text-xs" />
+              <Input id={linkId} readOnly value={shown} aria-label="Link to the invoice" onFocus={(e) => e.target.select()} className="font-mono text-xs" />
               <CopyButton text={shown} label="Copy the link" />
             </div>
             <div className="flex justify-between gap-2">
@@ -158,22 +169,35 @@ function ShareLink({ id, url }: { id: string; url: string | null }) {
             </div>
           </>
         ) : (
-          <Button
-            type="button"
-            aria-disabled={pending}
-            onClick={() =>
-              !pending &&
-              start(async () => {
-                const r = await runAction(() => makeLink(id));
-                if (r.ok) setMade(r.url);
-              })
-            }
-          >
-            {pending ? <Spinner /> : <Link2 />}
-            Make a link
-          </Button>
+          <MakeLinkButton id={id} linkId={linkId} onMade={setMade} />
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Its own component: made, the link takes this button's place, and focus goes to the link. */
+function MakeLinkButton({ id, linkId, onMade }: { id: string; linkId: string; onMade: (url: string) => void }) {
+  const [pending, start] = useTransition();
+  const keep = useFocusFallback(() => document.getElementById(linkId));
+  return (
+    <Button
+      ref={keep}
+      type="button"
+      aria-disabled={pending}
+      onClick={() =>
+        !pending &&
+        start(async () => {
+          const r = await runAction(() => makeLink(id));
+          if (!r.ok) return;
+          onMade(r.url);
+          // The button is replaced by the link without a word.
+          announce("Link made.");
+        })
+      }
+    >
+      {pending ? <Spinner /> : <Link2 />}
+      {pending ? "Making…" : "Make a link"}
+    </Button>
   );
 }

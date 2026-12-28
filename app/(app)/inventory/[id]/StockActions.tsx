@@ -1,18 +1,20 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Archive, ArchiveRestore, CircleAlert, ClipboardCheck, PackageMinus, PackagePlus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import AccountCombobox, { type AccountOption } from "@/components/AccountCombobox";
 import ConfirmButton from "@/components/ConfirmButton";
 import DatePicker from "@/components/DatePicker";
+import { FormField } from "@/components/FormDialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import { formatQuantity, parseQuantity } from "@/lib/documentMath";
 import { formatUSD, parseMoneyInput } from "@/lib/money";
 import { runAction } from "@/lib/runAction";
@@ -55,12 +57,19 @@ export function MoveButton({ kind, item, today, accounts }: { kind: Kind; item: 
   const [from, setFrom] = useState("");
   const [note, setNote] = useState("");
   const reference = useRef<string | null>(null);
+  // What the button found wrong with one field: said beside it, and the field takes focus.
+  const [problem, setProblem] = useState<{ field: "quantity" | "cost" | "from"; message: string } | null>(null);
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (problem) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [problem]);
 
   function change(o: boolean) {
     if (pending) return;
     setOpen(o);
     if (!o) return;
     setError(null);
+    setProblem(null);
     setDate(today);
     setQuantity("");
     setCost("");
@@ -73,11 +82,12 @@ export function MoveButton({ kind, item, today, accounts }: { kind: Kind; item: 
   function submit() {
     if (pending) return;
     const q = kind === "count" && /^0+(\.0+)?$/.test(quantity.trim()) ? 0 : parseQuantity(quantity);
-    if (q === null) return setError("Enter a quantity like 12 or 2.5.");
-    const costCents = kind === "add" ? parseMoneyInput(cost) : 0;
-    if (costCents === null) return setError("Enter what they cost altogether, like 1,234.50.");
-    if (kind === "add" && filed === "elsewhere" && !from && costCents > 0) return setError("Pick where the purchase was filed.");
     setError(null);
+    if (q === null) return setProblem({ field: "quantity", message: "Enter a quantity like 12 or 2.5." });
+    const costCents = kind === "add" ? parseMoneyInput(cost) : 0;
+    if (costCents === null) return setProblem({ field: "cost", message: "Enter what they cost altogether, like 1,234.50." });
+    if (kind === "add" && filed === "elsewhere" && !from && costCents > 0) return setProblem({ field: "from", message: "Pick where the purchase was filed." });
+    setProblem(null);
     reference.current ??= crypto.randomUUID();
     const base = { itemId: item.id, date, note: note || null, clientReference: reference.current };
     start(async () => {
@@ -118,6 +128,8 @@ export function MoveButton({ kind, item, today, accounts }: { kind: Kind; item: 
           <DialogDescription>{words.about}</DialogDescription>
         </DialogHeader>
         <form
+          ref={form}
+          noValidate
           className="contents"
           onSubmit={(e) => {
             e.preventDefault();
@@ -125,11 +137,14 @@ export function MoveButton({ kind, item, today, accounts }: { kind: Kind; item: 
           }}
         >
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="move-quantity">{words.quantity}</FieldLabel>
-              <Input id="move-quantity" inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="font-mono" autoComplete="off" required />
-              {kind !== "add" && <FieldDescription>{formatQuantity(item.quantityMilli)} in the books now.</FieldDescription>}
-            </Field>
+            <FormField
+              label={words.quantity}
+              required
+              hint={kind !== "add" ? `${formatQuantity(item.quantityMilli)} in the books now.` : undefined}
+              error={problem?.field === "quantity" ? problem.message : null}
+            >
+              {(a) => <Input {...a} inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="font-mono" autoComplete="off" />}
+            </FormField>
             <Field>
               <FieldLabel htmlFor="move-date">On</FieldLabel>
               <DatePicker id="move-date" aria-label="On" value={date} onChange={setDate} className="w-full" />
@@ -137,11 +152,9 @@ export function MoveButton({ kind, item, today, accounts }: { kind: Kind; item: 
           </div>
           {kind === "add" && (
             <>
-              <Field>
-                <FieldLabel htmlFor="move-cost">What they cost altogether</FieldLabel>
-                <Input id="move-cost" inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0.00" className="font-mono" autoComplete="off" />
-                <FieldDescription>Shipping to you counts too.</FieldDescription>
-              </Field>
+              <FormField label="What they cost altogether" hint="Shipping to you counts too." error={problem?.field === "cost" ? problem.message : null}>
+                {(a) => <Input {...a} inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0.00" className="font-mono" autoComplete="off" />}
+              </FormField>
               <fieldset className="space-y-2 text-sm">
                 <legend className="mb-2 font-medium">Where was the purchase filed?</legend>
                 <label className="flex items-center gap-2">
@@ -149,8 +162,19 @@ export function MoveButton({ kind, item, today, accounts }: { kind: Kind; item: 
                   To another account, which this moves onto Inventory
                 </label>
                 {filed === "elsewhere" && (
-                  <AccountCombobox id="move-from" aria-label="Where the purchase was filed" accounts={accounts} value={from} onChange={setFrom} groups={GROUPS} className="w-full" />
+                  <AccountCombobox
+                    id="move-from"
+                    aria-label="Where the purchase was filed"
+                    aria-invalid={problem?.field === "from" || undefined}
+                    aria-describedby={problem?.field === "from" ? "move-from-error" : undefined}
+                    accounts={accounts}
+                    value={from}
+                    onChange={setFrom}
+                    groups={GROUPS}
+                    className="w-full"
+                  />
                 )}
+                {filed === "elsewhere" && problem?.field === "from" && <FieldError id="move-from-error">{problem.message}</FieldError>}
                 <label className="flex items-center gap-2">
                   <input type="radio" name="filed" checked={filed === "inventory"} onChange={() => setFiled("inventory")} className="accent-foreground" />
                   To Inventory already, so there is nothing to book
@@ -172,7 +196,7 @@ export function MoveButton({ kind, item, today, accounts }: { kind: Kind; item: 
             <Button type="button" variant="outline" onClick={() => change(false)} aria-disabled={pending}>Cancel</Button>
             <Button type="submit" aria-disabled={pending}>
               {pending && <Spinner />}
-              {words.button}
+              {pending ? "Saving…" : words.button}
             </Button>
           </DialogFooter>
         </form>
@@ -204,7 +228,11 @@ export function RemoveItemButton({ id, unused }: { id: string; unused: boolean }
   const router = useRouter();
   return (
     <ConfirmButton
-      action={() => removeItem(id)}
+      // Which it was is the server's to say: something may have been written with the item since the page loaded.
+      action={async () => {
+        const r = await removeItem(id);
+        return r.ok ? { ok: true as const, message: r.mode === "deleted" ? "Item deleted." : "Item archived." } : r;
+      }}
       confirm={{
         title: unused ? "Delete this item?" : "Archive this item?",
         description: unused ? "Nothing was ever moved or written with it." : "It leaves the invoice and bill forms. Its history stays.",
@@ -222,8 +250,11 @@ export function RemoveItemButton({ id, unused }: { id: string; unused: boolean }
 
 export function RestoreItemButton({ id }: { id: string }) {
   const [pending, start] = useTransition();
+  // Restored, the item gets its other buttons back and this one goes.
+  const ref = useFocusFallback();
   return (
     <Button
+      ref={ref}
       type="button"
       variant="outline"
       aria-disabled={pending}

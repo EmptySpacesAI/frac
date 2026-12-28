@@ -1,9 +1,9 @@
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
-import { foldReclassifications } from "@/lib/reclassify";
+import { foldReclassifications, lockReclassifications } from "@/lib/reclassify";
 import { ensureWorkspaceSettings, updateWorkspaceSettings } from "@/lib/settings";
 import { endOfDay, formatDate } from "@/lib/period";
 import { companyToday } from "@/lib/companyClock";
-import type { Result } from "@/lib/result";
+import { fail, type Result } from "@/lib/result";
 
 // Closing the books. Once a year's return is filed, the numbers it was filed
 // from must not drift: every action that changes a booked amount dated in the
@@ -61,7 +61,7 @@ export async function booksLockedThrough(db: TenantDb, opts: { view?: boolean } 
   return (await lockRow(db, !opts.view))?.booksLockedThrough ?? null;
 }
 
-export type BooksLock = { through: Date; since: Date | null; landedSince: number };
+type BooksLock = { through: Date; since: Date | null; landedSince: number };
 
 /**
  * The lock with what has happened to the closed period since: entries dated
@@ -101,19 +101,43 @@ export async function lockError(db: TenantDb, ...dates: Date[]): Promise<string 
 }
 
 /**
- * Closes the books through the end of `date`, or reopens them entirely with
- * null. A reopen folds every reclassification back into its line in the same
- * transaction (lib/reclassify.ts) — corrections exist only for closed lines.
+ * Reopens the books entirely with null: every reclassification is folded back
+ * into its line in the same transaction (lib/reclassify.ts) — corrections
+ * exist only for closed lines. Throws when it can't; an action or a tool
+ * calls reopenBooks, which answers with a Result.
+ *
+ * With a date it sets the lock to the end of that day and nothing more: no
+ * "yesterday at the latest", no "forward only", no carried count of late
+ * postings. That is for the test suites, which need books closed through a
+ * day of their choosing. Nothing a person or an assistant can reach may close
+ * the books with it: closeBooks is the close.
  */
 export async function setBooksLock(db: WorkspaceDb, date: Date | null): Promise<void> {
   if (date) {
     await updateWorkspaceSettings(db, { booksLockedThrough: endOfDay(date), booksLockedAt: new Date(), booksLandedCarried: 0 });
     return;
   }
-  await db.$tx(async (tx) => {
-    await tx.workspaceSettings.updateMany({ data: { booksLockedThrough: null, booksLockedAt: null, booksLandedCarried: 0 } });
-    await foldReclassifications(tx);
-  });
+  // Thirty seconds: the fold writes for every corrected line, and five was
+  // not enough for a company with many.
+  await db.$tx(
+    async (tx) => {
+      // Before the settings row, which every edit reads: see lockReclassifications.
+      await lockReclassifications(tx);
+      await tx.workspaceSettings.updateMany({ data: { booksLockedThrough: null, booksLockedAt: null, booksLandedCarried: 0 } });
+      await foldReclassifications(tx);
+    },
+    { timeout: 30_000 }
+  );
+}
+
+/** setBooksLock(null) for an action or a tool: a failure comes back as a result, in words a person can be shown (lib/result.ts). */
+export async function reopenBooks(db: WorkspaceDb): Promise<Result> {
+  try {
+    await setBooksLock(db, null);
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 /**
@@ -124,20 +148,36 @@ export async function setBooksLock(db: WorkspaceDb, date: Date | null): Promise<
  */
 export async function closeBooks(db: WorkspaceDb, date: Date): Promise<Result> {
   if (!Number.isFinite(date.getTime())) return { ok: false, error: "That isn't a date." };
-  if (date.getTime() >= (await companyToday(db)).getTime()) {
-    return { ok: false, error: "The books can be closed through yesterday at the latest — today stays open for corrections." };
+  try {
+    if (date.getTime() >= (await companyToday(db)).getTime()) {
+      return { ok: false, error: "The books can be closed through yesterday at the latest — today stays open for corrections." };
+    }
+    const current = await closing(db, endOfDay(date));
+    if (current) {
+      return { ok: false, error: `Already closed through ${formatDate(current)}. Pick a later day, or reopen the books first.` };
+    }
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
   }
-  // Closing moves the date forward only — next year's close extends the
-  // filed one (S48). Moving it back opens filed numbers: that is a reopen.
-  // Read and written under the row's lock: two closes at once each read the
-  // old date, and the earlier one, landing last, moved the close back
-  // (R-L45). FOR UPDATE also waits for the edits that read it FOR SHARE.
-  // Extending starts the count of late postings again from now; the old
-  // close's count is carried, or what moved last year's filed numbers would
-  // drop off the Year-end page with the new close.
-  const through = endOfDay(date);
+}
+
+/**
+ * Moves the close to `through`; returns the date it already stood at when that
+ * is as late or later, else null.
+ *
+ * Closing moves the date forward only — next year's close extends the
+ * filed one (S48). Moving it back opens filed numbers: that is a reopen.
+ * Read and written under the row's lock: two closes at once each read the
+ * old date, and the earlier one, landing last, moved the close back
+ * (R-L45). FOR UPDATE also waits for the edits that read it FOR SHARE.
+ * Extending starts the count of late postings again from now; the old
+ * close's count is carried, or what moved last year's filed numbers would
+ * drop off the Year-end page with the new close.
+ */
+async function closing(db: WorkspaceDb, through: Date): Promise<Date | null> {
   await ensureWorkspaceSettings(db);
-  const current = await db.$tx(async (tx) => {
+  return db.$tx(async (tx) => {
     const rows = await tx.$queryRaw<LockRow[]>`
       SELECT "booksLockedThrough", "booksLockedAt", "booksLandedCarried" FROM "WorkspaceSettings" FOR UPDATE`;
     const row = rows[0];
@@ -149,8 +189,4 @@ export async function closeBooks(db: WorkspaceDb, date: Date): Promise<Result> {
     });
     return null;
   });
-  if (current) {
-    return { ok: false, error: `Already closed through ${formatDate(current)}. Pick a later day, or reopen the books first.` };
-  }
-  return { ok: true };
 }

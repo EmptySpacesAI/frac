@@ -1,4 +1,6 @@
+import { appOrigin } from "@/lib/auth/constants";
 import { readBodyBytes } from "@/lib/requestBody";
+import { slidingWindow } from "@/lib/slidingWindow";
 
 // The HTTP side of lib/oauth.ts, shared by the app/api/oauth/* routes.
 //
@@ -49,6 +51,69 @@ export function clientIp(req: Pick<Request, "headers">): string | null {
   if (!xff) return null;
   const hops = xff.split(",").map((h) => h.trim()).filter(Boolean);
   return hops[hops.length - 1] ?? null;
+}
+
+/**
+ * The key a per-address limiter counts `ip` under. An IPv6 client is its /64:
+ * a host is handed a whole one, and counted by full address each of its
+ * addresses was a fresh allowance (R-M8). Every limiter keyed on an address
+ * uses this, so none of them is the one a rotating host walks around.
+ */
+export function addressBucket(ip: string): string {
+  const addr = ip.replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+  if (!addr.includes(":")) return addr;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(addr);
+  if (mapped) return mapped[1];
+  const [head, tail] = addr.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? h : [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return `${groups.slice(0, 4).map((g) => parseInt(g || "0", 16).toString(16)).join(":")}::/64`;
+}
+
+/**
+ * Whether a request says it comes from another site: it carries an Origin
+ * header, and that is not the app's. Every POST route that acts on the
+ * session cookie refuses one. The cookie is SameSite=Lax, which already keeps
+ * a cross-site POST from carrying it; this says the same thing out loud, in
+ * one place, so a new route can't leave it out by copying it wrong. No Origin
+ * at all is allowed: a non-browser client sends none, and has no cookie to ride.
+ */
+export function crossOrigin(req: Pick<Request, "headers" | "url">): boolean {
+  const origin = req.headers.get("origin");
+  return origin !== null && origin !== "" && origin !== appOrigin(req.url);
+}
+
+// Refused token and revocation requests an address may make in a minute.
+// These endpoints are open (anyone may register a client), and each request
+// costs a client lookup and a code or token lookup on the app's small pool.
+// Only refusals are counted, as lib/apiTokens.ts counts only unknown tokens:
+// a hosted assistant refreshes many customers' tokens from a few addresses,
+// and none of that is a refusal.
+const REFUSALS_PER_MINUTE = 120;
+const refusals = slidingWindow(REFUSALS_PER_MINUTE, 60_000);
+
+/**
+ * Runs a token or revocation request unless its address has been refused too
+ * often this minute, and counts it if it is refused (a 4xx) in turn.
+ */
+export async function limitRefusals(req: Pick<Request, "headers">, run: () => Promise<Response>): Promise<Response> {
+  const ip = clientIp(req);
+  const bucket = ip ? addressBucket(ip) : null;
+  if (bucket) {
+    // Is there room, counting nothing yet.
+    if (!refusals.take(bucket)) {
+      return oauthJson(
+        429,
+        { error: "temporarily_unavailable", error_description: "Too many refused requests from here. Wait a minute and try again." },
+        { "retry-after": "60" }
+      );
+    }
+    refusals.refund(bucket);
+  }
+  const res = await run();
+  if (bucket && res.status >= 400 && res.status < 500) refusals.take(bucket);
+  return res;
 }
 
 /**

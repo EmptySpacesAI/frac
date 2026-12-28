@@ -1,30 +1,22 @@
 "use server";
 
 import { z } from "zod";
+import { Cents as AnyCents, Day, Id, Text, firstProblem, type Fail } from "@/lib/actionSchemas";
 import { noteWeb } from "@/lib/activity";
 import { requireEditor, requireRenderedWorkspace } from "@/lib/auth/workspace";
 import * as bills from "@/lib/bills";
 import { revalidateBooks } from "@/lib/cache";
 import type { TenantDb } from "@/lib/db";
 import type { Candidate } from "@/lib/documentPayments";
-import { MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI } from "@/lib/documentMath";
+import { MAX_LINES, MAX_QUANTITY_MILLI } from "@/lib/documentMath";
 import { formatUSD } from "@/lib/money";
-import { parseInputDate } from "@/lib/period";
 
 // Auth and input shape only; the rules are in lib/bills.ts.
 
-type Fail = { ok: false; error: string };
-const Id = z.string().min(1).max(64);
-const Text = (max: number) => z.string().max(max).nullable();
-const Day = z
-  .string()
-  .transform((s) => parseInputDate(s))
-  .refine((d): d is Date => d !== undefined, "Pick a real date.");
-const Cents = z.number().int().positive("Enter an amount above zero.").max(MAX_DOCUMENT_CENTS, "That amount is too large.");
-
-function firstProblem(e: z.ZodError): Fail {
-  return { ok: false, error: e.issues[0]?.message ?? "Check what you entered." };
-}
+// On a bill nothing is for nothing: a line, a match and a payment are each above zero.
+const Cents = AnyCents.positive("Enter an amount above zero.");
+/** The `updatedAt` the form loaded its bill with, sent back so a change made since isn't written over. */
+const Seen = z.string().datetime().transform((s) => new Date(s));
 
 async function billLabel(db: TenantDb, id: string): Promise<string> {
   const b = await db.bill.findUnique({ where: { id }, select: { vendorName: true, number: true, totalCents: true } });
@@ -34,6 +26,7 @@ async function billLabel(db: TenantDb, id: string): Promise<string> {
 const Bill = z.object({
   workspaceId: Id,
   id: Id.optional(),
+  seen: Seen.optional(),
   vendorName: z.string().max(500),
   number: Text(500),
   date: Day,
@@ -42,7 +35,7 @@ const Bill = z.object({
   lines: z
     .array(z.object({ description: Text(5000), amountCents: Cents, accountId: z.string().min(1, "Pick what each line was for.").max(64), itemId: Id.nullable().optional(), quantityMilli: z.number().int().positive().max(MAX_QUANTITY_MILLI).nullable().optional() }))
     .min(1, "Add at least one line.")
-    .max(bills.MAX_LINES),
+    .max(MAX_LINES),
   clientReference: z.string().uuid().optional(),
 });
 
@@ -51,11 +44,11 @@ export async function saveBill(raw: unknown): Promise<{ ok: true; id: string } |
   if (!p.success) return firstProblem(p.error);
   const ws = await requireRenderedWorkspace(p.data.workspaceId);
   if (!ws.ok) return ws;
-  const { workspaceId: _, id, ...input } = p.data;
-  const r = await bills.saveBill(ws.ctx.db, input, id);
+  const { workspaceId: _, id, seen, ...input } = p.data;
+  const r = await bills.saveBill(ws.ctx.db, input, id, { seen });
   if (r.ok) {
     revalidateBooks();
-    await noteWeb(ws.ctx, id ? "Changed a bill" : "Added a bill", await billLabel(ws.ctx.db, r.id));
+    await noteWeb(ws.ctx, id ? "Changed a bill" : "Added a bill", () => billLabel(ws.ctx.db, r.id));
   }
   return r;
 }
@@ -98,7 +91,7 @@ export async function matchPayment(raw: unknown): Promise<{ ok: true; amountCent
   const r = await bills.matchPayment(ws.ctx.db, { billId, ...input });
   if (r.ok) {
     revalidateBooks();
-    await noteWeb(ws.ctx, "Matched a payment to a bill", `${formatUSD(r.amountCents)} to ${await billLabel(ws.ctx.db, billId)}`);
+    await noteWeb(ws.ctx, "Matched a payment to a bill", async () => `${formatUSD(r.amountCents)} to ${await billLabel(ws.ctx.db, billId)}`);
   }
   return r;
 }
@@ -120,7 +113,7 @@ export async function recordPayment(raw: unknown): Promise<{ ok: true; openCents
   const r = await bills.recordPayment(ws.ctx.db, { billId, ...input });
   if (r.ok) {
     revalidateBooks();
-    await noteWeb(ws.ctx, "Recorded a payment of a bill", `${formatUSD(p.data.amountCents)} on ${await billLabel(ws.ctx.db, billId)}`);
+    await noteWeb(ws.ctx, "Recorded a payment of a bill", async () => `${formatUSD(p.data.amountCents)} on ${await billLabel(ws.ctx.db, billId)}`);
   }
   return r;
 }
@@ -137,7 +130,7 @@ export async function removePayment(raw: unknown): Promise<{ ok: true; deletedTr
     await noteWeb(
       ws.ctx,
       r.deletedTransaction ? "Deleted a recorded payment" : "Took a payment off a bill",
-      `${formatUSD(payment.amountCents)} from ${await billLabel(ws.ctx.db, payment.billId)}`
+      async () => `${formatUSD(payment.amountCents)} from ${await billLabel(ws.ctx.db, payment.billId)}`
     );
   }
   return r;
@@ -151,7 +144,7 @@ export async function removeFile(raw: unknown): Promise<{ ok: true } | Fail> {
   const r = await bills.removeBillFile(ws.ctx.db, p.data);
   if (r.ok) {
     revalidateBooks();
-    await noteWeb(ws.ctx, "Removed a bill's file", await billLabel(ws.ctx.db, p.data));
+    await noteWeb(ws.ctx, "Removed a bill's file", () => billLabel(ws.ctx.db, p.data));
   }
   return r;
 }

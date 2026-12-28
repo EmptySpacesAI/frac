@@ -8,7 +8,8 @@ import { removeHomeOffice } from "./actions";
 
 export function OpenSettingsButton() {
   const settings = useSettingsDialog();
-  return <Button onClick={settings.open}>Open settings</Button>;
+  // Closed, the dialog hands focus back to this button.
+  return <Button onClick={(e) => settings.open(e.currentTarget)}>Open settings</Button>;
 }
 
 export function RemoveHomeOfficeButton({ id, name }: { id: string; name: string }) {

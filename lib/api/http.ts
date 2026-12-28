@@ -1,6 +1,7 @@
 import type { z } from "zod/v4";
 import { describeArgs, recordActivity } from "@/lib/activity";
 import { ApiError } from "@/lib/api/errors";
+import { UNSTORABLE_MESSAGE, unstorableAt } from "@/lib/api/input";
 import { openApiDocument } from "@/lib/api/openapi";
 import { OPERATIONS, type Operation } from "@/lib/api/operations";
 import { authenticateApiToken } from "@/lib/apiTokens";
@@ -22,7 +23,7 @@ import { slidingWindow } from "@/lib/slidingWindow";
 // company, read or write, with the membership re-read on every request. No
 // cookie is ever looked at, so being signed in, or in the demo, opens nothing.
 
-export const API_PREFIX = "/api/v1";
+const API_PREFIX = "/api/v1";
 
 /** A journal entry of 500 lines with a memo on each is under this. */
 const MAX_BODY_BYTES = 512 * 1024;
@@ -163,20 +164,6 @@ function find(method: string, path: string): { operation: Operation; params: Rec
 
 // ── What was sent ────────────────────────────────────────────────────────────
 
-/** Text Postgres can't keep: a NUL, or half of a surrogate pair. It would fail as a server error. */
-const UNSTORABLE = /\0|\p{Surrogate}/u;
-
-function unstorable(v: unknown, at: string[] = []): string[] | null {
-  if (typeof v === "string") return UNSTORABLE.test(v) ? at : null;
-  if (v && typeof v === "object") {
-    for (const [k, x] of Object.entries(v)) {
-      const bad = unstorable(x, [...at, k]);
-      if (bad) return bad;
-    }
-  }
-  return null;
-}
-
 function parse(schema: z.ZodObject, value: unknown): unknown {
   const r = schema.safeParse(value);
   if (!r.success) {
@@ -187,8 +174,8 @@ function parse(schema: z.ZodObject, value: unknown): unknown {
     const param = [...issue.path, ...(unknown ? [unknown] : [])].join(".");
     throw new ApiError("invalid_request", unknown ? `There is no "${unknown.slice(0, 100)}" here.` : `${param ? `${param}: ` : ""}${issue.message}`, param.slice(0, 200) || undefined);
   }
-  const bad = unstorable(r.data);
-  if (bad) throw new ApiError("invalid_request", "That holds a character that can't be kept.", bad.join("."));
+  const bad = unstorableAt(r.data);
+  if (bad) throw new ApiError("invalid_request", UNSTORABLE_MESSAGE, bad.join("."));
   return r.data;
 }
 

@@ -10,6 +10,8 @@
 
 import { z } from "zod";
 import { fetchJson, HttpError } from "@/lib/http";
+import { Refused } from "@/lib/result";
+import { DAY_MS } from "@/lib/period";
 import { BRAND } from "@/lib/brand";
 
 const BASE = "https://api.wise.com";
@@ -30,20 +32,23 @@ const StatementTxn = z
       .min(1)
       .refine((d) => !Number.isNaN(Date.parse(d)), "unreadable date"),
     amount: WiseAmountSchema,
-    totalFees: WiseAmountSchema.optional(),
-    runningBalance: WiseAmountSchema.optional(),
+    // What a booking can do without may come as null as well as be left out:
+    // a rejected row doesn't hold the sync's cursor, so one turned away over a
+    // null description would never be pulled again.
+    totalFees: WiseAmountSchema.nullish(),
+    runningBalance: WiseAmountSchema.nullish(),
     details: z
       .object({
-        type: z.string().optional(),
-        description: z.string().optional(),
-        senderName: z.string().optional(),
-        senderAccount: z.string().optional(),
-        paymentReference: z.string().optional(),
-        category: z.string().optional(),
-        merchant: z.object({ name: z.string().optional(), country: z.string().optional(), category: z.string().optional() }).nullable().optional(),
+        type: z.string().nullish(),
+        description: z.string().nullish(),
+        senderName: z.string().nullish(),
+        senderAccount: z.string().nullish(),
+        paymentReference: z.string().nullish(),
+        category: z.string().nullish(),
+        merchant: z.object({ name: z.string().nullish(), country: z.string().nullish(), category: z.string().nullish() }).nullish(),
       })
       .passthrough()
-      .optional(),
+      .nullish(),
   })
   .passthrough();
 
@@ -59,9 +64,9 @@ const StatementTxn = z
 // bump is expected to be a one-line change plus one Integrations → Sync.
 const API_VERSION = "2026Q3";
 
-export type WiseAmount = { value: number; currency: string };
+type WiseAmount = { value: number; currency: string };
 
-export type WiseProfile = {
+type WiseProfile = {
   id: number;
   // Documented as Enum: "PERSONAL" only, which is a docs bug — business
   // profiles are the whole point of a personal token. Typed as a plain string
@@ -73,17 +78,17 @@ export type WiseProfile = {
 
 /** resolveProfileId's choice, pure for verify:wise. Throws, in words, when it won't choose. */
 export function pickWiseProfile(profiles: WiseProfile[]): number {
-  if (profiles.length === 0) throw new Error("Wise returned no profiles for this token.");
+  if (profiles.length === 0) throw new Refused("Wise returned no profiles for this token.");
   const label = (p: WiseProfile) => `${p.fullName || p.name || "unnamed"} (${(p.type ?? "?").toLowerCase()}, ID ${p.id})`;
   const businesses = profiles.filter((p) => (p.type ?? "").toUpperCase() === "BUSINESS");
   if (businesses.length === 1) return businesses[0].id;
   if (businesses.length > 1) {
-    throw new Error(
+    throw new Refused(
       `This Wise login sees ${businesses.length} business profiles: ${businesses.map(label).join("; ")}. ` +
         "Type this company's profile ID to connect it."
     );
   }
-  throw new Error(
+  throw new Refused(
     `This Wise login has no business profile — only ${profiles.map(label).join("; ")}. ${BRAND.name} books a company's ` +
       "money: connect the company's Wise Business account, or type a profile ID to use that one anyway."
   );
@@ -122,23 +127,27 @@ export type WiseStatementTxn = {
   // Signed: negative for debits. (Meow, by contrast, is always-positive plus a
   // direction field — do not copy the Meow sign handling here.)
   amount: WiseAmount;
-  totalFees?: WiseAmount;
-  runningBalance?: WiseAmount;
+  // Several of these are declared though nothing reads them (runningBalance,
+  // exchangeDetails, senderAccount, the source and target amounts): they say
+  // what the statement carries, and are kept in the stored payload. totalFees
+  // is unread on purpose (lib/syncWise.ts → wiseLinesFor).
+  totalFees?: WiseAmount | null;
+  runningBalance?: WiseAmount | null;
   exchangeDetails?: { forAmount?: WiseAmount; rate?: number | null } | null;
   details?: {
-    type?: string;
-    description?: string;
-    senderName?: string;
-    senderAccount?: string;
-    paymentReference?: string;
-    category?: string;
-    merchant?: { name?: string; country?: string; category?: string } | null;
+    type?: string | null;
+    description?: string | null;
+    senderName?: string | null;
+    senderAccount?: string | null;
+    paymentReference?: string | null;
+    category?: string | null;
+    merchant?: { name?: string | null; country?: string | null; category?: string | null } | null;
     sourceAmount?: WiseAmount;
     targetAmount?: WiseAmount;
     fee?: WiseAmount;
     rate?: number;
     amount?: WiseAmount;
-  };
+  } | null;
 };
 
 export type WiseStatement = {
@@ -150,7 +159,7 @@ export type WiseStatement = {
   endOfStatementBalance?: WiseAmount;
 };
 
-export type WiseRate = { rate: number; source: string; target: string; time: string };
+type WiseRate = { rate: number; source: string; target: string; time: string };
 
 // The documented statement-interval limit. It did not reproduce live (docs/
 // wise.md — intervals up to 3650 days were accepted), but the probe account
@@ -173,7 +182,11 @@ async function get<T>(token: string, path: string): Promise<T> {
   }
 }
 
-/** A failed call as the Integrations page should say it. */
+/**
+ * A failed call as the Integrations page should say it. Wise's answer in
+ * words is a refusal, fit to show; anything else (the network, a bug) is
+ * passed on as it is, for the caller to log and say plainly.
+ */
 function wiseError(e: unknown, path: string): unknown {
   if (!(e instanceof HttpError)) return e;
   // Neither 403 is a bad token, and "403 Forbidden" reads as one and sends
@@ -187,21 +200,21 @@ function wiseError(e: unknown, path: string): unknown {
     const endpoint = path.split("?")[0];
     if (/not-allowed\.action/.test(e.body)) {
       console.warn(`[wise] 403 not-allowed.action on ${endpoint} (docs/wise.md): ${e.body.slice(0, 200)}`);
-      return new Error(
+      return new Refused(
         `Wise doesn't let a personal API token make one of the requests ${BRAND.name} syncs with (${endpoint}, ` +
           `not-allowed.action). A new token won't change that: it's for ${BRAND.name} to work around.`,
         { cause: e }
       );
     }
     console.warn(`[wise] 403 on ${endpoint} (SCA, docs/wise.md): ${e.body.slice(0, 200)}`);
-    return new Error(
+    return new Refused(
       "Wise asks for Strong Customer Authentication before it shows statements for this profile — " +
         "UK and EEA profiles, and personal tokens outside the US, Canada, Australia, New Zealand, Singapore " +
         `and Malaysia. ${BRAND.name} can't take that step yet, so this balance can't be synced.`,
       { cause: e }
     );
   }
-  return new Error(`Wise ${e.message}`, { cause: e });
+  return new Refused(`Wise ${e.message}`, { cause: e });
 }
 
 /** get, or null where Wise answers `status` with `code` in the body: "there isn't one". */
@@ -221,7 +234,7 @@ function v(path: string): string {
 // Splits [start, end] into chunks no longer than MAX_STATEMENT_DAYS.
 export function statementWindows(start: Date, end: Date): Array<{ from: Date; to: Date }> {
   const windows: Array<{ from: Date; to: Date }> = [];
-  const spanMs = (MAX_STATEMENT_DAYS - 1) * 24 * 60 * 60 * 1000;
+  const spanMs = (MAX_STATEMENT_DAYS - 1) * DAY_MS;
   let cursor = start.getTime();
   const endMs = end.getTime();
   while (cursor < endMs) {
@@ -260,7 +273,8 @@ export const wise = {
   // `held`: currencies the books already keep a Wise account for. They are
   // asked about too, because the list is of currencies a balance can be
   // *opened* in: one Wise stops offering can still hold money, and would
-  // otherwise stop syncing without a word.
+  // otherwise stop syncing without a word. One of them that no balance
+  // answers for is the caller's to notice (lib/syncWise.ts → closedBalances).
   // Live-probed 2026-12-14; docs/wise.md → "Personal tokens can't list balances".
   async findBalances(
     token: string,
@@ -293,7 +307,7 @@ export const wise = {
     const params = (currency: string) =>
       new URLSearchParams({
         currency,
-        intervalStart: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(),
+        intervalStart: new Date(now.getTime() - DAY_MS).toISOString(),
         intervalEnd: now.toISOString(),
         type: "COMPACT",
       });

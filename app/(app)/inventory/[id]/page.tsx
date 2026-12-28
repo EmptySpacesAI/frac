@@ -14,18 +14,27 @@ import { formatQuantity } from "@/lib/documentMath";
 import { averageCents, itemMovements, listItems, stockSource, type MovementKind, type MovementRow } from "@/lib/inventory";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
 import { formatDate, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { pageParam, single } from "@/lib/searchParams";
 import ItemButton from "../ItemButton";
 import { MoveButton, RemoveItemButton, RestoreItemButton, UndoButton } from "./StockActions";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Item" };
+
+type Params = Promise<{ id: string }>;
+
+// The item's own name, so two open tabs can be told apart.
+export async function generateMetadata({ params }: { params: Params }) {
+  const { db } = await requireWorkspace();
+  const item = await db.item.findUnique({ where: { id: (await params).id }, select: { name: true } });
+  return { title: item ? item.name : "Item" };
+}
 
 const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const PER_PAGE = 50;
 const KIND: Record<MovementKind, string> = { PURCHASE: "Came in", SALE: "Sold", COUNT: "Counted" };
 
-export default async function ItemPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ page?: string }> }) {
+export default async function ItemPage({ params, searchParams }: { params: Params; searchParams: Promise<{ page?: string }> }) {
   const { id } = await params;
   const page = pageParam(single(await searchParams).page);
   const { db, workspace, role } = await requireWorkspace();
@@ -38,7 +47,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
     db.item.findUnique({ where: { id }, select: { _count: { select: { movements: true, invoiceLines: true, billLines: true } } } }),
   ]);
   if (!item || !lines) notFound();
-  const canEdit = role !== "VIEWER";
+  const canEdit = mayEdit(role);
   const unused = lines._count.movements + lines._count.invoiceLines + lines._count.billLines === 0;
   const forDialog = { id, name: item.name, quantityMilli: item.quantityMilli };
   const sources = accounts.filter((a) => stockSource(a) && a.id !== item.inventoryAccountId).map(accountOption);

@@ -34,6 +34,22 @@ export function parseMoneyInput(raw: string, opts: { allowNegative?: boolean } =
   return negative ? -cents : cents;
 }
 
+/**
+ * What a dialog adds up while a person is still typing: the amount in cents,
+ * or 0 for an empty or malformed field (the field itself is marked).
+ */
+export function amountOrZero(raw: string): number {
+  return parseMoneyInput(raw) ?? 0;
+}
+
+/**
+ * Cents as the text an amount field starts with ("1234.50"): no symbol and no
+ * grouping, so it reads back through parseMoneyInput unchanged.
+ */
+export function dollarsInput(cents: number): string {
+  return (cents / 100).toFixed(2);
+}
+
 // Built once: Intl.NumberFormat with options is ~20–50 µs per construction,
 // which on a 20k-line ledger render is seconds of CPU (M40).
 const USD = new Intl.NumberFormat("en-US", {

@@ -9,6 +9,7 @@ import { originFromHeaders } from "@/lib/auth/constants";
 import { inviteByEmail } from "@/lib/invite";
 import { removeMember, setMemberRole } from "@/lib/workspaces";
 import { noteWeb } from "@/lib/activity";
+import { revalidateBooks } from "@/lib/cache";
 import { ROLE_WORDS, ROLES } from "@/lib/roles";
 import { systemDb } from "@/lib/db";
 
@@ -102,6 +103,6 @@ export async function leaveCompany(workspaceId: string): Promise<Result> {
     };
   }
   (await cookies()).delete(WORKSPACE_COOKIE);
-  revalidatePath("/", "layout");
+  revalidateBooks();
   redirect("/");
 }

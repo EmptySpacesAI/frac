@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { systemDb } from "@/lib/db";
 import { requireSession } from "@/lib/auth/session";
 import { resolveUserId } from "@/lib/auth/workspace";
+import { single } from "@/lib/searchParams";
 import { pendingInvitations } from "@/lib/workspaces";
 import DeleteAccount from "./DeleteAccount";
 
@@ -14,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Welcome" };
 
-type SP = Promise<{ invitation?: string }>;
+type SP = Promise<{ invitation?: string | string[] }>;
 
 const INVITATION_NOTE: Record<string, string> = {
   gone: "That invitation is no longer open — it was withdrawn, or it lapsed. Ask whoever sent it to invite you again.",
@@ -28,7 +29,7 @@ export default async function WelcomePage({ searchParams }: { searchParams: SP }
   const session = await requireSession();
   const userId = await resolveUserId(session);
   if ((await systemDb.membership.count({ where: { userId }, take: 1 })) > 0) redirect("/");
-  const [invitations, sp] = await Promise.all([pendingInvitations(session.email), searchParams]);
+  const [invitations, sp] = await Promise.all([pendingInvitations(session.email), searchParams.then(single)]);
   // Own keys only: ?invitation=__proto__ must not reach Object.prototype.
   const note = sp.invitation && Object.hasOwn(INVITATION_NOTE, sp.invitation) ? INVITATION_NOTE[sp.invitation] : undefined;
 

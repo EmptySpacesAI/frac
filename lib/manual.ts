@@ -1,10 +1,11 @@
 import { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
-import { createJournalEntry, type JournalLineInput } from "@/lib/journal";
+import { createJournalEntry } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
 import { isCashAccount, RAMP_CARD_CODE } from "@/lib/accounts";
 import { Refused, fail } from "@/lib/result";
-import { FAR_PAST } from "@/lib/period";
+import { DAY_MS, FAR_PAST } from "@/lib/period";
+import { companyToday } from "@/lib/companyClock";
 import { reservedPrefix } from "@/lib/ownEntries";
 import { otherSideProblem } from "@/lib/journalEdits";
 
@@ -23,9 +24,42 @@ async function alreadyBooked(db: WorkspaceDb, clientReference: string | undefine
   if (!clientReference) return null;
   return db.journalEntry.findFirst({
     where: { clientReference },
-    select: { id: true, transaction: { select: { id: true } } },
+    select: {
+      id: true,
+      date: true,
+      memo: true,
+      transaction: { select: { id: true } },
+      lines: { select: { accountId: true, debitCents: true, creditCents: true } },
+    },
   });
 }
+
+type BookedLine = { accountId: string; debitCents: number; creditCents: number };
+
+/**
+ * Whether what is in the books under a reference is what this call asks for:
+ * the same day, the same words, and the same amounts on the same accounts. A
+ * repeat is only "already added" when it is; a reference reused for another
+ * entry (next month's rent, a corrected amount) would otherwise be answered
+ * as done and never booked.
+ */
+export function sameAsBooked(
+  booked: { date: Date; memo: string | null; lines: BookedLine[] },
+  asked: { date: Date; memo: string; lines: BookedLine[] }
+): boolean {
+  const key = (l: BookedLine) => `${l.accountId}:${l.debitCents}:${l.creditCents}`;
+  const a = booked.lines.map(key).sort();
+  const b = asked.lines.map(key).sort();
+  return (
+    booked.date.getTime() === asked.date.getTime() &&
+    (booked.memo ?? "") === asked.memo &&
+    a.length === b.length &&
+    a.every((k, i) => k === b[i])
+  );
+}
+
+const USED_FOR_SOMETHING_ELSE =
+  "That reference was already used for something else: what is in the books under it has a different date, amount, account or description. Change that one, or use a new reference.";
 
 // The app's own entries are found by theirs (lib/ownEntries.ts): a caller's
 // reference like one would be read as it.
@@ -42,18 +76,24 @@ function isReferenceClash(e: unknown): boolean {
  * Why a hand-entered date can't be used, or null (S51). Not before 2000 —
  * "All time" starts there, so the balance sheet and the P&L would disagree —
  * and not after tomorrow: a future-dated row is saved and then listed nowhere
- * until its day comes. Tomorrow, because a founder east of UTC is already in it.
+ * until its day comes. Tomorrow, because a founder east of the company's zone
+ * is already in it — and no later, because "All time" ends there
+ * (lib/period.ts → presetRange).
+ *
+ * `today` is the company's own day (lib/companyClock.ts → companyToday), which
+ * every caller holding a database client passes: UTC's tomorrow is two days
+ * ahead of an evening in New York. Without it, UTC's day stands in.
  */
-export function manualDateError(date: Date): string | null {
-  const now = new Date();
+export function manualDateError(date: Date, today?: Date): string | null {
   if (Number.isNaN(date.getTime())) return "That isn't a date.";
   if (date.getTime() < FAR_PAST.getTime()) return "That's before 2000 — check the year.";
-  const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 23, 59, 59, 999);
-  if (date.getTime() > tomorrow) return "That date is in the future. Add it on the day it happens.";
+  const now = new Date();
+  const day = today ?? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  if (date.getTime() >= day.getTime() + 2 * DAY_MS) return "That date is in the future. Add it on the day it happens.";
   return null;
 }
 
-export type ManualEntryInput = {
+type ManualEntryInput = {
   date: Date;
   memo: string;
   clientReference?: string;
@@ -62,15 +102,25 @@ export type ManualEntryInput = {
 
 /** The debit/credit grid: opening balances, a SAFE converting, a correction. */
 export async function createManualEntry(db: WorkspaceDb, input: ManualEntryInput): Promise<Created> {
-  const badDate = manualDateError(input.date) ?? referenceError(input.clientReference);
+  const badDate = manualDateError(input.date, await companyToday(db)) ?? referenceError(input.clientReference);
   if (badDate) return { ok: false, error: badDate };
+  // As createManualEntryIn stores it, so a retry compares equal.
+  const asked = { date: input.date, memo: input.memo, lines: input.lines };
+  const repeat = (booked: NonNullable<Awaited<ReturnType<typeof alreadyBooked>>>): Created => {
+    // A transaction's reference is not this entry's: answering with it would
+    // tell the caller the entry was added when nothing was (as addTransaction
+    // refuses an entry's).
+    if (booked.transaction) return { ok: false, error: "That reference is already used by a transaction — pick another." };
+    if (!sameAsBooked(booked, asked)) return { ok: false, error: USED_FOR_SOMETHING_ELSE };
+    return { ok: true, id: booked.id, repeated: true };
+  };
   const before = await alreadyBooked(db, input.clientReference);
-  if (before) return { ok: true, id: before.id, repeated: true };
+  if (before) return repeat(before);
   try {
     return { ok: true, id: await db.$tx((tx) => createManualEntryIn(tx, input)) };
   } catch (e) {
     const raced = isReferenceClash(e) ? await alreadyBooked(db, input.clientReference) : null;
-    if (raced) return { ok: true, id: raced.id, repeated: true };
+    if (raced) return repeat(raced);
     return fail(e);
   }
 }
@@ -81,7 +131,7 @@ export async function createManualEntry(db: WorkspaceDb, input: ManualEntryInput
  * is fine here. Returns the entry's id; throws Refused for what it refuses.
  */
 export async function createManualEntryIn(tx: TenantDb, input: ManualEntryInput): Promise<string> {
-  const badDate = manualDateError(input.date);
+  const badDate = manualDateError(input.date, await companyToday(tx));
   if (badDate) throw new Refused(badDate);
   const locked = await lockError(tx, input.date);
   if (locked) throw new Refused(locked);
@@ -122,7 +172,7 @@ export async function checkEntryAccounts(tx: TenantDb, accountIds: string[]): Pr
   }
 }
 
-export type AddTransactionInput = {
+type AddTransactionInput = {
   direction: "OUT" | "IN";
   date: Date;
   description: string;
@@ -146,19 +196,34 @@ export type AddTransactionInput = {
  */
 export async function addTransaction(db: WorkspaceDb, input: AddTransactionInput): Promise<Created> {
   const { categoryAccountId, amountCents, ...rest } = input;
+  const parts = [{ accountId: categoryAccountId, amountCents }];
+  const asked = { date: input.date, memo: input.description, lines: transactionLines(input.direction, input.fundsAccountId, parts) };
+  const repeat = (booked: NonNullable<Awaited<ReturnType<typeof alreadyBooked>>>): Created => {
+    if (!booked.transaction) return { ok: false, error: "That reference is already used by a journal entry — pick another." };
+    if (!sameAsBooked(booked, asked)) return { ok: false, error: USED_FOR_SOMETHING_ELSE };
+    return { ok: true, id: booked.transaction.id, repeated: true };
+  };
   const before = await alreadyBooked(db, input.clientReference);
-  if (before?.transaction) return { ok: true, id: before.transaction.id, repeated: true };
-  if (before) return { ok: false, error: "That reference is already used by a journal entry — pick another." };
+  if (before) return repeat(before);
   const reserved = referenceError(input.clientReference);
   if (reserved) return { ok: false, error: reserved };
   try {
-    const id = await db.$tx((tx) => addTransactionIn(tx, { ...rest, parts: [{ accountId: categoryAccountId, amountCents }] }));
+    const id = await db.$tx((tx) => addTransactionIn(tx, { ...rest, parts }));
     return { ok: true, id };
   } catch (e) {
     const raced = isReferenceClash(e) ? await alreadyBooked(db, input.clientReference) : null;
-    if (raced?.transaction) return { ok: true, id: raced.transaction.id, repeated: true };
+    if (raced) return repeat(raced);
     return fail(e);
   }
+}
+
+/** The lines a hand-added transaction books: what it was for against where the money moved, by direction. */
+function transactionLines(direction: "OUT" | "IN", fundsAccountId: string, parts: Array<{ accountId: string; amountCents: number }>) {
+  const amountCents = parts.reduce((s, p) => s + p.amountCents, 0);
+  const out = direction === "OUT";
+  const fundsLine = { accountId: fundsAccountId, debitCents: out ? 0 : amountCents, creditCents: out ? amountCents : 0 };
+  const partLines = parts.map((p) => ({ accountId: p.accountId, debitCents: out ? p.amountCents : 0, creditCents: out ? 0 : p.amountCents }));
+  return out ? [...partLines, fundsLine] : [fundsLine, ...partLines];
 }
 
 /** Refuses accounts money can't move between by hand: what a transaction went through, and what it was for. */
@@ -217,19 +282,17 @@ export async function addTransactionIn(
   input: Omit<AddTransactionInput, "categoryAccountId" | "amountCents"> & { parts: Array<{ accountId: string; amountCents: number }> }
 ): Promise<string> {
   const { direction, date, description, fundsAccountId, parts } = input;
-  const badDate = manualDateError(date);
+  const badDate = manualDateError(date, await companyToday(tx));
   if (badDate) throw new Refused(badDate);
   const locked = await lockError(tx, date);
   if (locked) throw new Refused(locked);
   await checkTransactionAccounts(tx, input);
   const amountCents = parts.reduce((s, p) => s + p.amountCents, 0);
-  const fundsLine: JournalLineInput = direction === "OUT" ? { accountId: fundsAccountId, creditCents: amountCents } : { accountId: fundsAccountId, debitCents: amountCents };
-  const partLines = parts.map((p) => (direction === "OUT" ? { accountId: p.accountId, debitCents: p.amountCents } : { accountId: p.accountId, creditCents: p.amountCents }));
   const je = await createJournalEntry(
     {
       date,
       memo: description,
-      lines: direction === "OUT" ? [...partLines, fundsLine] : [fundsLine, ...partLines],
+      lines: transactionLines(direction, fundsAccountId, parts),
       clientReference: input.clientReference,
     },
     tx

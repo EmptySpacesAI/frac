@@ -16,6 +16,7 @@ import { formatRate } from "@/lib/loanMath";
 import { loanStandings, type LoanPaymentRow } from "@/lib/loans";
 import { formatUSD } from "@/lib/money";
 import { formatDate, formatMonthYear, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import LoanDialog from "../LoanDialog";
 import { InterestButton, RemoveLoanButton, SplitPaymentsButton } from "../LoanButtons";
 
@@ -41,12 +42,14 @@ const STATUS: Record<LoanPaymentRow["status"], { label: string; variant: "second
 };
 
 export default async function LoanPage({ params }: { params: Params }) {
-  const { db, workspace } = await requireWorkspace();
+  const { db, workspace, role } = await requireWorkspace();
+  const canEdit = mayEdit(role);
   const { id } = await params;
   const today = await companyToday(db);
   const [[standing], accounts] = await Promise.all([
     loanStandings(db, today, id),
-    db.account.findMany({ where: { isArchived: false, type: { in: ["LIABILITY", "EXPENSE"] } }, orderBy: { code: "asc" } }),
+    // The form's accounts, for someone who can use it.
+    canEdit ? db.account.findMany({ where: { isArchived: false, type: { in: ["LIABILITY", "EXPENSE"] } }, orderBy: { code: "asc" } }) : [],
   ]);
   if (!standing) notFound();
   const { loan, payments, remaining, state } = standing;
@@ -64,6 +67,7 @@ export default async function LoanPage({ params }: { params: Params }) {
         title={loan.name}
         subtitle={`${formatUSD(loan.amountCents)} at ${formatRate(loan.rateMilli)} over ${loan.termMonths} months, interest by the ${loan.interestMethod === "DAILY" ? "day" : "month"}`}
         actions={
+          canEdit && (
           <>
             {open > 0 && <SplitPaymentsButton loanId={loan.id} count={open} />}
             <LoanDialog
@@ -94,6 +98,7 @@ export default async function LoanPage({ params }: { params: Params }) {
             </LoanDialog>
             <RemoveLoanButton id={loan.id} name={loan.name} />
           </>
+          )
         }
       />
 
@@ -206,7 +211,7 @@ export default async function LoanPage({ params }: { params: Params }) {
                       <Money cents={p.balanceCents} />
                     </TableCell>
                     <TableCell className="pr-4 text-right">
-                      {p.transactionId && p.amountCents > 0 && p.status !== "LOCKED" && !p.hasOtherParts && (
+                      {canEdit && p.transactionId && p.amountCents > 0 && p.status !== "LOCKED" && !p.hasOtherParts && (
                         <InterestButton
                           loanId={loan.id}
                           transactionId={p.transactionId}

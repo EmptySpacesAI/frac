@@ -3,10 +3,15 @@
 //
 // Responses are checked at this boundary with zod (M25): a row whose amount
 // arrives as a string, or without an id, is reported by the sync rather than
-// stored with `amountCents: "12.00"`. Unknown extra fields pass through.
+// stored with `amountCents: "12.00"`. Unknown extra fields pass through. The
+// fields a booking can do without may come as null as well as be left out: a
+// rejected row doesn't hold the sync's cursor, so one turned away over a null
+// description of a merchant would never be pulled again. A few are declared
+// though nothing reads them (card_id, payment_status, available_balance):
+// they say what the API sends, and are kept in the stored payload.
 
 import { z } from "zod";
-import { fetchJson, HttpError, type Pulled } from "@/lib/http";
+import { describeRow, fetchJson, HttpError, walkPages, type Pulled } from "@/lib/http";
 
 const BASE = "https://platform.brexapis.com";
 
@@ -16,11 +21,11 @@ const CardTxn = z
     id: z.string().min(1),
     description: z.string().catch(""),
     amount: Amount,
-    initiated_at_date: z.string().optional(),
-    posted_at_date: z.string().optional(),
-    type: z.string().optional(),
-    card_id: z.string().optional(),
-    merchant: z.object({ raw_descriptor: z.string().optional() }).nullable().optional(),
+    initiated_at_date: z.string().nullish(),
+    posted_at_date: z.string().nullish(),
+    type: z.string().nullish(),
+    card_id: z.string().nullish(),
+    merchant: z.object({ raw_descriptor: z.string().nullish() }).nullish(),
   })
   .passthrough();
 const CashTxn = z
@@ -28,21 +33,21 @@ const CashTxn = z
     id: z.string().min(1),
     description: z.string().catch(""),
     amount: Amount,
-    initiated_at_date: z.string().optional(),
-    posted_at_date: z.string().optional(),
-    type: z.string().optional(),
-    cash_account_id: z.string().optional(),
+    initiated_at_date: z.string().nullish(),
+    posted_at_date: z.string().nullish(),
+    type: z.string().nullish(),
+    cash_account_id: z.string().nullish(),
   })
   .passthrough();
 const Expense = z
   .object({
     id: z.string().min(1),
-    memo: z.string().nullable().optional(),
-    merchant: z.object({ raw_descriptor: z.string().optional() }).nullable().optional(),
-    payment_status: z.string().optional(),
-    expense_type: z.string().optional(),
-    purchased_at: z.string().optional(),
-    updated_at: z.string().optional(),
+    memo: z.string().nullish(),
+    merchant: z.object({ raw_descriptor: z.string().nullish() }).nullish(),
+    payment_status: z.string().nullish(),
+    expense_type: z.string().nullish(),
+    purchased_at: z.string().nullish(),
+    updated_at: z.string().nullish(),
     billing_amount: Amount.nullable().optional(),
     purchased_amount: Amount.nullable().optional(),
     original_amount: Amount.nullable().optional(),
@@ -67,21 +72,21 @@ export type BrexCardTxn = {
   id: string;
   description: string;
   amount: BrexAmount;
-  initiated_at_date?: string;
-  posted_at_date?: string;
-  type?: string; // PURCHASE | REFUND | PAYMENT | FEE | ...
-  card_id?: string;
-  merchant?: { raw_descriptor?: string } | null;
+  initiated_at_date?: string | null;
+  posted_at_date?: string | null;
+  type?: string | null; // PURCHASE | REFUND | PAYMENT | FEE | ...
+  card_id?: string | null;
+  merchant?: { raw_descriptor?: string | null } | null;
 };
 
 export type BrexCashTxn = {
   id: string;
   description: string;
   amount: BrexAmount;
-  initiated_at_date?: string;
-  posted_at_date?: string;
-  type?: string; // BREX_CARD_PAYMENT | INTEREST | TRANSFER | DEPOSIT | WITHDRAWAL | ...
-  cash_account_id?: string;
+  initiated_at_date?: string | null;
+  posted_at_date?: string | null;
+  type?: string | null; // BREX_CARD_PAYMENT | INTEREST | TRANSFER | DEPOSIT | WITHDRAWAL | ...
+  cash_account_id?: string | null;
 };
 
 // A row from the Expenses API (GET /v1/expenses). We use it only to surface
@@ -91,13 +96,13 @@ export type BrexCashTxn = {
 export type BrexExpense = {
   id: string;
   memo?: string | null;
-  merchant?: { raw_descriptor?: string } | null;
+  merchant?: { raw_descriptor?: string | null } | null;
   // Money status: NOT_STARTED | PROCESSING | CLEARED | DECLINED | CANCELED |
   // REFUNDING | REFUNDED | ... — PROCESSING is the pending (authorized) state.
-  payment_status?: string;
-  expense_type?: string; // CARD | BILLPAY | REIMBURSEMENT | CLAWBACK | UNSET
-  purchased_at?: string;
-  updated_at?: string;
+  payment_status?: string | null;
+  expense_type?: string | null; // CARD | BILLPAY | REIMBURSEMENT | CLAWBACK | UNSET
+  purchased_at?: string | null;
+  updated_at?: string | null;
   // billing_amount is the amount charged to the card in its billing currency —
   // the figure that belongs on the Brex Card liability.
   billing_amount?: BrexAmount | null;
@@ -105,7 +110,7 @@ export type BrexExpense = {
   original_amount?: BrexAmount | null;
 };
 
-export type BrexCashAccount = {
+type BrexCashAccount = {
   id: string;
   name?: string;
   status?: string;
@@ -113,7 +118,7 @@ export type BrexCashAccount = {
   available_balance?: BrexAmount;
 };
 
-export type BrexPage<T> = { items: T[]; next_cursor?: string | null };
+type BrexPage<T> = { items: T[]; next_cursor?: string | null };
 
 
 async function get<T>(token: string, path: string): Promise<T> {
@@ -128,47 +133,16 @@ async function get<T>(token: string, path: string): Promise<T> {
   }
 }
 
-// Brex pages by cursor. The cap is a guard against a runaway walk (a cursor
-// that never comes back null), far above any plausible history: a pull that
-// hits it is reported, and since lastSyncAt does not advance on a truncated
-// pull, it is a signal to look, not a page budget the next sync could ever
-// get past. Pages are capped too, as in lib/ramp.ts: a server answering empty
-// pages, each with a new cursor, would never reach the row cap.
-const PULL_CAP = 50_000;
-const PAGE_CAP = PULL_CAP / 50;
-
 const ACCOUNT_PAGES = 20;
 
-async function paged<T>(token: string, base: string, row: z.ZodTypeAny): Promise<Pulled<T>> {
-  const items: T[] = [];
-  const rejected: string[] = [];
-  let cursor: string | null | undefined;
-  let truncated = false;
-  // A cursor seen before would walk the same pages again until the cap.
-  const seen = new Set<string>();
-  for (let pages = 1; ; pages++) {
-    const sep = base.includes("?") ? "&" : "?";
-    const url = `${base}${cursor ? `${sep}cursor=${encodeURIComponent(cursor)}` : ""}`;
-    const page = await get<BrexPage<unknown>>(token, url);
-    for (const raw of page.items ?? []) {
-      const parsed = row.safeParse(raw);
-      if (parsed.success) items.push(parsed.data as T);
-      else rejected.push(`${describe(raw)}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-    }
-    cursor = page.next_cursor ?? null;
-    if (!cursor) break;
-    if (items.length >= PULL_CAP || pages >= PAGE_CAP || seen.has(cursor)) {
-      truncated = true;
-      break;
-    }
-    seen.add(cursor);
-  }
-  return { items, rejected, truncated };
-}
-
-function describe(raw: unknown): string {
-  const id = raw && typeof raw === "object" && "id" in raw ? String((raw as { id: unknown }).id) : "?";
-  return `row ${id}`;
+// Brex pages by cursor; the caps and the repeated-cursor guard are the shared
+// walk's (lib/http.ts → walkPages, PULL_CAP).
+function paged<T>(token: string, base: string, row: z.ZodTypeAny): Promise<Pulled<T>> {
+  const sep = base.includes("?") ? "&" : "?";
+  return walkPages<T>(async (cursor) => {
+    const page = await get<BrexPage<unknown>>(token, `${base}${cursor ? `${sep}cursor=${encodeURIComponent(cursor)}` : ""}`);
+    return { rows: page.items ?? [], next: page.next_cursor || null };
+  }, row);
 }
 
 /**
@@ -185,8 +159,8 @@ export function brexPostedAtStart(d: Date): string {
 }
 
 /** `&posted_at_start=…` for an incremental pull, or nothing for a full one. */
-function since(param: string, d?: Date): string {
-  return d ? `&${param}=${encodeURIComponent(brexPostedAtStart(d))}` : "";
+function since(d?: Date): string {
+  return d ? `&posted_at_start=${encodeURIComponent(brexPostedAtStart(d))}` : "";
 }
 
 export const brex = {
@@ -225,7 +199,7 @@ export const brex = {
         // Without its id the account's rows can't be asked for: the cash
         // feed fails, said, and the cursor stays where it was.
         const parsed = CashAccount.safeParse(raw);
-        if (!parsed.success) throw new Error(`Brex listed a cash account it didn't describe properly (${describe(raw)}: ${parsed.error.issues[0]?.message ?? "invalid"}).`);
+        if (!parsed.success) throw new Error(`Brex listed a cash account it didn't describe properly (${describeRow(raw)}: ${parsed.error.issues[0]?.message ?? "invalid"}).`);
         out.push(parsed.data as BrexCashAccount);
       }
       cursor = r.next_cursor;
@@ -238,7 +212,7 @@ export const brex = {
   // (lib/syncWorkspace.ts passes lastSyncAt less an overlap). Without it, the
   // whole history, which is how a first sync goes.
   listCardTransactions(token: string, from?: Date) {
-    return paged<BrexCardTxn>(token, `/v2/transactions/card/primary?limit=100${since("posted_at_start", from)}`, CardTxn);
+    return paged<BrexCardTxn>(token, `/v2/transactions/card/primary?limit=100${since(from)}`, CardTxn);
   },
 
   // Card charges still pending (authorized but not yet settled). The card
@@ -253,6 +227,6 @@ export const brex = {
   },
 
   listCashTransactions(token: string, cashAccountId: string, from?: Date) {
-    return paged<BrexCashTxn>(token, `/v2/transactions/cash/${encodeURIComponent(cashAccountId)}?limit=100${since("posted_at_start", from)}`, CashTxn);
+    return paged<BrexCashTxn>(token, `/v2/transactions/cash/${encodeURIComponent(cashAccountId)}?limit=100${since(from)}`, CashTxn);
   },
 };

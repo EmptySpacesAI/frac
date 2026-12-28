@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
@@ -25,12 +25,6 @@ function DialogPortal({
   return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
 }
 
-function DialogClose({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Close>) {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
-}
-
 function DialogOverlay({
   className,
   ...props
@@ -47,10 +41,16 @@ function DialogOverlay({
   )
 }
 
+/** Whether a press or a focus landed on a toast (components/ui/sonner.tsx). */
+function inToaster(target: EventTarget | null) {
+  return target instanceof Element && !!target.closest("[data-sonner-toaster]")
+}
+
 function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -60,6 +60,13 @@ function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        // A toast is outside the dialog, but dismissing one isn't leaving it:
+        // the press closed the dialog, with whatever was typed, and left the
+        // toast up.
+        onInteractOutside={(event) => {
+          if (inToaster(event.target)) event.preventDefault()
+          onInteractOutside?.(event)
+        }}
         className={cn(
           // Never taller than the window: centred and fixed over a page that
           // can't scroll, a long one (200% zoom, a phone held sideways, a
@@ -155,14 +162,12 @@ function DialogDescription({
 }
 
 export {
+  inToaster,
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogOverlay,
-  DialogPortal,
   DialogTitle,
   DialogTrigger,
 }

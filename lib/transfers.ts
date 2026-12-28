@@ -11,6 +11,7 @@ import { Refused, fail, type Result } from "@/lib/result";
 import { moveAttached } from "@/lib/documents";
 import { statementLines } from "@/lib/statementLines";
 import { moveTick, transactionItem } from "@/lib/statements";
+import { DAY_MS } from "@/lib/period";
 
 // A transfer between two of the company's own accounts arrives as two
 // transactions: an outflow in one feed, an inflow in another. Unpaired, the
@@ -18,8 +19,35 @@ import { moveTick, transactionItem } from "@/lib/statements";
 // rewrites the outflow's entry as DR inflow bank / CR outflow bank and retires
 // the inflow's entry; unpairing puts both back. lib/rebuild.ts clears
 // feed↔feed pairings and re-books both halves the same way.
+//
+// A pair a person unmatched is kept (TransferRejection): the two matchers
+// that run after every sync would otherwise find the same two rows under the
+// same conditions and pair them again within hours. Matching the two by hand
+// is still allowed, and takes the rejection back.
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** A pair's key, the same whichever half comes first. */
+export function pairKey(a: string, b: string): string {
+  return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+const ordered = (a: string, b: string) => (a < b ? { lowId: a, highId: b } : { lowId: b, highId: a });
+
+/** The pairs among these transactions that a person unmatched, as pairKeys: not for a matcher to pair again. */
+async function rejectedPairs(db: TenantDb, ids: string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  // Both halves must be among the candidates for the pair to come up at all,
+  // so the lower id alone finds every row that matters.
+  const out = new Set<string>();
+  const CHUNK = 5000;
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const rows = await db.transferRejection.findMany({
+      where: { lowId: { in: ids.slice(i, i + CHUNK) } },
+      select: { lowId: true, highId: true },
+    });
+    for (const r of rows) out.add(pairKey(r.lowId, r.highId));
+  }
+  return out;
+}
 
 // Ramp dates a card payment when it starts the ACH pull; the paying bank posts
 // it up to three business days later, a weekend or a holiday between. A move
@@ -240,7 +268,10 @@ type PairResult = Result;
 export async function pairTransfer(
   db: WorkspaceDb,
   primaryTxnId: string,
-  mirrorTxnId: string
+  mirrorTxnId: string,
+  // "matcher": one of the passes after a sync, which leaves alone a pair a
+  // person unmatched. A person's own match takes that rejection back.
+  by: "person" | "matcher" = "person"
 ): Promise<PairResult> {
   if (primaryTxnId === mirrorTxnId) {
     return { ok: false, error: "Can't match a transaction to itself." };
@@ -248,6 +279,11 @@ export async function pairTransfer(
   try {
     await db.$tx(async (tx) => {
       await lockForEdit(tx, { transactionIds: [primaryTxnId, mirrorTxnId] });
+      // Read under the lock: an unmatch committing just before this is seen.
+      const rejection = ordered(primaryTxnId, mirrorTxnId);
+      if (by === "matcher") {
+        if ((await tx.transferRejection.count({ where: rejection })) > 0) throw new Refused("These two were unmatched by hand.");
+      }
       const [primary, mirror] = await Promise.all([
         loadHalf(tx, primaryTxnId),
         loadHalf(tx, mirrorTxnId),
@@ -393,6 +429,7 @@ export async function pairTransfer(
         await moveTick(tx, transactionItem(inflow.id), transactionItem(outflow.id), outflowBank.accountId);
       }
       await tx.journalEntry.delete({ where: { id: mirrorEntryId } });
+      if (by === "person") await tx.transferRejection.deleteMany({ where: rejection });
     });
     return { ok: true };
   } catch (e) {
@@ -406,7 +443,8 @@ export async function pairTransfer(
  * hand-added half is booked against its bank and whatever its description
  * categorises to, since the category it was typed with went when it was
  * paired. Refused inside the closed period, and while the transfer entry has
- * a reversal standing against it.
+ * a reversal standing against it. The pair is remembered as rejected, so the
+ * matchers that run after the next sync don't put it back.
  */
 export async function unpairTransfer(db: WorkspaceDb, txnId: string): Promise<PairResult> {
   try {
@@ -462,6 +500,9 @@ export async function unpairTransfer(db: WorkspaceDb, txnId: string): Promise<Pa
         if (r.count !== 1) throw new Refused("The transfer was changed just now — reload and try again.");
       }
       await tx.journalEntry.delete({ where: { id: primary.journalEntry.id } });
+      // A person said these two are not one transfer: the matchers after a
+      // sync must not say otherwise again.
+      await tx.transferRejection.createMany({ data: [ordered(halves[0].id, halves[1].id)], skipDuplicates: true });
     });
     return { ok: true };
   } catch (e) {
@@ -561,6 +602,7 @@ export async function autoMatchTransfers(db: WorkspaceDb): Promise<{ paired: num
   });
 
   type C = (typeof candidates)[number];
+  const rejected = await rejectedPairs(db, candidates.map((c) => c.id));
   const bankById = new Map<string, string | undefined>();
   const byAmount = new Map<string, C[]>();
   // Only a row nobody has decided: its other side still Uncategorized, a
@@ -598,6 +640,9 @@ export async function autoMatchTransfers(db: WorkspaceDb): Promise<{ paired: num
       (o) =>
         o.id !== t.id &&
         o.amountCents === -t.amountCents &&
+        // Two a person unmatched are not each other's partner, nor a rival
+        // standing in the way of either's real one.
+        !rejected.has(pairKey(o.id, t.id)) &&
         rampPair(o, t) !== false &&
         Math.abs(o.date.getTime() - t.date.getTime()) <= (rampPair(o, t) ? RAMP_PAYMENT_DAYS : 3) * DAY_MS &&
         bankById.get(o.id) !== undefined &&
@@ -615,7 +660,7 @@ export async function autoMatchTransfers(db: WorkspaceDb): Promise<{ paired: num
     if (partnersOf(inflow).filter((p) => !taken.has(p.id)).length !== 1) continue;
     if (!rampPair(outflow, inflow) && !saysTransfer(outflow) && !saysTransfer(inflow)) continue;
 
-    const r = await pairTransfer(db, outflow.id, inflow.id);
+    const r = await pairTransfer(db, outflow.id, inflow.id, "matcher");
     if (r.ok) {
       paired++;
       taken.add(outflow.id).add(inflow.id);
@@ -634,7 +679,8 @@ export async function autoMatchTransfers(db: WorkspaceDb): Promise<{ paired: num
  * pair must be the only one. Runs before autoMatchTransfers, which pairs on
  * words within three days and would leave these as expense plus income.
  * Every unpaired Mercury internal transfer is looked at, not only this pull's,
- * so a rebuild's reset pairings come back too.
+ * so a rebuild's reset pairings come back too. A pair a person unmatched is
+ * not a pair here either (rejectedPairs).
  */
 export async function pairMercuryInternalTransfers(db: WorkspaceDb): Promise<{ paired: number }> {
   const rows = await db.transaction.findMany({
@@ -663,12 +709,14 @@ export async function pairMercuryInternalTransfers(db: WorkspaceDb): Promise<{ p
       continue;
     }
   }
+  const rejected = await rejectedPairs(db, halves.map((h) => h.id));
   const taken = new Set<string>();
   const partnersOf = (t: Row) => {
     const all = halves.filter(
       (o) =>
         o.id !== t.id &&
         !taken.has(o.id) &&
+        !rejected.has(pairKey(o.id, t.id)) &&
         o.account !== t.account &&
         o.amountCents === -t.amountCents &&
         Math.abs(o.date.getTime() - t.date.getTime()) <= RAMP_PAYMENT_DAYS * DAY_MS
@@ -688,7 +736,7 @@ export async function pairMercuryInternalTransfers(db: WorkspaceDb): Promise<{ p
     if (partners.length !== 1) continue;
     const back = partnersOf(partners[0]);
     if (back.length !== 1 || back[0].id !== out.id) continue;
-    const r = await pairTransfer(db, out.id, partners[0].id);
+    const r = await pairTransfer(db, out.id, partners[0].id, "matcher");
     if (r.ok) {
       paired++;
       taken.add(out.id).add(partners[0].id);

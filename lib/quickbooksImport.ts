@@ -1,17 +1,33 @@
 import type { WorkspaceDb } from "@/lib/db";
-import { NORMAL_BALANCE } from "@/lib/accounts";
+import { NORMAL_BALANCE, QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 import { decodeStatement, parseCsv } from "@/lib/csvImport";
+import { companyToday } from "@/lib/companyClock";
 import { createJournalEntry } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
 import { manualDateError } from "@/lib/manual";
 import { readGnucash } from "@/lib/gnucash";
 import { looksLikeIif, readIif } from "@/lib/iif";
-import { planQboImport, qboReferences, readQboAccountList, readQboJournal, accountKey, type PlannedAccount, type QboAccount, type QboJournal } from "@/lib/quickbooks";
+import { toInputDate } from "@/lib/period";
+import {
+  accountKey,
+  changedSince,
+  entryMemo,
+  hasAccountListHeader,
+  hasJournalHeader,
+  planQboImport,
+  qboReferences,
+  readQboAccountList,
+  readQboJournal,
+  type PlannedAccount,
+  type QboAccount,
+  type QboEntry,
+  type QboJournal,
+} from "@/lib/quickbooks";
 import { fail, Refused } from "@/lib/result";
 import { withSyncLock } from "@/lib/syncWorkspace";
 import { readWave } from "@/lib/wave";
-import { readXeroChart, readXeroJournal } from "@/lib/xero";
-import { looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
+import { hasXeroChartHeader, hasXeroJournalHeader, readXeroChart, readXeroJournal } from "@/lib/xero";
+import { Dates1904, DATES_1904, looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 
 // Writes a move from another ledger into the books: the accounts its
 // transactions need, then every transaction as a journal entry with the old
@@ -37,17 +53,25 @@ const MAX_CSV_COLUMNS = 1000;
 
 export type QboFile = { name: string; bytes: Uint8Array };
 
-function rowsOf(file: QboFile): string[][] {
+/**
+ * A report's rows. From a workbook, the first sheet that is the report
+ * (`wanted`): a program may put a sheet of its own ahead of it, and read by
+ * its first sheet alone the right file was refused as not the report. A CSV's
+ * blank rows are kept, as a sheet's are, so the row a problem names is the
+ * row a spreadsheet shows.
+ */
+function rowsOf(file: QboFile, wanted: (rows: string[][]) => boolean): string[][] {
   if (looksLikeXlsx(file.bytes)) {
     try {
-      return readXlsx(file.bytes, MAX_SHEET_ROWS);
+      return readXlsx(file.bytes, MAX_SHEET_ROWS, undefined, wanted);
     } catch (e) {
+      if (e instanceof Dates1904) throw new Refused(`${file.name} ${DATES_1904}`);
       if (e instanceof NotASpreadsheet) throw new Refused(`${file.name} couldn't be read as an Excel file. Export it again, or as CSV.`);
       throw e;
     }
   }
   if (/\.xls$/i.test(file.name)) throw new Refused(`${file.name} is an old-format .xls file. Open it and save it as .xlsx or CSV.`);
-  return parseCsv(decodeStatement(file.bytes), MAX_SHEET_ROWS, MAX_CSV_COLUMNS);
+  return parseCsv(decodeStatement(file.bytes), MAX_SHEET_ROWS, MAX_CSV_COLUMNS, true);
 }
 
 export type QboImportSummary = {
@@ -77,6 +101,8 @@ type QboFiles = { journal: QboFile; accounts: QboFile | null };
 type Ledger = { ok: true; journal: Extract<QboJournal, { ok: true }>; accounts: QboAccount[]; unknownTypes: string[] } | { ok: false; error: string; problems?: string[] };
 /** What differs in what a person is told, by where the books came from. */
 type Words = {
+  /** The program the books are coming from. */
+  from: string;
   /** "The Journal" or "The book". */
   ledger: string;
   tooLong: string;
@@ -85,11 +111,13 @@ type Words = {
   untyped?: string;
 };
 const QUICKBOOKS: Words = {
+  from: "QuickBooks",
   ledger: "The Journal",
   tooLong: "Export it a year at a time and import each; they can overlap.",
   future: "Set the report's period to end today and export it again; import the later days once they come.",
 };
 const GNUCASH: Words = {
+  from: "GnuCash",
   ledger: "The book",
   tooLong: "A book that long can't be imported yet.",
   future: "Remove or re-date the later ones in GnuCash (a post-dated check, say), save, and import again.",
@@ -97,12 +125,14 @@ const GNUCASH: Words = {
 };
 
 const WAVE: Words = {
+  from: "Wave",
   ledger: "The Wave export",
   tooLong: "An export that long can't be imported yet.",
   future: "Remove or re-date the later ones in Wave, ask for a fresh export, and import that.",
   untyped: "This export has accounts of a type this version doesn't know, so there is no telling what kind they are. Add each on the Chart of accounts under the same name first, then import again.",
 };
 const XERO: Words = {
+  from: "Xero",
   ledger: "The Journal Report",
   tooLong: "Export it a year at a time and import each; they can overlap.",
   future: "Set the report's dates to end today and export it again; import the later days once they come.",
@@ -124,7 +154,7 @@ function readQuickbooks(files: QboFiles): Ledger {
   if (journalIif && !journalIif.journal) {
     return { ok: false, error: `${files.journal.name} is a list from QuickBooks Desktop, with no transactions in it: Desktop doesn't export those as IIF. Open Reports, Accountant & Taxes, Journal, set the dates to All, and export it to Excel or CSV. This file goes in the second box.` };
   }
-  const journal = journalIif ? journalIif.journal! : readQboJournal(rowsOf(files.journal));
+  const journal = journalIif ? journalIif.journal! : readQboJournal(rowsOf(files.journal, hasJournalHeader));
   if (!journal.ok) return journal;
   if (!files.accounts) return { ok: true, journal, accounts: journalIif?.accounts ?? [], unknownTypes: journalIif?.unknownTypes ?? [] };
   const listIif = iifOf(files.accounts);
@@ -134,16 +164,19 @@ function readQuickbooks(files: QboFiles): Ledger {
     }
     return { ok: true, journal, accounts: listIif.accounts, unknownTypes: listIif.unknownTypes };
   }
-  const list = readQboAccountList(rowsOf(files.accounts));
+  const list = readQboAccountList(rowsOf(files.accounts, hasAccountListHeader));
   return list.ok ? { ok: true, journal, accounts: list.accounts, unknownTypes: list.unknownTypes } : list;
 }
 
 /**
  * Previews (`write: false`) or writes a move from QuickBooks Online. The
  * Account List may be left out when every account the new entries book to is
- * already on the chart by name. Safe to run again: an entry already imported
- * is skipped by its reference, so a second, longer Journal adds only what is
- * new. A write holds the company's sync lease, as a statement import does
+ * already on the chart by name. Safe to run again with the same books: an
+ * entry already imported is skipped by its reference, so a second, longer
+ * Journal adds only what is new. Not with books that changed in between: an
+ * entry corrected at the source has another reference, so a file that no
+ * longer has what was imported for its days is refused (changedRefusal). A
+ * write holds the company's sync lease, as a statement import does
  * (lib/csvImport.ts): one that outlasts the request carries on in the
  * background, and a second press beside it wrote the same entries at once.
  */
@@ -166,10 +199,10 @@ export function importXero(db: WorkspaceDb, files: QboFiles, write: boolean): Pr
   return importLedger(
     db,
     () => {
-      const journal = readXeroJournal(rowsOf(files.journal));
+      const journal = readXeroJournal(rowsOf(files.journal, hasXeroJournalHeader));
       if (!journal.ok) return journal;
       if (!files.accounts) return { ok: true, journal, accounts: [], unknownTypes: [] };
-      const chart = readXeroChart(rowsOf(files.accounts));
+      const chart = readXeroChart(rowsOf(files.accounts, hasXeroChartHeader));
       return chart.ok ? { ok: true, journal, accounts: chart.accounts, unknownTypes: chart.unknownTypes } : chart;
     },
     XERO,
@@ -187,6 +220,43 @@ async function importLedger(db: WorkspaceDb, read: () => Ledger, words: Words, w
   }
 }
 
+/**
+ * The refusal for a file whose days the books already have from an earlier
+ * import, when it no longer has those entries as they were: corrected or
+ * deleted at the source since, or exported another way (a column left out,
+ * another company's file). Whatever changed reads as new, and would be booked
+ * beside what it replaced. Null when everything imported for the file's days
+ * is still in it. Entries reversed here since don't count: reversing the old
+ * one is how a corrected entry is let in.
+ */
+async function changedRefusal(db: WorkspaceDb, fresh: QboEntry[], references: string[], first: Date, last: Date, words: Words): Promise<Extract<QboImportResult, { ok: false }> | null> {
+  const standing = (
+    await db.journalEntry.findMany({
+      where: { clientReference: { startsWith: QBO_REFERENCE_PREFIX }, date: { gte: first, lte: last }, reversesId: null, reversedBy: { is: null } },
+      orderBy: [{ date: "asc" }, { id: "asc" }],
+      select: { clientReference: true, date: true, memo: true },
+    })
+  ).flatMap((e) => (e.clientReference ? [{ reference: e.clientReference, date: e.date, memo: e.memo }] : []));
+  const { gone, changed } = changedSince(fresh, new Set(references), standing);
+  if (gone.length === 0) return null;
+  const one = gone.length === 1;
+  const named = (e: { date: Date; memo: string | null }) => `${toInputDate(e.date)} ${e.memo ?? ""}`.trim();
+  const paired = new Set(changed.map((c) => c.was));
+  return {
+    ok: false,
+    error:
+      `${gone.length.toLocaleString("en-US")} of the ${standing.length.toLocaleString("en-US")} ${standing.length === 1 ? "entry" : "entries"} imported before for ${toInputDate(first)} to ${toInputDate(last)} ` +
+      `${one ? "isn't in this file as it was" : "aren't in this file as they were"}: changed or deleted in ${words.from} since, or the file was exported another way. ` +
+      `Importing it would book what changed a second time, beside the first, so nothing was imported. ` +
+      `If ${words.from} is right, reverse ${one ? "that entry" : "those entries"} in the Journal here, then import again. ` +
+      `If the file was exported with other columns or from another company, export it the way the first one was.`,
+    problems: [
+      ...changed.map((c) => `${named(c.was)}: in this file with other figures or names (row ${c.now.row}).`),
+      ...gone.filter((e) => !paired.has(e)).map((e) => `${named(e)}: not in this file as it was.`),
+    ].slice(0, 20),
+  };
+}
+
 async function importNow(db: WorkspaceDb, read: () => Ledger, words: Words, write: boolean): Promise<QboImportResult> {
   try {
     const list = read();
@@ -199,11 +269,12 @@ async function importNow(db: WorkspaceDb, read: () => Ledger, words: Words, writ
     const dates = journal.entries.map((e) => e.date.getTime());
     const first = new Date(Math.min(...dates));
     const last = new Date(Math.max(...dates));
-    const runs = `${words.ledger} runs ${first.toISOString().slice(0, 10)} to ${last.toISOString().slice(0, 10)}`;
-    const early = manualDateError(first);
+    const runs = `${words.ledger} runs ${toInputDate(first)} to ${toInputDate(last)}`;
+    const today = await companyToday(db);
+    const early = manualDateError(first, today);
     if (early) return { ok: false, error: `${runs}. ${early}` };
     // All Dates takes in a bill or a check dated ahead. A hand entry's "add it on the day it happens" is no help for a file: say what to export.
-    if (manualDateError(last)) {
+    if (manualDateError(last, today)) {
       return { ok: false, error: `${runs}, and nothing dated in the future can be imported. ${words.future}` };
     }
     const references = qboReferences(journal.entries);
@@ -217,6 +288,10 @@ async function importNow(db: WorkspaceDb, read: () => Ledger, words: Words, writ
     // an account renamed or archived since its entries came in is not made again.
     const freshAt = references.flatMap((r, i) => (there.has(r) ? [] : [i]));
     const firstFresh = freshAt.reduce<Date | null>((d, i) => (d && d <= journal.entries[i].date ? d : journal.entries[i].date), null);
+    if (freshAt.length) {
+      const changed = await changedRefusal(db, freshAt.map((i) => journal.entries[i]), references, first, last, words);
+      if (changed) return changed;
+    }
     const locked = firstFresh ? await lockError(db, firstFresh) : null;
     if (locked) return { ok: false, error: locked };
 
@@ -234,8 +309,8 @@ async function importNow(db: WorkspaceDb, read: () => Ledger, words: Words, writ
       entries: fresh.length,
       lines: fresh.reduce((n, e) => n + e.lines.length, 0),
       alreadyThere: there.size,
-      from: first.toISOString().slice(0, 10),
-      to: last.toISOString().slice(0, 10),
+      from: toInputDate(first),
+      to: toInputDate(last),
       totalCents: journal.totalCents,
       newAccounts: creating.map((a) => ({ code: a.code, name: a.name, type: a.type })),
       matchedAccounts: plan.accounts.length - creating.length,
@@ -268,11 +343,10 @@ async function importNow(db: WorkspaceDb, read: () => Ledger, words: Words, writ
           const nowLocked = await lockError(tx, firstFresh);
           if (nowLocked) throw new Refused(nowLocked);
           for (const e of batch) {
-            const what = [e.type, e.num ? `#${e.num}` : "", e.name].filter(Boolean).join(" ");
             await createJournalEntry(
               {
                 date: e.date,
-                memo: (what || "Imported").slice(0, 200),
+                memo: entryMemo(e),
                 clientReference: e.reference,
                 lines: e.lines.map((l) => ({ accountId: accountId.get(accountKey(l.account))!, debitCents: l.debitCents, creditCents: l.creditCents, memo: l.memo ? l.memo.slice(0, 200) : null })),
               },

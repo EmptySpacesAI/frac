@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { formatDate } from "@/lib/period";
+import { DAY_MS, formatDate } from "@/lib/period";
 import { closingEntryIds } from "@/lib/balances";
 import { Prisma } from "@prisma/client";
 import { assertRlsInForce, systemDb, scopeTo, type TxClient, type WorkspaceDb } from "@/lib/db";
@@ -213,10 +213,11 @@ async function availableSlug(tx: TxClient, name: string, random = false): Promis
 /**
  * What granting access did: an Invitation was written (or its role updated),
  * an existing member's role was changed, or nothing, because they're a member
- * already (when asked to leave members alone) or because it would have left
- * the workspace with no owner.
+ * already (when asked to leave members alone), because it would have left
+ * the workspace with no owner, or because the person inviting stopped being
+ * an owner while they were at it.
  */
-export type Grant = "invited" | "role-updated" | "already a member" | "last owner";
+type Grant = "invited" | "role-updated" | "already a member" | "last owner" | "not an owner";
 
 /**
  * Gives `email` a role in the workspace. Someone who is already a member has
@@ -257,6 +258,14 @@ async function grantAccess(
       }
       return "role-updated";
     }
+  }
+  // The action checked that the inviter is an owner before this transaction
+  // began. Removed or demoted in between, their invitations were withdrawn
+  // (withdrawInvitationsFrom) and this one would land after, standing. The
+  // owner rows are read under the lock those paths take, so it is one order
+  // or the other: written first and withdrawn with the rest, or refused.
+  if (invitedByUserId && !(await lockOwners(tx, workspaceId)).some((o) => o.userId === invitedByUserId)) {
+    return "not an owner";
   }
   await tx.invitation.upsert({
     where: { workspaceId_email: { workspaceId, email } },
@@ -309,15 +318,6 @@ function isLastActiveOwner(owners: Array<{ userId: string; isDisabled: boolean }
 }
 
 /**
- * A workspace, its owner, its default chart and its settings row — all or
- * nothing, so a failure can't leave a half-made workspace squatting on the
- * slug. The slug is derived from the name unless given.
- *
- * `ownerUserId` is the person creating it for themselves (/welcome, /companies
- * /new): they are a member at once and recorded as the creator. Without it
- * (the CLI) the owner is invited by email and joins when they accept.
- */
-/**
  * Why a company name can't be used, or null — the rule the welcome form, the
  * Settings rename and the CLI all keep (D5-13).
  */
@@ -327,6 +327,15 @@ export function companyNameError(name: string): string | null {
   return null;
 }
 
+/**
+ * A workspace, its owner, its default chart and its settings row — all or
+ * nothing, so a failure can't leave a half-made workspace squatting on the
+ * slug. The slug is derived from the name unless given.
+ *
+ * `ownerUserId` is the person creating it for themselves (/welcome, /companies
+ * /new): they are a member at once and recorded as the creator. Without it
+ * (the CLI) the owner is invited by email and joins when they accept.
+ */
 export async function createWorkspace(input: {
   name: string;
   slug?: string;
@@ -374,6 +383,17 @@ async function createWorkspaceOnce(
       if ((await tx.workspace.count({ where: { createdByUserId: input.ownerUserId } })) >= COMPANIES_PER_CREATOR) {
         throw new CompanyLimitReached();
       }
+      // Then how many they have made today, deleted ones included: each new
+      // company starts with its own daily allowances, so making and deleting
+      // them without end would be a way round every one.
+      const since = new Date(Date.now() - DAY_MS);
+      await tx.companyCreation.deleteMany({ where: { userId: input.ownerUserId, createdAt: { lt: since } } });
+      if ((await tx.companyCreation.count({ where: { userId: input.ownerUserId } })) >= COMPANIES_PER_CREATOR_PER_DAY) {
+        throw new Refused(
+          `You've made ${COMPANIES_PER_CREATOR_PER_DAY} companies in the last 24 hours, the most one person can. Try again tomorrow, or write to us.`
+        );
+      }
+      await tx.companyCreation.create({ data: { userId: input.ownerUserId } });
     }
     // Someone creating a company for themselves gets a random suffix whether
     // or not the name is taken: "acme-2" in an export's filename told them
@@ -564,6 +584,9 @@ export async function setMemberRole(
 /** How many companies one person may create (S63). Joining by invitation is not limited. */
 export const COMPANIES_PER_CREATOR = 10;
 
+/** How many companies one person may make in any 24 hours, counting ones since deleted. */
+export const COMPANIES_PER_CREATOR_PER_DAY = 10;
+
 /** createWorkspace for someone who has already created COMPANIES_PER_CREATOR that still exist. */
 export class CompanyLimitReached extends Error {
   constructor() {
@@ -626,6 +649,8 @@ export async function removeMember(
     // already stop working (lib/apiTokens.ts), but a later re-invite must not
     // bring an old key back to life.
     await tx.apiToken.deleteMany({ where: { workspaceId, user: { email } } });
+    // Nor an OAuth code not yet swapped for one: it lives ten minutes.
+    await tx.oAuthCode.deleteMany({ where: { workspaceId, user: { email } } });
     const memberships = await tx.membership.deleteMany({
       where: { workspaceId, user: { email } },
     });
@@ -669,12 +694,6 @@ export async function listTeam(workspaceId: string): Promise<{
 }
 
 /**
- * Locks a user out of everything (or lets them back in). Disabling also ends
- * their open sessions and deletes their API tokens, and a disabled user can't
- * start a new session (lib/auth/server.ts). Returns false when no user has
- * that email.
- */
-/**
  * The companies where this person is the only active owner. Disabling them
  * leaves each with nobody to manage the team or the banks until they're
  * re-enabled — the CLI says so before it does (A1-27).
@@ -695,6 +714,12 @@ export async function soleOwnerOf(rawEmail: string): Promise<string[]> {
   return owned.filter((m) => m.workspace.memberships.length === 0).map((m) => m.workspace.name);
 }
 
+/**
+ * Locks a user out of everything (or lets them back in). Disabling also ends
+ * their open sessions and deletes their API tokens and any OAuth code an
+ * assistant hasn't swapped yet, and a disabled user can't start a new session
+ * (lib/auth/server.ts). Returns false when no user has that email.
+ */
 export async function setUserDisabled(rawEmail: string, disabled: boolean): Promise<boolean> {
   const email = rawEmail.trim().toLowerCase();
   return systemDb.$transaction(async (tx) => {
@@ -702,6 +727,9 @@ export async function setUserDisabled(rawEmail: string, disabled: boolean): Prom
     if (disabled) {
       await tx.session.deleteMany({ where: { user: { email } } });
       await tx.apiToken.deleteMany({ where: { user: { email } } });
+      // A code issued a moment ago would still be swapped for a token if they
+      // are let back in within its ten minutes.
+      await tx.oAuthCode.deleteMany({ where: { user: { email } } });
     }
     return updated.count > 0;
   });
@@ -813,8 +841,14 @@ export async function deleteUserAccount(
         companies: sole,
       };
     }
+    // What they invited people to is withdrawn, in every company, as when an
+    // owner is removed or steps down (withdrawInvitationsFrom): one sent to
+    // another address of their own would be a way back in, and the row
+    // outlives them otherwise (Invitation.invitedBy is SET NULL), naming
+    // nobody as its sender.
+    await tx.invitation.deleteMany({ where: { invitedByUserId: userId } });
     // Sessions, sign-in methods, tokens, codes and memberships cascade with
-    // the user; invitations they sent keep going, unsigned.
+    // the user.
     await tx.user.delete({ where: { id: userId } });
     return { ok: true as const };
   });

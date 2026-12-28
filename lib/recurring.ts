@@ -6,10 +6,11 @@ import { validateJournalLines } from "@/lib/journal";
 import { booksLockedThrough, isLocked, oneAtATime } from "@/lib/lock";
 import { addTransactionIn, checkEntryAccounts, checkTransactionAccounts, createManualEntryIn } from "@/lib/manual";
 import { RECURRING_PREFIX, reservedPrefix } from "@/lib/ownEntries";
-import { FAR_PAST, formatDate, startOfDay, toInputDate } from "@/lib/period";
+import { DAY_MS, FAR_PAST, formatDate, startOfDay, toInputDate } from "@/lib/period";
+import { QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 import { carriedOver, FREQUENCIES, handled, nextAfter, outstanding, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
 import { Refused, fail, type Result } from "@/lib/result";
-import { readLinks } from "@/lib/syncSimplefin";
+import { readLinks } from "@/lib/simplefinLinks";
 
 // What is booked again and again: rent from a bank with no feed, a month-end
 // entry. A person writes it once; each time it falls due it books itself, or
@@ -131,7 +132,7 @@ function notABank(r: Recurring): string | null {
 }
 
 /** As far apart as a payment typed in and the bank's own can be dated (lib/duplicates.ts). */
-const NEAR = 3 * 86_400_000;
+const NEAR = 3 * DAY_MS;
 
 /**
  * Which of `dates` the books have already, within days of it and for the same
@@ -142,27 +143,50 @@ const NEAR = 3 * 86_400_000;
  * somebody to say.
  */
 async function inTheBooks(db: TenantDb, r: Recurring, dates: Date[]): Promise<Set<number>> {
-  if (dates.length === 0) return new Set();
-  const fundsAccountId = r.direction && sides(r.direction, r.lines).fundsAccountId;
-  const line = (fundsAccountId && r.lines.find((l) => l.accountId === fundsAccountId)) || r.lines[0];
-  const times = dates.map((d) => d.getTime());
+  return (await allInTheBooks(db, [{ r, dates }])).get(r.id) ?? new Set();
+}
+
+/**
+ * inTheBooks for several at once, by id: one read of the entries around all
+ * their days that carry one of their amounts, told apart here, where the
+ * Recurring page and the close checklist asked once for each.
+ */
+async function allInTheBooks(db: TenantDb, asked: Array<{ r: Recurring; dates: Date[] }>): Promise<Map<string, Set<number>>> {
+  const wanted = asked
+    .filter((a) => a.dates.length > 0)
+    .map(({ r, dates }) => {
+      const fundsAccountId = r.direction && sides(r.direction, r.lines).fundsAccountId;
+      const line = (fundsAccountId && r.lines.find((l) => l.accountId === fundsAccountId)) || r.lines[0];
+      return { r, line, times: dates.map((d) => d.getTime()) };
+    });
+  const out = new Map<string, Set<number>>();
+  if (wanted.length === 0) return out;
+  const times = wanted.flatMap((w) => w.times);
   const rows = await db.journalEntry.findMany({
     where: {
       date: { gte: new Date(Math.min(...times) - NEAR), lte: new Date(Math.max(...times) + NEAR) },
       reversedBy: { is: null },
-      lines: { some: { accountId: line.accountId, debitCents: line.debitCents, creditCents: line.creditCents } },
-      OR: [
-        ...(r.direction ? [{ transaction: { is: { source: { not: "MANUAL" }, isIgnored: false } } }] : []),
-        {
-          memo: { equals: r.name, mode: "insensitive" as const },
-          // Null is named: in SQL it is neither like the prefix nor unlike it.
-          OR: [{ clientReference: null }, { NOT: { clientReference: { startsWith: `${RECURRING_PREFIX}${r.id}:` } } }],
-        },
-      ],
+      lines: { some: { OR: wanted.map(({ line }) => ({ accountId: line.accountId, debitCents: line.debitCents, creditCents: line.creditCents })) } },
     },
-    select: { date: true },
+    select: {
+      date: true,
+      memo: true,
+      clientReference: true,
+      transaction: { select: { source: true, isIgnored: true } },
+      lines: { select: { accountId: true, debitCents: true, creditCents: true } },
+    },
   });
-  return new Set(times.filter((t) => rows.some((e) => Math.abs(startOfDay(e.date).getTime() - t) <= NEAR)));
+  for (const { r, line, times: own } of wanted) {
+    const name = r.name.toLowerCase();
+    const like = rows.filter(
+      (e) =>
+        e.lines.some((l) => l.accountId === line.accountId && l.debitCents === line.debitCents && l.creditCents === line.creditCents) &&
+        ((!!r.direction && !!e.transaction && e.transaction.source !== "MANUAL" && !e.transaction.isIgnored) ||
+          (e.memo?.toLowerCase() === name && !e.clientReference?.startsWith(`${RECURRING_PREFIX}${r.id}:`)))
+    );
+    out.set(r.id, new Set(own.filter((t) => like.some((e) => Math.abs(startOfDay(e.date).getTime() - t) <= NEAR))));
+  }
+  return out;
 }
 
 /** Everything a booking would refuse about the accounts, whatever the date. */
@@ -325,13 +349,17 @@ export async function saveRecurring(
 
 /** Takes it off the list. What it booked stays in the books. */
 export async function removeRecurring(db: WorkspaceDb, id: string): Promise<Result> {
-  const { count } = await db.recurringEntry.deleteMany({ where: { id } });
-  return count ? { ok: true } : { ok: false, error: "That recurring entry is no longer here." };
+  try {
+    const { count } = await db.recurringEntry.deleteMany({ where: { id } });
+    return count ? { ok: true } : { ok: false, error: "That recurring entry is no longer here." };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 // ── Showing them ────────────────────────────────────────────────────────────
 
-export type RecurringStanding = {
+type RecurringStanding = {
   recurring: Recurring;
   amountCents: number;
   /** Due and not booked, oldest first. */
@@ -352,11 +380,12 @@ export async function recurringStandings(db: TenantDb, today: Date, id?: string)
   const all = (await db.recurringEntry.findMany({ where: id ? { id } : {}, orderBy: [{ name: "asc" }, { id: "asc" }], select: SELECT })).map(asRecurring);
   if (all.length === 0) return [];
   const [lockedThrough, fed] = await Promise.all([booksLockedThrough(db, { view: true }), feeds(db)]);
+  const dues = all.map((r) => ({ r, dates: outstanding(r, today) }));
+  const inBooks = await allInTheBooks(db, dues);
   const standings: RecurringStanding[] = [];
-  for (const r of all) {
+  for (const { r, dates: due } of dues) {
     const past = r.handledThrough && r.handledThrough > today ? r.handledThrough : today;
-    const due = outstanding(r, today);
-    const there = await inTheBooks(db, r, due);
+    const there = inBooks.get(r.id) ?? new Set<number>();
     standings.push({
       recurring: r,
       amountCents: r.lines.reduce((s, l) => s + l.debitCents, 0),
@@ -436,5 +465,8 @@ export function canRecur(e: {
   reversedBy: { id: string } | null;
   transaction: { source: string } | null;
 }): boolean {
-  return !e.reversesId && !e.reversedBy && (e.transaction === null || e.transaction.source === "MANUAL") && !reservedPrefix(e.clientReference);
+  // An entry brought in from another ledger is a person's own, though its
+  // reference is one callers may not give.
+  const own = !reservedPrefix(e.clientReference) || !!e.clientReference?.startsWith(QBO_REFERENCE_PREFIX);
+  return !e.reversesId && !e.reversedBy && (e.transaction === null || e.transaction.source === "MANUAL") && own;
 }

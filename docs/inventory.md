@@ -5,7 +5,9 @@ balance sheet until they sell, and becomes a cost (cost of goods sold) on the da
 `lib/inventory.ts` has the rules.
 
 An item has a name, a price, and a SKU if you use them. It uses your chart's Inventory
-account and its Cost of Goods Sold account; a chart without them gets 1300 and 6000.
+account and its Cost of Goods Sold account; a chart without them gets 1300 and 6000. The
+Inventory account is an asset named Inventory, or named just Stock ("Stock on hand"): an
+account for shares or money owed, like Stock Subscription Receivable, is never taken for it.
 
 ## In and out
 

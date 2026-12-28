@@ -18,7 +18,7 @@ export const ACCOUNT_TYPE_LABEL: Record<AccountType, string> = {
 };
 
 const CATEGORY_TYPES = ["EXPENSE", "INCOME"] as const satisfies readonly AccountType[];
-export type CategoryType = (typeof CATEGORY_TYPES)[number];
+type CategoryType = (typeof CATEGORY_TYPES)[number];
 
 export function isCategoryType(t: string): t is CategoryType {
   return t === "EXPENSE" || t === "INCOME";
@@ -149,6 +149,9 @@ export function isCashAccount(account: { code: string; isCash?: boolean | null }
   return account.isCash === true || isFeedCashCode(account.code);
 }
 
+/** What marks a journal entry as imported from another ledger — QuickBooks first, and the others since (GnuCash, Xero, Wave), under the same mark: its reference starts with this (lib/quickbooks.ts → referenceOf). */
+export const QBO_REFERENCE_PREFIX = "qbo:";
+
 // Codes the code itself books to — the sync (1010, 1020, 1030, 1090, 2000,
 // 4100, 4900, 4990, 5900, 6900), the categoriser (2600, 5210), the transfer
 // matcher (4950), the reports' retained earnings (3900), opening balances
@@ -162,9 +165,6 @@ export function isCashAccount(account: { code: string; isCash?: boolean | null }
 // and one that held its own account at one keeps it — rampAccountsProblem and
 // mercuryAccountsProblem refuse to book into it, and lib/accountEdits.ts
 // holds them once the feed has.
-/** What marks a journal entry as imported from another ledger — QuickBooks first, and the others since (GnuCash, Xero, Wave), under the same mark: its reference starts with this (lib/quickbooks.ts → referenceOf). */
-export const QBO_REFERENCE_PREFIX = "qbo:";
-
 export const RESERVED_CODES: ReadonlySet<string> = new Set([
   "1010", "1020", "1090", "2000", "2600", "3900", "3950", "4000", "4100", "4900", "4950", "4990", "5210", "5900", "6900",
 ]);

@@ -3,6 +3,7 @@ import type { TenantDb } from "@/lib/db";
 import { ACCRUAL_ACCOUNTS, accrualPostings, type Basis } from "@/lib/accrual";
 import { RETAINED_EARNINGS_CODE, signedBalanceCents } from "@/lib/accounts";
 import { RECLASS_PREFIX } from "@/lib/reclassify";
+import { addDays } from "@/lib/period";
 import { asAccountType, type AccountType } from "@/lib/types";
 
 export type AccountBalance = {
@@ -69,6 +70,43 @@ const CLOSING_ENTRIES = Prisma.sql`
   UNION
   SELECT r."id" FROM "JournalEntry" r WHERE r."reversesId" IN (SELECT "id" FROM closing)`;
 
+/**
+ * A hand-typed closing entry that also moves other equity (the 3950 clean-up
+ * folded in): it can't be left out of the statements whole without dropping
+ * that move, so CLOSING_ENTRIES above does not take it. It counts, and closes
+ * the year a second time; the Journal says so on its row rather than guess
+ * (re-sweep #6). The same reading of an entry as that query's, on one already
+ * in hand: change the two together.
+ */
+export function closesTheYearAgain(
+  e: {
+    date: Date;
+    reversesId: string | null;
+    clientReference: string | null;
+    transaction: unknown;
+    lines: Array<{ debitCents: number; creditCents: number; account: { code: string; type: string } }>;
+  },
+  /** The month the fiscal year starts in (lib/settings.ts → fiscalStartMonth). */
+  fiscalStart: number
+): boolean {
+  // The fiscal year's edge: its first day, or the day before it (Jan 1 or
+  // Dec 31 on a calendar year).
+  const startsYear = (d: Date) => d.getUTCDate() === 1 && d.getUTCMonth() === fiscalStart - 1;
+  const onEdge = startsYear(e.date) || startsYear(addDays(e.date, 1));
+  const pnl = (t: string) => t === "INCOME" || t === "EXPENSE";
+  const moved = e.lines.filter((l) => l.debitCents > 0 || l.creditCents > 0);
+  return (
+    onEdge &&
+    !e.transaction &&
+    !e.reversesId &&
+    !e.clientReference?.startsWith(RECLASS_PREFIX) &&
+    moved.some((l) => l.account.code === RETAINED_EARNINGS_CODE) &&
+    moved.some((l) => pnl(l.account.type)) &&
+    moved.some((l) => l.account.code !== RETAINED_EARNINGS_CODE && l.account.type === "EQUITY") &&
+    moved.every((l) => pnl(l.account.type) || l.account.type === "EQUITY")
+  );
+}
+
 /** For raw queries whose JournalEntry alias is `je`: one uncorrelated subquery. */
 export const STATEMENT_ENTRY_SQL = Prisma.sql`je."id" NOT IN (${CLOSING_ENTRIES})`;
 
@@ -123,7 +161,7 @@ async function withSummedAccounts(db: TenantDb, accounts: AccountRow[], summedId
   return [...accounts, ...late].sort((a, b) => a.code.localeCompare(b.code));
 }
 
-export type BalanceWindow = { key: string; from?: Date; to?: Date };
+type BalanceWindow = { key: string; from?: Date; to?: Date };
 
 /**
  * Several date windows over every account in one query — the dashboard wants

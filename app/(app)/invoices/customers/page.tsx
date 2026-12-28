@@ -6,11 +6,12 @@ import SubNav, { INVOICE_PAGES } from "@/components/SubNav";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { requireWorkspace } from "@/lib/auth/workspace";
-import { listInvoices } from "@/lib/invoices";
+import { customerSums } from "@/lib/invoices";
+import { mayEdit } from "@/lib/roles";
 import CustomerButton from "../CustomerButton";
-import { RemoveCustomerButton, RestoreCustomerButton } from "./CustomerRowButtons";
+import { CustomerRowMenu, RestoreCustomerButton } from "./CustomerRowButtons";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Customers" };
@@ -19,19 +20,14 @@ const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export default async function CustomersPage() {
   const { db, workspace, role } = await requireWorkspace();
-  const [customers, rows] = await Promise.all([
+  const [customers, sums] = await Promise.all([
     db.customer.findMany({
       orderBy: [{ isArchived: "asc" }, { name: "asc" }],
       select: { id: true, name: true, email: true, address: true, isArchived: true },
     }),
-    listInvoices(db),
+    customerSums(db),
   ]);
-  const sums = new Map<string, { n: number; open: number }>();
-  for (const r of rows) {
-    const s = sums.get(r.customerId) ?? { n: 0, open: 0 };
-    sums.set(r.customerId, { n: s.n + 1, open: s.open + r.openCents });
-  }
-  const canEdit = role !== "VIEWER";
+  const canEdit = mayEdit(role);
   return (
     <div>
       <PageHeader
@@ -67,11 +63,11 @@ export default async function CustomersPage() {
                 const s = sums.get(c.id);
                 return (
                   <TableRow key={c.id}>
-                    <TableCell className="max-w-64 truncate pl-4 font-medium">
+                    <TableRowHead className="max-w-64 truncate pl-4 font-medium" title={c.name}>
                       <Link href={`/invoices?customer=${c.id}`} className="hover:underline">{c.name}</Link>
                       {c.isArchived && <Badge variant="outline" className="ml-2">Archived</Badge>}
-                    </TableCell>
-                    <TableCell className="max-w-56 truncate text-muted-foreground">{c.email ?? "—"}</TableCell>
+                    </TableRowHead>
+                    <TableCell className="max-w-56 truncate text-muted-foreground" title={c.email ?? undefined}>{c.email ?? "—"}</TableCell>
                     <TableCell className="text-right font-mono">{s?.n ?? 0}</TableCell>
                     <TableCell className="text-right font-mono">{s?.open ? <Money cents={s.open} /> : <span className="text-muted-foreground">—</span>}</TableCell>
                     <TableCell className="pr-4">
@@ -80,10 +76,7 @@ export default async function CustomersPage() {
                           {c.isArchived ? (
                             <RestoreCustomerButton id={c.id} name={c.name} />
                           ) : (
-                            <>
-                              <CustomerButton workspaceId={workspace.id} customer={c} />
-                              <RemoveCustomerButton id={c.id} name={c.name} hasInvoices={!!s?.n} />
-                            </>
+                            <CustomerRowMenu workspaceId={workspace.id} customer={{ id: c.id, name: c.name, email: c.email, address: c.address }} hasInvoices={!!s?.n} />
                           )}
                         </div>
                       )}

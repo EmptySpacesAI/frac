@@ -66,7 +66,7 @@ export function directionOf(source: string, amountCents: number): Direction {
 // Stored positive, read as money out: the Brex card's purchases, and a Ramp
 // card payment — positive on the card it pays, but to the company it is cash
 // leaving the bank that paid, usually one Frac doesn't see (lib/syncRamp.ts).
-const POSITIVE_IS_OUT = ["BREX_CARD", "RAMP_PAYMENT"];
+export const POSITIVE_IS_OUT = ["BREX_CARD", "RAMP_PAYMENT"];
 
 /**
  * Which way the money itself went — unlike directionOf, a card refund is

@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { isTransientError } from "@/lib/errors";
 import { publicMessage } from "@/lib/result";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
@@ -56,9 +57,25 @@ export async function bookFeedTransaction(db: WorkspaceDb, b: FeedBooking): Prom
   return db.$tx((tx) => bookOne(tx, b), ROW_WAIT);
 }
 
-const CHUNK = 100;
+/**
+ * Whether a write failed for want of a database connection: the pool had none
+ * to give in time, or the server couldn't be reached. Not a transaction that
+ * ran and then expired or failed on a row: that one is worth trying in
+ * smaller pieces.
+ */
+export function noConnection(e: unknown): boolean {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError)) return e instanceof Prisma.PrismaClientInitializationError;
+  if (["P1001", "P1002", "P1017", "P2024"].includes(e.code)) return true;
+  return e.code === "P2028" && /unable to start a transaction/i.test(e.message);
+}
 
-export type FeedBookingOptions = {
+const CHUNK = 100;
+// A chunk waits as long as a row does for a connection: with Prisma's 2 s a
+// busy pool failed the chunk, and its hundred rows were then tried one by
+// one, a hundred more transactions asked of the pool that had none to give.
+const CHUNK_WAIT = { maxWait: 10_000, timeout: 30_000 };
+
+type FeedBookingOptions = {
   /**
    * Skip, and count as `closed`, rows dated in the closed period. A bank feed
    * books them anyway — a late posting is a fact (lib/lock.ts) — but a
@@ -74,8 +91,11 @@ export type FeedBookingOptions = {
 /**
  * Many feed rows. Written in chunks of one transaction each — a first sync of
  * a thousand rows is ten round-trip groups rather than a thousand — and a
- * chunk that fails is retried row by row, so one unbookable row costs itself,
- * not its ninety-nine neighbours. Errors are keyed by externalId.
+ * chunk that fails on one of its rows is retried row by row, so one
+ * unbookable row costs itself, not its ninety-nine neighbours. A chunk that
+ * never got a connection (noConnection) is not: its rows are said and left
+ * for the next sync, which the caller's held cursor (`retry`) pulls again.
+ * Errors are keyed by externalId.
  */
 export async function bookFeedTransactions(
   db: WorkspaceDb,
@@ -108,11 +128,17 @@ export async function bookFeedTransactions(
           }
           return booked;
         },
-        { timeout: 30_000 }
+        CHUNK_WAIT
       );
       created += wrote;
       closed += chunk.length - wrote;
-    } catch {
+    } catch (failure) {
+      if (noConnection(failure)) {
+        retry = true;
+        const error = publicMessage(failure, `[sync] ${chunk.length} rows from ${chunk[0].externalId}`);
+        errors.push(...chunk.map((b) => ({ externalId: b.externalId, error })));
+        continue;
+      }
       for (const b of chunk) {
         try {
           const booked = await db.$tx(async (tx) => {

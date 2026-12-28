@@ -5,6 +5,7 @@ import { appOrigin } from "@/lib/auth/constants";
 import { oauthUrls } from "@/lib/oauth";
 import { buildMcpServer } from "./server";
 import { BRAND } from "@/lib/brand";
+import { readBodyBytes } from "@/lib/requestBody";
 
 // MCP over Streamable HTTP, stateless: every POST is authenticated on its own,
 // answered with one JSON body, and forgotten. No sessions and no SSE stream,
@@ -31,8 +32,8 @@ function withCors(res: Response): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-function json(status: number, message: string, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message }, id: null }), {
+function json(status: number, message: string, headers: Record<string, string> = {}, code = -32000): Response {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }), {
     status,
     headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
   });
@@ -48,6 +49,18 @@ function unauthorized(req: Request, message: string, presented: boolean): Respon
     "www-authenticate": `Bearer realm="frac", resource_metadata="${meta}"${presented ? ', error="invalid_token"' : ""}`,
   });
 }
+
+// attach_document carries a file of up to 10 MB as base64 (≈13.4 MB).
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Messages in one JSON-RPC batch. The transport runs a batch's calls all at
+ * once and accepts a hundred, which from one request is a hundred tools on a
+ * database pool of ten. No assistant we know of batches tool calls, and the
+ * protocol dropped batches in 2025-06-18; a few are let through for a client
+ * on the version before that sends its housekeeping together.
+ */
+export const MAX_BATCH = 4;
 
 export async function handleMcpRequest(
   req: Request,
@@ -87,19 +100,27 @@ async function answer(req: Request, opts: { onWrite?: () => void }): Promise<Res
   // this server has neither, which the spec answers with 405.
   if (req.method !== "POST") return json(405, "Method not allowed.", { allow: "POST" });
 
+  // Read here, not by the transport, which has no setting for how long a
+  // batch may be. The answers are the ones it would have given.
+  const bytes = await readBodyBytes(req, MAX_BODY_BYTES);
+  if (!bytes) return json(413, `A request can be up to ${MAX_BODY_BYTES / 1024 / 1024} MB.`);
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return json(400, "Parse error: Invalid JSON", {}, -32700);
+  }
+  if (Array.isArray(body) && body.length > MAX_BATCH) {
+    return json(400, `Send at most ${MAX_BATCH} messages in one batch, or one call at a time.`, {}, -32600);
+  }
+
   const server = buildMcpServer({ ...auth.ctx, onWrite: opts.onWrite, origin: appOrigin(req.url) });
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-    // attach_document carries a file of up to 10 MB as base64 (≈13.4 MB);
-    // the SDK's default stops at 4 MB.
-    maxRequestBodySize: 16 * 1024 * 1024,
-  });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   try {
     await server.connect(transport);
     // In JSON mode this resolves once the whole answer is built, so closing
     // in `finally` cuts nothing short.
-    return await transport.handleRequest(req);
+    return await transport.handleRequest(req, { parsedBody: body });
   } finally {
     await server.close().catch(() => {});
   }

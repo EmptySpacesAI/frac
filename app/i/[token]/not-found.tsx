@@ -1,4 +1,5 @@
-export const metadata = { title: "Invoice" };
+// Not "Invoice": the tab and the history say there is none here.
+export const metadata = { title: "This invoice link doesn't work", robots: { index: false, follow: false } };
 
 /** A link taken back, mistyped, or never made: the customer is told who can help, which isn't us. */
 export default function InvoiceNotFound() {

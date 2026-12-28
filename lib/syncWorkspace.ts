@@ -1,11 +1,14 @@
-import type { WorkspaceDb } from "@/lib/db";
+import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import type { Prisma } from "@prisma/client";
 import { syncBrex, type ReportedBalance, type SyncResult } from "@/lib/sync";
-import { syncMeow, type MeowSyncResult } from "@/lib/syncMeow";
+import { MEOW_HISTORY_DAYS, syncMeow, type MeowSyncResult } from "@/lib/syncMeow";
 import { syncWise, type WiseSyncResult } from "@/lib/syncWise";
 import { syncRamp, type RampSyncResult } from "@/lib/syncRamp";
 import { syncMercury, type MercurySyncResult } from "@/lib/syncMercury";
-import { readLinks, syncSimplefin, type SimplefinSyncResult } from "@/lib/syncSimplefin";
+import { syncSimplefin, type SimplefinSyncResult } from "@/lib/syncSimplefin";
+import { readLinks } from "@/lib/simplefinLinks";
+import { oneAtATime } from "@/lib/lock";
+import { DAY_MS } from "@/lib/period";
 import {
   ensureWorkspaceSettings,
   updateWorkspaceSettings,
@@ -64,9 +67,20 @@ const FULL_PULL_AFTER_DAYS = 90;
 // The bridge refreshes a bank about once a day, allows about 24 requests a
 // day, and disables a connection that goes well past that. Sync is every
 // member's button and an assistant's tool, so a sync within this long of the
-// last clean one asks the bridge nothing. An object, so verify:simplefin can
-// set it to zero.
+// last one asks the bridge nothing: the last clean one, or the last attempt,
+// since a bank stuck on an error is asked about again on every sync that
+// isn't clean. An object, so verify:simplefin can set it to zero.
 export const simplefinRest = { ms: 60 * 60_000 };
+
+/**
+ * Whether a SimpleFIN sync at `now` would ask the bridge too soon after the
+ * last. Linking an account clears both times (saveSimplefinLinks), so its
+ * history is pulled at once.
+ */
+export function simplefinRests(s: { simplefinLastSyncAt: Date | null; simplefinLastAttemptAt: Date | null }, now: Date, restMs = simplefinRest.ms): boolean {
+  const recent = (at: Date | null) => !!at && now.getTime() - at.getTime() < restMs;
+  return recent(s.simplefinLastSyncAt) || recent(s.simplefinLastAttemptAt);
+}
 
 /**
  * Where a Wise pull starts from: the cursor, but no later than the last time
@@ -96,8 +110,23 @@ export async function wiseSeenAt(db: WorkspaceDb, reportedBalances: Prisma.JsonV
 export function pullSince(lastSyncAt: Date | null, now = new Date(), overlapDays = OVERLAP_DAYS): Date | undefined {
   if (!lastSyncAt) return undefined;
   const age = now.getTime() - lastSyncAt.getTime();
-  if (age > FULL_PULL_AFTER_DAYS * 24 * 60 * 60 * 1000) return undefined;
-  return new Date(lastSyncAt.getTime() - overlapDays * 24 * 60 * 60 * 1000);
+  if (age > FULL_PULL_AFTER_DAYS * DAY_MS) return undefined;
+  return new Date(lastSyncAt.getTime() - overlapDays * DAY_MS);
+}
+
+/**
+ * Where a Meow pull starts. As pullSince, but Meow's "whole history" is only
+ * its last MEOW_HISTORY_DAYS (lib/syncMeow.ts): after a gap longer than that
+ * (a company nobody opened for fourteen months, which the schedule stops
+ * syncing after ninety days) a full pull would leave out the rows between
+ * the cursor and a year ago, and then move the cursor past them. So a long
+ * gap starts from the cursor less the overlap when that is further back.
+ */
+export function meowSince(lastSyncAt: Date | null, now = new Date()): Date | undefined {
+  const since = pullSince(lastSyncAt, now, MEOW_OVERLAP_DAYS);
+  if (since || !lastSyncAt) return since;
+  const behindCursor = lastSyncAt.getTime() - MEOW_OVERLAP_DAYS * DAY_MS;
+  return new Date(Math.min(behindCursor, now.getTime() - MEOW_HISTORY_DAYS * DAY_MS));
 }
 
 export type SyncSummary = {
@@ -111,12 +140,6 @@ export type SyncSummary = {
   recategorized?: number;
   /** Transfers between the company's own banks paired up. */
   transfersPaired?: number;
-  /** Loan payments split into principal and interest. */
-  loanPaymentsSplit?: number;
-  /** Months of depreciation booked. */
-  depreciationBooked?: number;
-  /** Recurring entries that fell due and were booked. */
-  recurringBooked?: number;
   /** The feed booked, but the pairing/recategorising pass after it failed (A3-22). */
   finishError?: string;
 };
@@ -151,6 +174,29 @@ function connected(target: SyncTarget, s: WorkspaceSettingsRow): boolean {
   return target === "brex" ? !!s.brexUserToken : target === "meow" ? !!s.meowApiKey : target === "wise" ? !!s.wiseApiToken : false;
 }
 
+/** What a sync leaves on the settings row: its cursor, the attempt, and what the bank reported. */
+type SyncPatch = { [K in `${SyncTarget}LastSyncAt` | `${SyncTarget}LastAttemptAt`]?: Date | null } & {
+  [K in `${SyncTarget}LastError`]?: string | null;
+} & { reportedBalances?: Prisma.InputJsonValue; simplefinAccounts?: Prisma.InputJsonValue };
+
+/**
+ * Writes what a sync found. `merging`: the patch is built from what is on the
+ * row now (the other banks' reported balances, the SimpleFIN choices), so it
+ * is read and written in one transaction with the row held: a disconnect or
+ * an account choice saved in between would otherwise be written over with
+ * what this read before it.
+ */
+async function record(db: WorkspaceDb, merging: boolean, build: (reader: TenantDb) => Promise<SyncPatch>): Promise<void> {
+  if (!merging) {
+    await updateWorkspaceSettings(db, await build(db));
+    return;
+  }
+  await db.$tx(async (tx) => {
+    await oneAtATime(tx);
+    await tx.workspaceSettings.updateMany({ data: await build(tx) });
+  });
+}
+
 export async function syncProvider(
   db: WorkspaceDb,
   target: SyncTarget,
@@ -170,7 +216,9 @@ export async function syncProvider(
   // disconnected while it ran had its reported balances taken out
   // (reportedWithout); putting this sync's back would leave the books
   // compared against a bank nobody syncs. One reconnected or repointed had
-  // its cursor reset, which this sync's mustn't overwrite either.
+  // its cursor reset, which this sync's mustn't overwrite either. Each feed
+  // asks the same question (`current`) just before it books, so a credential
+  // replaced or removed mid-pull books nothing (lib/sync.ts → credentialChanged).
   const attemptedAt = new Date();
   try {
     // A company with a business type starts without the banks' own accounts
@@ -179,30 +227,30 @@ export async function syncProvider(
     const own = FEED_ACCOUNT_CODES[target];
     if (own && connected(target, s)) await ensureDefaultAccountCodes(db, own);
     if (target === "brex") {
-      if (!s.brexUserToken) return null;
-      const brex = await syncBrex(db, s.brexUserToken, { since: pullSince(s.brexLastSyncAt) });
-      const same = await sameCredential(db, "brexUserToken", s.brexUserToken);
-      await updateWorkspaceSettings(db, {
-        ...(brex.fetchedThrough && same ? { brexLastSyncAt: brex.fetchedThrough } : {}),
-        brexLastAttemptAt: attemptedAt,
-        brexLastError: syncProblem(brex.errors),
-        ...(brex.reported && same ? { reportedBalances: await withReported(db, brex.reported) } : {}),
+      const token = s.brexUserToken;
+      if (!token) return null;
+      const same = (reader: TenantDb) => sameCredential(reader, "brexUserToken", token);
+      const brex = await syncBrex(db, token, { since: pullSince(s.brexLastSyncAt), current: () => same(db) });
+      await record(db, !!brex.reported, async (reader) => {
+        const still = await same(reader);
+        return {
+          ...(brex.fetchedThrough && still ? { brexLastSyncAt: brex.fetchedThrough } : {}),
+          brexLastAttemptAt: attemptedAt,
+          brexLastError: syncProblem(brex.errors),
+          ...(brex.reported && still ? { reportedBalances: await withReported(reader, brex.reported) } : {}),
+        };
       });
       return { brex };
     }
     if (target === "ramp") {
-      if (!s.rampClientId || !s.rampClientSecret) return null;
-      const ramp = await syncRamp(
-        db,
-        { clientId: s.rampClientId, clientSecret: s.rampClientSecret, entityId: s.rampEntityId },
-        { since: pullSince(s.rampLastSyncAt, new Date(), RAMP_OVERLAP_DAYS) }
-      );
+      const { rampClientId: clientId, rampClientSecret: clientSecret, rampEntityId: entityId } = s;
+      if (!clientId || !clientSecret) return null;
       // The app or entity changing while this ran resets the cursor too
       // (saveRampCredentials), so all three must still be the saved ones.
-      const keep =
-        ramp.fetchedThrough &&
-        (await sameCredential(db, "rampClientSecret", s.rampClientSecret)) &&
-        (await sameRampSource(db, s.rampClientId, s.rampEntityId));
+      const same = async (reader: TenantDb) =>
+        (await sameCredential(reader, "rampClientSecret", clientSecret)) && (await sameRampSource(reader, clientId, entityId));
+      const ramp = await syncRamp(db, { clientId, clientSecret, entityId }, { since: pullSince(s.rampLastSyncAt, new Date(), RAMP_OVERLAP_DAYS), current: () => same(db) });
+      const keep = !!ramp.fetchedThrough && (await same(db));
       await updateWorkspaceSettings(db, {
         ...(keep ? { rampLastSyncAt: ramp.fetchedThrough } : {}),
         rampLastAttemptAt: attemptedAt,
@@ -211,12 +259,14 @@ export async function syncProvider(
       return { ramp };
     }
     if (target === "mercury") {
-      if (!s.mercuryApiToken) return null;
-      const mercury = await syncMercury(db, s.mercuryApiToken, {
+      const token = s.mercuryApiToken;
+      if (!token) return null;
+      const same = (reader: TenantDb) => sameCredential(reader, "mercuryApiToken", token);
+      const mercury = await syncMercury(db, token, {
         since: pullSince(s.mercuryLastSyncAt, new Date(), MERCURY_OVERLAP_DAYS),
+        current: () => same(db),
       });
-      const same = await sameCredential(db, "mercuryApiToken", s.mercuryApiToken);
-      const keep = !!mercury.fetchedThrough && same;
+      const keep = !!mercury.fetchedThrough && (await same(db));
       // The IO card's whole history just booked: it is live from now on, and
       // the payments to it booked as spend until now move onto the card, so
       // the spend isn't counted twice (lib/rebuild.ts). After every sync
@@ -227,75 +277,95 @@ export async function syncProvider(
         const moved = await rebookMercuryIoPayments(db);
         mercury.errors.push(...moved.errors, ...(mercury.cardTurnedOn ? moved.stuck : []));
       }
-      await updateWorkspaceSettings(db, {
-        ...(keep ? { mercuryLastSyncAt: mercury.fetchedThrough } : {}),
-        mercuryLastAttemptAt: attemptedAt,
-        mercuryLastError: syncProblem(mercury.errors),
-        ...(mercury.reported && same ? { reportedBalances: await withReported(db, mercury.reported) } : {}),
+      await record(db, !!mercury.reported, async (reader) => {
+        const still = await same(reader);
+        return {
+          ...(keep && still ? { mercuryLastSyncAt: mercury.fetchedThrough } : {}),
+          mercuryLastAttemptAt: attemptedAt,
+          mercuryLastError: syncProblem(mercury.errors),
+          ...(mercury.reported && still ? { reportedBalances: await withReported(reader, mercury.reported) } : {}),
+        };
       });
       return { mercury };
     }
     if (target === "simplefin") {
-      if (!s.simplefinAccessUrl) return null;
-      if (s.simplefinLastSyncAt && attemptedAt.getTime() - s.simplefinLastSyncAt.getTime() < simplefinRest.ms) {
+      const accessUrl = s.simplefinAccessUrl;
+      if (!accessUrl) return null;
+      // Nothing is written on a rest, the attempt's time least of all: the
+      // rest is measured from it.
+      if (simplefinRests(s, attemptedAt)) {
         return { simplefin: { created: 0, skipped: 0, errors: [], fetchedThrough: null, rested: true } };
       }
-      const simplefin = await syncSimplefin(db, s.simplefinAccessUrl, readLinks(s.simplefinAccounts), {
+      const ranWith = readLinks(s.simplefinAccounts);
+      const same = (reader: TenantDb) => sameCredential(reader, "simplefinAccessUrl", accessUrl);
+      const simplefin = await syncSimplefin(db, accessUrl, ranWith, {
         since: pullSince(s.simplefinLastSyncAt, new Date(), SIMPLEFIN_OVERLAP_DAYS),
+        current: () => same(db),
       });
-      const same = await sameCredential(db, "simplefinAccessUrl", s.simplefinAccessUrl);
-      // An account linked while this ran has history this pull didn't ask
-      // for (saveSimplefinLinks reset the cursor for it): the cursor stays.
-      const now = await db.workspaceSettings.findFirst({ select: { simplefinAccounts: true } });
-      const linksNow = readLinks(now?.simplefinAccounts);
-      const linked = (links: ReturnType<typeof readLinks>) =>
-        JSON.stringify(Object.entries(links).flatMap(([k, l]) => (l.accountId ? [[k, l.accountId]] : [])).sort());
-      const keep = !!simplefin.fetchedThrough && same && linked(linksNow) === linked(readLinks(s.simplefinAccounts));
-      // Nor does an account set not to import while this ran get its balance
-      // put back: saveSimplefinLinks took it out, and no later sync would.
-      const fedNow = new Set(Object.values(linksNow).map((l) => l.accountId));
-      const reported = (simplefin.reported ?? []).filter((r) => fedNow.has(r.accountId));
-      await updateWorkspaceSettings(db, {
-        ...(keep ? { simplefinLastSyncAt: simplefin.fetchedThrough } : {}),
-        simplefinLastAttemptAt: attemptedAt,
-        simplefinLastError: syncProblem(simplefin.errors),
-        // The bridge's list of accounts, with the choices as they are now: one
-        // made while this ran is kept, not overwritten with what it read.
-        ...(simplefin.links && same
-          ? {
-              simplefinAccounts: Object.fromEntries(
-                Object.entries(simplefin.links).map(([k, l]) => [k, linksNow[k] ? { ...l, accountId: linksNow[k].accountId, decided: linksNow[k].decided } : l])
-              ) as Prisma.InputJsonValue,
-            }
-          : {}),
-        ...(reported.length && same ? { reportedBalances: await withReported(db, reported) } : {}),
+      await record(db, true, async (reader) => {
+        const still = await same(reader);
+        // An account linked while this ran has history this pull didn't ask
+        // for (saveSimplefinLinks reset the cursor for it): the cursor stays.
+        const now = await reader.workspaceSettings.findFirst({ select: { simplefinAccounts: true } });
+        const linksNow = readLinks(now?.simplefinAccounts);
+        const linked = (links: ReturnType<typeof readLinks>) =>
+          JSON.stringify(Object.entries(links).flatMap(([k, l]) => (l.accountId ? [[k, l.accountId]] : [])).sort());
+        const keep = !!simplefin.fetchedThrough && still && linked(linksNow) === linked(ranWith);
+        // Nor does an account set not to import while this ran get its balance
+        // put back: saveSimplefinLinks took it out, and no later sync would.
+        const fedNow = new Set(Object.values(linksNow).map((l) => l.accountId));
+        const reported = (simplefin.reported ?? []).filter((r) => fedNow.has(r.accountId));
+        return {
+          ...(keep ? { simplefinLastSyncAt: simplefin.fetchedThrough } : {}),
+          simplefinLastAttemptAt: attemptedAt,
+          simplefinLastError: syncProblem(simplefin.errors),
+          // The bridge's list of accounts, with the choices as they are now: one
+          // made while this ran is kept, not overwritten with what it read, and
+          // what this pull found an account owed is for the choice it ran with.
+          ...(simplefin.links && still
+            ? {
+                simplefinAccounts: Object.fromEntries(
+                  Object.entries(simplefin.links).map(([k, l]) => {
+                    const chosen = linksNow[k];
+                    if (!chosen) return [k, l];
+                    if (chosen.accountId === (ranWith[k]?.accountId ?? null)) return [k, { ...l, accountId: chosen.accountId, decided: chosen.decided }];
+                    return [k, { ...chosen, name: l.name, bank: l.bank, currency: l.currency }];
+                  })
+                ) as Prisma.InputJsonValue,
+              }
+            : {}),
+          ...(reported.length && still ? { reportedBalances: await withReported(reader, reported) } : {}),
+        };
       });
       delete simplefin.links;
       return { simplefin };
     }
     if (target === "wise") {
-      if (!s.wiseApiToken) return null;
-      const cursor = wiseCursor(s.wiseLastSyncAt, await wiseSeenAt(db, s.reportedBalances));
-      const wise = await syncWise(db, s.wiseApiToken, s.wiseProfileId, { since: pullSince(cursor) });
+      const { wiseApiToken: token, wiseProfileId: profileId } = s;
+      if (!token) return null;
       // The profile too: saveWiseToken resets the cursor when it changes.
-      const same =
-        (await sameCredential(db, "wiseApiToken", s.wiseApiToken)) &&
-        (await samePlain(db, { wiseProfileId: s.wiseProfileId }));
-      await updateWorkspaceSettings(db, {
-        ...(wise.fetchedThrough && same ? { wiseLastSyncAt: wise.fetchedThrough } : {}),
-        wiseLastAttemptAt: attemptedAt,
-        wiseLastError: syncProblem(wise.errors),
-        ...(wise.reported && same ? { reportedBalances: await withReported(db, wise.reported) } : {}),
+      const same = async (reader: TenantDb) => (await sameCredential(reader, "wiseApiToken", token)) && (await samePlain(reader, { wiseProfileId: profileId }));
+      const cursor = wiseCursor(s.wiseLastSyncAt, await wiseSeenAt(db, s.reportedBalances));
+      const wise = await syncWise(db, token, profileId, { since: pullSince(cursor), current: () => same(db) });
+      await record(db, !!wise.reported || !!wise.unreported, async (reader) => {
+        const still = await same(reader);
+        return {
+          ...(wise.fetchedThrough && still ? { wiseLastSyncAt: wise.fetchedThrough } : {}),
+          wiseLastAttemptAt: attemptedAt,
+          wiseLastError: syncProblem(wise.errors),
+          ...((wise.reported || wise.unreported) && still
+            ? { reportedBalances: await withReported(reader, wise.reported ?? [], wise.unreported) }
+            : {}),
+        };
       });
       return { wise };
     }
-    if (!s.meowApiKey) return null;
-    const meow = await syncMeow(db, s.meowApiKey, s.meowEntityId, { since: pullSince(s.meowLastSyncAt, new Date(), MEOW_OVERLAP_DAYS) });
+    const { meowApiKey: apiKey, meowEntityId: entityId } = s;
+    if (!apiKey) return null;
     // The entity too: saveMeowKey resets the cursor when it changes.
-    const keep =
-      meow.fetchedThrough &&
-      (await sameCredential(db, "meowApiKey", s.meowApiKey)) &&
-      (await samePlain(db, { meowEntityId: s.meowEntityId }));
+    const same = async (reader: TenantDb) => (await sameCredential(reader, "meowApiKey", apiKey)) && (await samePlain(reader, { meowEntityId: entityId }));
+    const meow = await syncMeow(db, apiKey, entityId, { since: meowSince(s.meowLastSyncAt), current: () => same(db) });
+    const keep = meow.fetchedThrough && (await same(db));
     await updateWorkspaceSettings(db, {
       ...(keep ? { meowLastSyncAt: meow.fetchedThrough } : {}),
       meowLastAttemptAt: attemptedAt,
@@ -319,7 +389,7 @@ export async function syncProvider(
  * it afterwards would make the next connection start from this one's
  * history and skip everything older (A3-30).
  */
-async function sameCredential(db: WorkspaceDb, field: SecretField, used: string): Promise<boolean> {
+async function sameCredential(db: TenantDb, field: SecretField, used: string): Promise<boolean> {
   try {
     return (await workspaceSettings(db))[field] === used;
   } catch {
@@ -328,23 +398,28 @@ async function sameCredential(db: WorkspaceDb, field: SecretField, used: string)
 }
 
 /** Whether these plaintext settings (a Meow entity, a Wise profile) are still what a sync ran with. */
-async function samePlain(db: WorkspaceDb, used: { meowEntityId?: string | null; wiseProfileId?: string | null }): Promise<boolean> {
+async function samePlain(db: TenantDb, used: { meowEntityId?: string | null; wiseProfileId?: string | null }): Promise<boolean> {
   const now = await db.workspaceSettings.findFirst({ select: { meowEntityId: true, wiseProfileId: true } });
   if (!now) return false;
   return Object.entries(used).every(([k, v]) => (now[k as keyof typeof now] ?? null) === (v ?? null));
 }
 
 /** Whether the Ramp app and entity a sync ran with are still the saved ones (plaintext columns). */
-async function sameRampSource(db: WorkspaceDb, clientId: string, entityId: string | null): Promise<boolean> {
+async function sameRampSource(db: TenantDb, clientId: string, entityId: string | null): Promise<boolean> {
   const now = await db.workspaceSettings.findFirst({ select: { rampClientId: true, rampEntityId: true } });
   return now?.rampClientId === clientId && (now?.rampEntityId ?? null) === (entityId ?? null);
 }
 
-/** The stored reported balances with these merged in, by ledger account id (lib/reconcile.ts). */
-async function withReported(db: WorkspaceDb, reported: ReportedBalance[]): Promise<Prisma.InputJsonValue> {
+/**
+ * The stored reported balances with these merged in, by ledger account id
+ * (lib/reconcile.ts), and without the accounts in `gone`: ones the bank no
+ * longer reports a figure for.
+ */
+async function withReported(db: TenantDb, reported: ReportedBalance[], gone: string[] = []): Promise<Prisma.InputJsonValue> {
   const row = await db.workspaceSettings.findFirst({ select: { reportedBalances: true } });
   const current = (row?.reportedBalances ?? {}) as Record<string, unknown>;
   const next: Record<string, unknown> = { ...current };
+  for (const id of gone) delete next[id];
   for (const r of reported) next[r.accountId] = { cents: r.cents, currency: r.currency, asOf: r.asOf };
   return next as Prisma.InputJsonValue;
 }
@@ -354,7 +429,7 @@ async function withReported(db: WorkspaceDb, reported: ReportedBalance[]): Promi
  * sync will refresh them, and the reconciliation would go on comparing the
  * books with the bank's figure on the day it was cut off (R-L36).
  */
-export async function reportedWithout(db: WorkspaceDb, target: SyncTarget): Promise<{ reportedBalances?: Prisma.InputJsonValue }> {
+export async function reportedWithout(db: TenantDb, target: SyncTarget): Promise<{ reportedBalances?: Prisma.InputJsonValue }> {
   const row = await db.workspaceSettings.findFirst({ select: { reportedBalances: true } });
   const current = (row?.reportedBalances ?? {}) as Record<string, unknown>;
   const accounts = await db.account.findMany({
@@ -369,6 +444,24 @@ export async function reportedWithout(db: WorkspaceDb, target: SyncTarget): Prom
   const gone = new Set(accounts.filter((a) => (linked ? linked.has(a.id) : bankOfAccount(a.code, a) === target)).map((a) => a.id));
   if (gone.size === 0) return {};
   return { reportedBalances: Object.fromEntries(Object.entries(current).filter(([id]) => !gone.has(id))) as Prisma.InputJsonValue };
+}
+
+/**
+ * A bank's disconnect: its credential and cursor cleared (`cleared`) and its
+ * reported balances taken out, read and written with the row held, so a sync
+ * recording another bank's balance at the same moment isn't written over, nor
+ * this bank's put back.
+ */
+export async function disconnectBank(
+  db: WorkspaceDb,
+  target: SyncTarget,
+  cleared: Partial<Record<SecretField | "meowEntityId" | "wiseProfileId" | "rampClientId" | "rampEntityId" | `${SyncTarget}LastSyncAt`, null>>
+): Promise<void> {
+  await ensureWorkspaceSettings(db);
+  await db.$tx(async (tx) => {
+    await oneAtATime(tx);
+    await tx.workspaceSettings.updateMany({ data: { ...cleared, ...(await reportedWithout(tx, target)) } });
+  });
 }
 
 /**
@@ -409,7 +502,7 @@ export function syncProblem(errors: string[]): string | null {
 const LEASE_MINUTES = 15;
 const RENEW_MINUTES = 5;
 
-export type Locked<T> = { busy: true } | { busy: false; value: T };
+type Locked<T> = { busy: true } | { busy: false; value: T };
 
 /** `renewMs`: how often the lease is renewed; the verify script shortens it. */
 export async function withSyncLock<T>(
@@ -453,7 +546,9 @@ export async function withSyncLock<T>(
     clearInterval(renew);
     await renewing;
     if (token !== null) {
-      await db.$executeRaw`UPDATE "WorkspaceSettings" SET "syncingSince" = NULL WHERE "syncingSince"::text = ${token}`.catch((e) =>
+      // The moment it finished goes with the release: a page waiting on this
+      // sync knows it is done whichever banks it ran, and whether any rested.
+      await db.$executeRaw`UPDATE "WorkspaceSettings" SET "syncingSince" = NULL, "syncFinishedAt" = now() WHERE "syncingSince"::text = ${token}`.catch((e) =>
         console.error("[sync] releasing the lease:", e)
       );
     }
@@ -548,7 +643,9 @@ export async function syncOne(
       // them is said beside the result rather than replacing it (A3-22), as
       // syncAllProviders does.
       try {
-        Object.assign(result, await finishSync(db));
+        const done = await finishSync(db);
+        result.recategorized = done.recategorized;
+        result.transfersPaired = done.transfersPaired;
       } catch (e) {
         result.finishError = publicMessage(e, "[sync]");
       }

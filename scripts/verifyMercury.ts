@@ -16,6 +16,7 @@
 // deleted afterwards.
 //
 // Run it after touching lib/mercury.ts or lib/syncMercury.ts.
+import { local } from "./kit";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -307,7 +308,6 @@ async function pure() {
 
 // ── With a local database ────────────────────────────────────────────────────
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-mercury-verify";
 const OWNER = "zz-mercury-verify@example.invalid";
 

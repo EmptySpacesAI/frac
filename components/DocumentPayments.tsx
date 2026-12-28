@@ -1,28 +1,38 @@
 "use client";
 
 import { useRef, useState, useTransition } from "react";
+import { flushSync } from "react-dom";
 import { Banknote, CircleAlert, Landmark, X } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import AccountCombobox, { type AccountOption } from "@/components/AccountCombobox";
+import { announce } from "@/components/Announcer";
 import ConfirmButton from "@/components/ConfirmButton";
-import DatePicker from "@/components/DatePicker";
+import { DateField, FormField } from "@/components/FormDialog";
 import Money from "@/components/Money";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
+import { retryReference, type Unanswered } from "@/lib/documentMath";
 import type { Candidate, PaymentRow } from "@/lib/documentPayments";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { useFocusFallback } from "@/hooks/use-focus-fallback";
+import { dollarsInput, formatUSD, parseMoneyInput } from "@/lib/money";
 import { formatDate } from "@/lib/period";
-import { runAction } from "@/lib/runAction";
+import { ACTION_FAILED, runAction } from "@/lib/runAction";
 import { cn, notesGo } from "@/lib/utils";
 
-const dollars = (cents: number) => (cents / 100).toFixed(2);
+const BAD_AMOUNT = "Enter an amount like 1,234.50.";
+
+/** What is wrong, and with which field: said beside it, and the field takes focus. */
+type Problem<F extends string> = { field: F | null; message: string } | null;
+
+/** After a refused press: focus on the first field marked as the one at fault. */
+const focusInvalid = (form: HTMLElement | null) => form?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
 
 // The same panel pays an invoice and a bill; only the words differ.
 const WORDS = {
@@ -42,6 +52,7 @@ const WORDS = {
     funds: "Where the money went",
     pickFunds: "Pick where the money went.",
     pick: "Pick the deposit that paid it.",
+    found: (n: number) => `${n} ${n === 1 ? "deposit" : "deposits"} found.`,
     groups: [
       { type: "ASSET" as const, label: "Cash or a bank" },
       { type: "LIABILITY" as const, label: "An owner took it" },
@@ -63,6 +74,7 @@ const WORDS = {
     funds: "Paid from",
     pickFunds: "Pick what it was paid from.",
     pick: "Pick the payment that paid it.",
+    found: (n: number) => `${n} ${n === 1 ? "payment" : "payments"} found.`,
     groups: [
       { type: "ASSET" as const, label: "Cash or a bank" },
       { type: "LIABILITY" as const, label: "An owner paid it" },
@@ -72,7 +84,7 @@ const WORDS = {
 
 type Answer<T> = Promise<({ ok: true } & T) | { ok: false; error: string }>;
 /** The server actions of the page it is on. */
-export type PaymentActions = {
+type PaymentActions = {
   search: (raw: { documentId: string; search: string }) => Answer<{ candidates: Candidate[] }>;
   match: (raw: { documentId: string; transactionId: string; amountCents: number; feeCents?: number; refile: boolean }) => Answer<{ amountCents: number; openCents: number }>;
   record: (raw: { documentId: string; date: string; amountCents: number; fundsAccountId: string; clientReference: string }) => Answer<{ openCents: number }>;
@@ -104,7 +116,7 @@ export default function DocumentPayments({
   return (
     <Card>
       <CardHeader>
-        <CardTitle><h2>Payments</h2></CardTitle>
+        <CardTitle as="h2">Payments</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         {payments.length === 0 && <p className="text-sm text-muted-foreground">Nothing paid yet.</p>}
@@ -114,7 +126,8 @@ export default function DocumentPayments({
               <li key={p.id} className="flex items-start justify-between gap-2 py-2 first:pt-0">
                 <div className="min-w-0">
                   <p className="font-mono"><Money cents={p.amountCents} /></p>
-                  <p className="truncate text-muted-foreground">
+                  {/* Wrapped, not cut: the bank's words are how one payment is told from another. */}
+                  <p className="break-words text-muted-foreground">
                     {formatDate(p.date)} ·{" "}
                     <Link href={`/transactions?q=${encodeURIComponent(p.description)}`} className="hover:underline">{p.description}</Link>
                   </p>
@@ -153,7 +166,7 @@ export default function DocumentPayments({
         )}
         {canEdit && openCents > 0 && (
           <div className="grid gap-2">
-            <MatchPayment words={words} documentId={documentId} openCents={openCents} listed={candidates} actions={actions} />
+            <MatchPayment kind={kind} words={words} documentId={documentId} openCents={openCents} listed={candidates} actions={actions} />
             <RecordPayment words={words} documentId={documentId} openCents={openCents} funds={funds} today={today} actions={actions} />
           </div>
         )}
@@ -162,37 +175,45 @@ export default function DocumentPayments({
   );
 }
 
-function AmountField({ id, value, onChange, help }: { id: string; value: string; onChange: (v: string) => void; help?: string }) {
+/** `error`: what Save refused it for. A figure that can't be read yet is said so as it is typed, not only marked. */
+function AmountField({ value, onChange, help, error }: { value: string; onChange: (v: string) => void; help?: string; error?: string | null }) {
+  const unreadable = value !== "" && parseMoneyInput(value) === null;
   return (
-    <Field>
-      <FieldLabel htmlFor={id}>Amount</FieldLabel>
-      <InputGroup>
-        <InputGroupAddon>$</InputGroupAddon>
-        <InputGroupInput id={id} inputMode="decimal" value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={(value !== "" && parseMoneyInput(value) === null) || undefined} />
-      </InputGroup>
-      {help && <FieldDescription>{help}</FieldDescription>}
-    </Field>
+    <FormField label="Amount" required hint={help} error={error ?? (unreadable ? BAD_AMOUNT : null)}>
+      {(a) => (
+        <InputGroup>
+          <InputGroupAddon>$</InputGroupAddon>
+          <InputGroupInput {...a} inputMode="decimal" value={value} onChange={(e) => onChange(e.target.value)} />
+        </InputGroup>
+      )}
+    </FormField>
   );
 }
 
 type Words = (typeof WORDS)["invoice" | "bill"];
 
-function MatchPayment({ words, documentId, openCents, listed, actions }: { words: Words; documentId: string; openCents: number; listed: Candidate[]; actions: PaymentActions }) {
+function MatchPayment({ kind, words, documentId, openCents, listed, actions }: { kind: "invoice" | "bill"; words: Words; documentId: string; openCents: number; listed: Candidate[]; actions: PaymentActions }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
   const [refile, setRefile] = useState(false);
   const [fee, setFee] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem<"amount">>(null);
+  const error = problem?.field ? null : (problem?.message ?? null);
+  const setError = (message: string | null) => setProblem(message ? { field: null, message } : null);
   const [pending, start] = useTransition();
+  const form = useRef<HTMLFormElement>(null);
+  // Paid in full, the page drops this whole panel, the dialog and its button with it.
+  const keep = useFocusFallback();
   const [search, setSearch] = useState("");
   // What a search found, in place of the page's own list.
   const [found, setFound] = useState<Candidate[] | null>(null);
   const [searching, startSearch] = useTransition();
   const shown = found ?? listed;
   const chosen = shown.find((d) => d.id === picked);
-  // The whole of a payout, and still short of what is owed: the processor may have kept the rest.
-  const keptCents = chosen?.imported && parseMoneyInput(amount) === chosen.availableCents ? openCents - chosen.availableCents : 0;
+  // The whole of a payout, and still short of what is owed: the processor may
+  // have kept the rest. Only of a deposit: nobody keeps a fee from a bill's payment.
+  const keptCents = kind === "invoice" && chosen?.imported && parseMoneyInput(amount) === chosen.availableCents ? openCents - chosen.availableCents : 0;
 
   function look() {
     if (searching || pending) return;
@@ -201,14 +222,16 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
     if (!search.trim()) return setFound(null);
     startSearch(async () => {
       const r = await runAction(() => actions.search({ documentId, search }), { quiet: true });
-      if (r.ok) setFound(r.candidates);
-      else setError(r.error);
+      if (!r.ok) return setError(r.error);
+      setFound(r.candidates);
+      // The list changes in place, which a screen reader doesn't see happen.
+      announce(r.candidates.length === 0 ? words.notFound : words.found(r.candidates.length));
     });
   }
 
   function pick(d: Candidate) {
     setPicked(d.id);
-    setAmount(dollars(Math.min(openCents, d.availableCents)));
+    setAmount(dollarsInput(Math.min(openCents, d.availableCents)));
     setRefile(d.refile === "suggest");
     setFee(false);
     setError(null);
@@ -218,7 +241,10 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
     if (pending) return;
     if (!chosen) return setError(words.pick);
     const amountCents = parseMoneyInput(amount);
-    if (!amountCents) return setError("Enter an amount like 1,234.50.");
+    if (!amountCents) {
+      flushSync(() => setProblem({ field: "amount", message: BAD_AMOUNT }));
+      return focusInvalid(form.current);
+    }
     setError(null);
     start(async () => {
       const r = await runAction(() => actions.match({ documentId, transactionId: chosen.id, amountCents, ...(fee && keptCents > 0 ? { feeCents: keptCents } : {}), refile: refile && chosen.refile !== "no" }), { quiet: true });
@@ -243,12 +269,12 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
       }}
     >
       <DialogTrigger asChild>
-        <Button type="button">
+        <Button ref={keep} type="button">
           <Landmark />
           {words.match}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+      <DialogContent ref={keep} className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{words.which}</DialogTitle>
           <DialogDescription>{formatUSD(openCents)} is owed. {words.already}</DialogDescription>
@@ -264,7 +290,7 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
           <Input type="search" aria-label="Find by name or amount" placeholder="Find by name or amount" value={search} onChange={(e) => setSearch(e.target.value)} maxLength={200} />
           <Button type="submit" variant="outline" aria-disabled={searching}>
             {searching && <Spinner />}
-            Find
+            {searching ? "Finding…" : "Find"}
           </Button>
         </form>
         {error && shown.length === 0 ? (
@@ -273,14 +299,16 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : found?.length === 0 ? (
-          <p role="status" className="text-sm text-muted-foreground">{words.notFound}</p>
+          <p className="text-sm text-muted-foreground">{words.notFound}</p>
         ) : shown.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             {words.none}
           </p>
         ) : (
           <form
+            ref={form}
             className="contents"
+            noValidate
             onSubmit={(e) => {
               e.preventDefault();
               submit();
@@ -291,7 +319,8 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
                 <label key={d.id} className={cn("flex cursor-pointer items-start gap-3 px-3 py-2 text-sm hover:bg-muted/50", d.id === picked && "bg-muted")}>
                   <input type="radio" name="paid-by" checked={d.id === picked} onChange={() => pick(d)} className="mt-1 accent-foreground" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">{d.description}</span>
+                    {/* Wrapped, not cut: two rows from one payer differ only at the end. */}
+                    <span className="block break-words">{d.description}</span>
                     <span className="block text-xs text-muted-foreground">
                       {formatDate(d.date)} · {d.accounts.join(", ")}
                       {d.exact && " · exactly what is owed"}
@@ -303,7 +332,15 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
             </div>
             {chosen && (
               <>
-                <AmountField id="match-amount" value={amount} onChange={setAmount} help={words.part} />
+                <AmountField
+                  value={amount}
+                  onChange={(v) => {
+                    setAmount(v);
+                    setProblem(null);
+                  }}
+                  help={words.part}
+                  error={problem?.field === "amount" ? problem.message : null}
+                />
                 {keptCents > 0 && (
                   <label className="flex items-start gap-2 text-sm">
                     <input type="checkbox" checked={fee} onChange={(e) => setFee(e.target.checked)} className="mt-1 accent-foreground" />
@@ -338,7 +375,7 @@ function MatchPayment({ words, documentId, openCents, listed, actions }: { words
               <Button type="button" variant="outline" onClick={() => !pending && setOpen(false)} aria-disabled={pending}>Cancel</Button>
               <Button type="submit" aria-disabled={pending}>
                 {pending && <Spinner />}
-                Match it
+                {pending ? "Matching…" : "Match it"}
               </Button>
             </DialogFooter>
           </form>
@@ -364,26 +401,48 @@ function RecordPayment({
   actions: PaymentActions;
 }) {
   const cash = funds.find((a) => a.code === "1080")?.id ?? "";
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(today);
-  const [amount, setAmount] = useState(dollars(openCents));
+  const [amount, setAmount] = useState(dollarsInput(openCents));
   const [fundsAccountId, setFunds] = useState(cash);
-  const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem<"amount" | "funds">>(null);
   const [pending, start] = useTransition();
-  // A retry after a lost response finds the first booking instead of making a second.
-  const reference = useRef<string | null>(null);
+  const form = useRef<HTMLFormElement>(null);
+  // Paid in full, the page drops this whole panel, the dialog and its button with it.
+  const keep = useFocusFallback();
+  // A press that got no answer may have been booked all the same. Its
+  // reference is kept until the server answers, through closing the dialog
+  // and opening it again, so the same payment sent again finds the first
+  // booking instead of making a second.
+  const unanswered = useRef<Unanswered>(null);
 
   function submit() {
     if (pending) return;
     const amountCents = parseMoneyInput(amount);
-    if (!amountCents) return setError("Enter an amount like 1,234.50.");
-    if (!fundsAccountId) return setError(words.pickFunds);
-    setError(null);
-    reference.current ??= crypto.randomUUID();
-    const clientReference = reference.current;
+    const wrong: Problem<"amount" | "funds"> = !amountCents ? { field: "amount", message: BAD_AMOUNT } : !fundsAccountId ? { field: "funds", message: words.pickFunds } : null;
+    if (!amountCents || wrong) {
+      flushSync(() => setProblem(wrong));
+      return focusInvalid(form.current);
+    }
+    const next = retryReference(unanswered.current, `${date}|${amountCents}|${fundsAccountId}`, () => crypto.randomUUID());
+    if (next === "changed") {
+      // A different payment from the one that got no answer. Under the old
+      // reference the server would call it done and book nothing; under a new
+      // one it could be a second payment. So the page is read again first
+      // (nothing came back to bring it), and the next press is a new payment.
+      unanswered.current = null;
+      router.refresh();
+      return setProblem({ field: null, message: "The last try got no answer, so it may have been recorded all the same. The payments on the page have been reloaded: check them, then press Record payment again if this one is still missing." });
+    }
+    setProblem(null);
+    unanswered.current = next.unanswered;
+    const clientReference = next.reference;
     start(async () => {
       const r = await runAction(() => actions.record({ documentId, date, amountCents, fundsAccountId, clientReference }), { quiet: true });
-      if (!r.ok) return setError(r.error);
+      // Answered either way, booked or refused: only silence leaves the question open.
+      if (r.ok || r.error !== ACTION_FAILED) unanswered.current = null;
+      if (!r.ok) return setProblem({ field: null, message: r.error });
       setOpen(false);
       toast.success(r.openCents === 0 ? "Paid in full" : `${formatUSD(r.openCents)} still owed`);
     });
@@ -397,20 +456,19 @@ function RecordPayment({
         setOpen(o);
         if (o) {
           setDate(today);
-          setAmount(dollars(openCents));
+          setAmount(dollarsInput(openCents));
           setFunds(cash);
-          setError(null);
-          reference.current = null;
+          setProblem(null);
         }
       }}
     >
       <DialogTrigger asChild>
-        <Button type="button" variant="outline">
+        <Button ref={keep} type="button" variant="outline">
           <Banknote />
           Record a payment
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent ref={keep}>
         <DialogHeader>
           <DialogTitle>Record a payment</DialogTitle>
           <DialogDescription>
@@ -418,34 +476,52 @@ function RecordPayment({
           </DialogDescription>
         </DialogHeader>
         <form
+          ref={form}
           className="contents"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
             submit();
           }}
         >
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="record-date">Paid on</FieldLabel>
-              <DatePicker id="record-date" aria-label="Paid on" value={date} onChange={setDate} className="w-full" />
-            </Field>
-            <AmountField id="record-amount" value={amount} onChange={setAmount} />
+            <DateField label="Paid on" required value={date} onChange={setDate} />
+            <AmountField
+              value={amount}
+              onChange={(v) => {
+                setAmount(v);
+                setProblem(null);
+              }}
+              error={problem?.field === "amount" ? problem.message : null}
+            />
           </div>
-          <Field>
-            <FieldLabel htmlFor="record-funds">{words.funds}</FieldLabel>
-            <AccountCombobox id="record-funds" aria-label={words.funds} accounts={funds} value={fundsAccountId} onChange={setFunds} groups={words.groups} className="w-full" />
-          </Field>
-          {error && (
+          <FormField label={words.funds} required error={problem?.field === "funds" ? problem.message : null}>
+            {(a) => (
+              <AccountCombobox
+                {...a}
+                aria-label={words.funds}
+                accounts={funds}
+                value={fundsAccountId}
+                onChange={(id) => {
+                  setFunds(id);
+                  setProblem(null);
+                }}
+                groups={words.groups}
+                className="w-full"
+              />
+            )}
+          </FormField>
+          {problem && !problem.field && (
             <Alert variant="destructive">
               <CircleAlert />
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{problem.message}</AlertDescription>
             </Alert>
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => !pending && setOpen(false)} aria-disabled={pending}>Cancel</Button>
             <Button type="submit" aria-disabled={pending}>
               {pending && <Spinner />}
-              Record payment
+              {pending ? "Recording…" : "Record payment"}
             </Button>
           </DialogFooter>
         </form>

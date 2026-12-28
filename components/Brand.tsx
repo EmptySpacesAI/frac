@@ -32,7 +32,7 @@ export function Logo({ className }: { className?: string }) {
  * immutable for a year, so a changed icon would go stale.
  */
 export function ProductIcon({ className }: { className?: string }) {
-  // A token for the tile's edge, not white: white/10 vanished on Paper and
+  // A token for the tile's edge, not white: white/10 vanished on a light page and
   // wasn't the theme's to change (R-L87).
   return <img src={icon.src} alt="" className={cn("shrink-0 rounded-[22%] outline outline-foreground/10 -outline-offset-1", className)} />;
 }

@@ -20,6 +20,9 @@ A `pg_dump` as `books_app` would fail on the RLS policies, hence the owner for b
 Both URLs take the same TLS query string (next section). `APP_DATABASE_URL` should also
 carry `&connection_limit=10`: Prisma's default pool is `num_cpus*2+1`, and a dashboard
 load runs several transactions at once (the app warns at startup when it is missing).
+One request runs at most four scoped queries at a time, the rest waiting their turn
+(`workspaceDb` in `lib/db.ts`), so one page can't take the whole pool; and a `$tx` waits
+up to 10 s for a connection unless it says otherwise.
 The app's environment never gets `DATABASE_URL`; only the migration, one-off
 commands and the backup do.
 
@@ -43,6 +46,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE books IN SCHEMA public
 -- a restore the dump's _prisma_migrations says they ran, so they won't run again:
 REVOKE ALL ON TABLE "_prisma_migrations" FROM books_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE "ActivityEvent" FROM books_app;
+-- Nor does 20261027124000: a dump doesn't carry a database's settings, and raw
+-- now() is only UTC where the database says so.
+ALTER DATABASE rebase_books SET timezone TO 'UTC';
 ```
 
 The default privileges mean tables created by later migrations (which run as `books`)
@@ -54,7 +60,7 @@ are granted automatically.
 postgresql://books:<pw>@<host>:5432/rebase_books?sslmode=require&sslcert=/etc/ssl/certs/rds-root.pem&sslaccept=strict
 ```
 
-(`APP_DATABASE_URL` adds `&connection_limit=10&pool_timeout=45&connect_timeout=40&max_idle_connection_lifetime=60`;
+(`APP_DATABASE_URL` adds `&connection_limit=10&pool_timeout=45&connect_timeout=40`;
 the timeouts are for a database that pauses, [Deploying](deploying.md).)
 
 That query string is **Prisma 5's dialect, not libpq's**, and every part of it was
@@ -119,12 +125,19 @@ good if the new release is rolled back: migrations run first and are never undon
 So a migration must be **backward-compatible** with the code that is live — expand
 (add the column, nullable or with a default; deploy), then contract (drop the old one)
 in a later push. Rolling back the app is deploying the previous `runner` image again;
-rolling back a migration is a hand-written one. Three more traps for a hand-written
+rolling back a migration is a hand-written one. Four more traps for a hand-written
 migration: start it with `SET lock_timeout = '5s';` so an `ALTER` queued behind a long
 transaction fails the deploy instead of stalling every query (`ciDbCheck.sh` refuses a
-new migration without it); a `CREATE INDEX
+new migration whose statements don't begin with it; a comment that names it doesn't
+count); a `CREATE INDEX
 CONCURRENTLY` must be alone in its own migration (Prisma runs each file as one
-transaction); and a new sequence needs `GRANT USAGE, SELECT ON SEQUENCE … TO
+transaction), which makes it the one file with no `SET` before it; a constraint added
+`NOT VALID` gets its `VALIDATE CONSTRAINT` in **its own later migration**, as
+`20261027123000_validate_checks` does — in the same file the `ALTER` that added it
+still holds its `ACCESS EXCLUSIVE` lock until the file commits, so the validating scan
+blocks every read and write of the table for as long as it takes, and `lock_timeout`
+limits only waiting for a lock, not holding one (three earlier migrations validate in
+the file that adds; don't copy them); and a new sequence needs `GRANT USAGE, SELECT ON SEQUENCE … TO
 books_app` (the default privileges cover tables only). `DATABASE_URL`, which `migrate
 deploy` uses, should carry `connect_timeout=40` like `APP_DATABASE_URL`: the migration
 is often the first connection to a paused cluster.

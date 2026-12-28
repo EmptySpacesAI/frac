@@ -4,11 +4,11 @@ import type { Pulled } from "@/lib/http";
 import type { JournalLineInput } from "@/lib/journal";
 import type { Categorizer } from "@/lib/categorize";
 import { bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
-import { loadAccountsAndCategorizer, type AccountRow, type ReportedBalance, type SyncOptions } from "@/lib/sync";
+import { credentialChanged, loadAccountsAndCategorizer, type AccountRow, type ReportedBalance, type SyncOptions } from "@/lib/sync";
 import { QBO_REFERENCE_PREFIX, MERCURY_CARD_CODE, MERCURY_CHECKING_CODE, TREASURY_CODE } from "@/lib/accounts";
 import { OPENING_BALANCE_CODE } from "@/lib/reconcile";
 import { paysBrexCard } from "@/lib/feedSigns";
-import { bankDay, formatDate } from "@/lib/period";
+import { bankDay, DAY_MS, formatDate, toInputDate } from "@/lib/period";
 import { companyTimeZone, updateWorkspaceSettings, workspaceSettings } from "@/lib/settings";
 import { booksLockedThrough } from "@/lib/lock";
 import { ensureDefaultAccountCodes } from "@/lib/workspaces";
@@ -85,7 +85,7 @@ export type MercuryCtx = {
  * the code of the account its original was booked against, found when it was
  * booked, so a rebuild or an unmatch books it there again.
  */
-export type MercuryPayload = MercuryTxn & {
+type MercuryPayload = MercuryTxn & {
   fracUndoneCode?: string;
   /** Paid to or from the IO card's own account (its autopay, a refund of it): a card payment, not income. */
   fracIoPayment?: boolean;
@@ -431,8 +431,7 @@ const OTHER_ORGANIZATION =
 // rests on the time zone of a date-only `start` or on an account's opening
 // day (the docs' default is the first transaction, so earlier is harmless).
 const MERCURY_HISTORY_FROM = 2017;
-const DAY_MS = 24 * 60 * 60 * 1000;
-const utcDay = (d: Date) => d.toISOString().slice(0, 10);
+const utcDay = toInputDate;
 
 type Walk = { label: string; start: string; end?: string; postedStart?: string };
 
@@ -522,7 +521,10 @@ export function mercuryWalks(since: Date | undefined, now: Date): Walk[] {
 
 export async function syncMercury(db: WorkspaceDb, token: string, opts: SyncOptions = {}): Promise<MercurySyncResult> {
   const notes: string[] = [];
-  const res = await syncMercuryNoting(db, token, opts, notes);
+  // Asked of the saved token itself when the caller has no check of its own,
+  // as this sync always has.
+  const current = opts.current ?? (async () => (await workspaceSettings(db)).mercuryApiToken === token);
+  const res = await syncMercuryNoting(db, token, { ...opts, current }, notes);
   // Notes after the errors: a sync's problem line shows the first, and one
   // said on every sync (a Treasury account Frac doesn't book) put a real
   // failure behind "(and 1 more)" (R-L37).
@@ -815,11 +817,7 @@ async function syncMercuryNoting(db: WorkspaceDb, token: string, opts: SyncOptio
 
   // A token replaced while this ran (another organization's, perhaps) gets
   // nothing booked from the old one's pull.
-  if ((await workspaceSettings(db)).mercuryApiToken !== token) {
-    res.errors.push("The Mercury token changed while this sync ran; nothing was booked from it.");
-    res.fetchedThrough = null;
-    return res;
-  }
+  if (await credentialChanged(opts, res, "Mercury token")) return res;
   if (cardFirst && cardReady && closedCharges.count > 0 && lockedThrough) {
     res.errors.push(
       `${closedCharges.count} IO card ${closedCharges.count === 1 ? "row" : "rows"} (${formatUSD(-closedCharges.cents)}) dated in the closed period, through ${formatDate(lockedThrough)}, ${closedCharges.count === 1 ? "isn't" : "aren't"} booked: the payments to the card there stay as the spend. What the card owed at the close is paid after it, so 2020 shows that much less owed than Mercury does — book it by hand.`

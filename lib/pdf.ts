@@ -125,7 +125,7 @@ const literal = (text: string) =>
 /** A string for the document's properties, in full Unicode: UTF-16BE behind its byte order mark. */
 const unicode = (text: string) => `<FEFF${[...Buffer.from(text, "utf16le").swap16()].map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase()}>`;
 
-export type TextOptions = {
+type TextOptions = {
   size?: number;
   font?: Font;
   /** 0 is black, 1 is white. */

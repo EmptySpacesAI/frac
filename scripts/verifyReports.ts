@@ -6,6 +6,7 @@
 // The date arithmetic, the PDF writer and the 1099 rules are pure and run in
 // CI's `check`. The figures need a local database (CI's db-check has one).
 // Workspaces are deleted afterwards.
+import { local } from "./kit";
 import { inflateSync } from "node:zlib";
 import { drawTable, fitText, PAGE, Pdf, textWidth, winAnsi, wrapText, type TableRow } from "@/lib/pdf";
 import { changeRatio, comparedAs, comparisonsFor } from "@/lib/compare";
@@ -181,9 +182,97 @@ function form1099() {
   check("what the IRS would refuse is said at the field", wrong({ lastName: "東京" }) === "lastName" && wrong({ firstName: "Jane2" }) === "firstName" && wrong({ lastName: "x".repeat(21) }) === "lastName" && wrong({ zip: "6310" }) === "zip" && wrong({ state: "ZZ" }) === "state" && wrong({ address1: "y".repeat(36) }) === "address1" && wrong({ tinType: null }) === "tinType" && wrong({ nameType: "B", businessName: "z".repeat(41) }) === "businessName");
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-reports-verify";
 const OWNER = "zz-reports-verify@example.invalid";
+
+async function runwayDates() {
+  console.log("\n— runway: the day the cash runs out —");
+  const { runwayFor, formatRunway, RUNWAY_CAP_MONTHS } = await import("@/lib/runway");
+  const { formatDate, formatMonthLong } = await import("@/lib/period");
+  const now = new Date(2026, 11, 19);
+  // $100,000 at a cent a month: ten million months, further than a Date goes.
+  const cent = runwayFor(10_000_000, 1, now);
+  check("a burn of one cent a month has no out-of-cash date, and reads 120+", cent.kind === "months" && cent.outDate === null && formatRunway(cent) === "120+ mo", cent);
+  const edge = runwayFor(RUNWAY_CAP_MONTHS * 100_000, 100_000, now);
+  const past = runwayFor(RUNWAY_CAP_MONTHS * 100_000 + 1_000, 100_000, now);
+  check("the longest runway shown still has its date, and one past it has none", edge.kind === "months" && edge.outDate !== null && formatRunway(edge) === "120.0 mo" && past.kind === "months" && past.outDate === null, [edge, past]);
+  // What the pages do with a date: neither formatter is ever handed one a Date can't hold.
+  const drawn = [cent, edge, past, runwayFor(10_000_000, 2_000_000, now)].map((r) => (r.kind === "months" && r.outDate ? `${formatDate(r.outDate)} / ${formatMonthLong(r.outDate)}` : "none"));
+  check("every date there is can be written out", drawn.filter((d) => d !== "none").length === 2 && drawn.every((d) => !/Invalid|NaN/.test(d)), drawn);
+  // The Overview's own words for it, rendered as the page renders them. The
+  // components are compiled with the classic JSX transform here, which looks
+  // for a global React.
+  const React = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  Object.assign(globalThis, { React });
+  const { default: CashHero } = await import("@/components/overview/CashHero");
+  const hero = (runway: ReturnType<typeof runwayFor>) =>
+    renderToStaticMarkup(
+      React.createElement(CashHero, { cash: 10_000_000, banks: [], fxNote: null, currentLiabilities: 0, series: [{ month: new Date(Date.UTC(2026, 11, 1)), cashCents: 10_000_000 }], runway, netRunway: runway, burn: 1, netBurn: 1, burnLabel: "Nov 2026", cardOwed: 0, average: null })
+    );
+  let overview = "";
+  try {
+    overview = hero(cent);
+  } catch (e) {
+    overview = `threw: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  check("the Overview draws a one-cent burn, and says how long in words", /120\+/.test(overview) && /Cash lasts more than ten years/.test(overview) && !/threw/.test(overview), overview.slice(0, 200));
+  check("…and still names the month for a runway it can date", /Cash lasts until/.test(hero(edge)));
+}
+
+async function downloads() {
+  console.log("\n— downloads: the links a page renders, and who may have one running —");
+  const React = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  Object.assign(globalThis, { React });
+  const { default: Downloads } = await import("@/app/(app)/reports/pnl/Downloads");
+  const { basisOf } = await import("@/lib/accrual");
+  const links = (view: "total" | "month" | "class", basis: "cash" | "accrual") =>
+    [...renderToStaticMarkup(React.createElement(Downloads, { view, basis, workspaceId: "ws_x", from: on("2026-01-01"), to: on("2026-12-31"), presetId: null })).matchAll(/href="([^"]+)"/g)].map((m) => new URL(m[1].replace(/&amp;/g, "&"), "http://localhost"));
+  const accrual = links("total", "accrual");
+  // The route reads the basis off the link with basisOf, and anything else is cash.
+  check("the accrual P&L's CSV and its PDF both ask for accrual", accrual.length === 2 && accrual[1].pathname === "/api/export/statements" && accrual[1].searchParams.get("statement") === "pnl" && accrual.every((u) => basisOf(u.searchParams.get("basis")) === "accrual"), accrual.map(String));
+  check("…and the cash one's ask for cash, each for the company the page showed", links("total", "cash").every((u) => basisOf(u.searchParams.get("basis")) === "cash" && u.searchParams.get("ws") === "ws_x"));
+  check("only the totals have a PDF, and an accrual P&L by class has no file at all", links("month", "accrual").length === 1 && links("class", "accrual").length === 0 && links("class", "cash").length === 1);
+
+  const { claimExport, exportStream } = await import("@/lib/exports");
+  const mine = claimExport({ workspaceId: "verify-reports-a", userId: "verify-user-1" });
+  const mineToo = claimExport({ workspaceId: "verify-reports-b", userId: "verify-user-1" });
+  const theirs = claimExport({ workspaceId: "verify-reports-b", userId: "verify-user-2" });
+  check("one person has one export running, whichever company it is of", mine.ok && !mineToo.ok && /You have an export running/.test(mineToo.ok ? "" : mineToo.error) && theirs.ok, [mine, mineToo, theirs]);
+  if (mine.ok) mine.release();
+  const again = claimExport({ workspaceId: "verify-reports-c", userId: "verify-user-1" });
+  check("…until it is given back", again.ok);
+  for (const slot of [theirs, again]) if (slot.ok) slot.release();
+
+  // A reader that stops reading while the export holds its slot is dropped, and the slot comes back.
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const feed = (rationed: boolean) => {
+    const state = { stopped: 0, asked: 0 };
+    const stream = exportStream(
+      { next: async () => (state.asked++ < 3 ? [new Uint8Array(150)] : null), stop: async () => void state.stopped++, rationed: () => rationed },
+      30,
+      64
+    );
+    return { state, reader: stream.getReader() };
+  };
+  const slow = feed(true);
+  const first = await slow.reader.read();
+  await wait(120);
+  const after = await slow.reader.read().then(() => "read on", (e: Error) => e.message);
+  check("a download nobody is reading is ended, and its source told once", first.value?.length === 64 && /stopped being read/.test(after) && slow.state.stopped === 1, [after, slow.state]);
+  const steady = feed(true);
+  let bytes = 0;
+  for (let r = await steady.reader.read(); !r.done; r = await steady.reader.read()) bytes += r.value.length;
+  check("one that is read comes whole, in pieces, and is never stopped", bytes === 450 && steady.state.stopped === 0, [bytes, steady.state]);
+  const free = feed(false);
+  await free.reader.read();
+  await wait(120);
+  const later = await free.reader.read().then((r) => r.value?.length, (e: Error) => e.message);
+  check("once the slot is given back, a slow reader is left alone", later === 64 && free.state.stopped === 0, later);
+  await free.reader.cancel();
+  check("…and a reader that leaves ends the source", free.state.stopped === 1);
+}
 
 async function withDatabase() {
   if (!local()) {
@@ -277,8 +366,9 @@ async function withDatabase() {
     check("interest the feeds put in Other Income is said to belong elsewhere", !taxReportNotes(t, String).some((n) => /4900/.test(n)) && taxReportNotes(withInterest, String).some((n) => /4900.*Schedule B/.test(n)));
     await db.journalEntry.deleteMany({ where: { date: on("2026-04-07") } });
     const { saveHomeOffice, homeOfficeDeduction } = await import("@/lib/homeOffice");
+    const { NO_COSTS } = await import("@/lib/homeOfficeMath");
     const { saveTrip, bookMileage, undoBooking, mileageDeduction } = await import("@/lib/mileage");
-    const office = await saveHomeOffice(db, { year: 2026, person: "", method: "SIMPLIFIED", officeSqft: 100, homeSqft: null, startedOn: null, endedOn: null, costs: {} as never, itemizes: false, carriedInCents: 0, incomeCents: null });
+    const office = await saveHomeOffice(db, { year: 2026, person: "", method: "SIMPLIFIED", officeSqft: 100, homeSqft: null, startedOn: null, endedOn: null, costs: NO_COSTS, itemizes: false, carriedInCents: 0, incomeCents: null });
     const trip = await saveTrip(db, { date: on("2026-03-03"), purpose: "Site visit", fromPlace: "Workshop", toPlace: "12 Example St", milesTenths: 100 }, undefined, new Date("2026-12-20T18:00:00Z"));
     const worked = await taxReport(db, year.from, year.to);
     const deduction = (await homeOfficeDeduction(db, 2026)).deductionCents;
@@ -364,11 +454,20 @@ async function withDatabase() {
     const sale = { description: "Work", quantityMilli: 1000, unitPriceCents: 123_45, accountId: await idOf("4000"), taxable: false };
     const billed = await saveInvoice(db, { customerId: buyer.id, date: on("2026-11-30"), dueDate: on("2026-11-30"), notes: null, paymentUrl: null, taxName: null, taxRateMilli: 0, lines: [sale] }, { issue: true });
     if (!billed.ok) throw new Error(billed.error);
-    const accrued = await statementsPdf(db, { ...doc, statement: "pnl", basis: "accrual" });
+    // Asked for as the page's own PDF link asks: the basis read off the link it renders.
+    const React = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    Object.assign(globalThis, { React });
+    const { default: Downloads } = await import("@/app/(app)/reports/pnl/Downloads");
+    const { basisOf } = await import("@/lib/accrual");
+    const pdfLink = renderToStaticMarkup(React.createElement(Downloads, { view: "total", basis: "accrual", workspaceId: ws.id, from: year.from, to: year.to, presetId: null })).match(/href="(\/api\/export\/statements[^"]+)"/)?.[1] ?? "";
+    const accrued = await statementsPdf(db, { ...doc, statement: "pnl", basis: basisOf(new URLSearchParams(pdfLink.replace(/&amp;/g, "&").split("?")[1]).get("basis")) });
     const accruedPages = readPdf(accrued.bytes).pages;
     check("on accrual it has the invoice, and its name and every page say which it is", rowIn(accruedPages, "Net income") === dollarsOf(yearPnl.netIncome + 123_45) && /-profit-and-loss-accrual-/.test(accrued.filename) && accruedPages.every((p) => p.some((t) => t.text.startsWith("Unaudited. Accrual basis.")) && !p.some((t) => /Cash basis/.test(t.text))), [accrued.filename, rowIn(accruedPages, "Net income")]);
     const owed = readPdf((await statementsPdf(db, { ...doc, statement: "balance-sheet", basis: "accrual" })).bytes).pages;
     check("so does the balance sheet", rowIn(owed, "Receivable on invoices") === "$123.45" && rowIn(owed, "Total assets") === rowIn(owed, "Total liabilities and equity"), rowIn(owed, "Receivable on invoices"));
+    const assetsDown = owed.flat().map((t) => t.text);
+    check("…with the receivable below the bank, where the page has it, not above for having no code", assetsDown.indexOf("Chase") > 0 && assetsDown.indexOf("Chase") < assetsDown.indexOf("Receivable on invoices"), assetsDown.slice(0, 12));
     const cashOnly = await statementsPdf(db, { ...doc, statement: "package", basis: "accrual" });
     check("the package is the cash books, whatever it is asked for", !/accrual/.test(cashOnly.filename) && readPdf(cashOnly.bytes).pages.slice(1).every((p) => p.some((t) => t.text.startsWith("Unaudited. Cash basis."))));
     const pack = await statementsPdf(db, { ...doc, statement: "package" });
@@ -395,7 +494,8 @@ async function withDatabase() {
     check("the cover says the books begin partway through the earlier year", pages[0].some((t) => /begin on Mar 5, 2025.*covers only part/.test(t.text)), pages[0].map((t) => t.text));
     check("…and where each statement starts", ["Profit and loss", "Balance sheet", "Cash flow"].every((s) => pages[Number(rowIn([pages[0]], s)) - 1]?.some((t) => t.text === s)));
     console.log("\n— database: 1099s —");
-    const { year1099, savePayer, saveContractor, removeContractor, necFile, taxPayer, NEC_COLUMNS } = await import("@/lib/form1099");
+    const { year1099, savePayer, saveContractor, removeContractor, necFile, NEC_COLUMNS } = await import("@/lib/form1099");
+    const taxPayer = async (of: typeof db) => (await year1099(of, 2026)).payer;
     const { resetDataKeyCache } = await import("@/lib/crypto");
     const keyBefore = process.env.BOOKS_DATA_KEY;
     const useKey = (k: string | undefined) => {
@@ -534,7 +634,26 @@ async function withDatabase() {
       check("the company's own details aren't a contractor to remove", /gone already/.test(await refusal(removeContractor(db, payer.id))) && (await taxPayer(db)) !== null);
       const list2026 = await exportReport(db, SLUG, "payees", { from: year.from, to: year.to });
       const all2 = await exportReport(db, SLUG, "payees", { from: before.from, to: year.to });
-      check("the payees CSV flags by the year's own threshold, and not across years", /"\$2,000 or more"/.test(list2026.csv) && /,2000\.00,yes/.test(list2026.csv) && /,1999\.99,\r/.test(list2026.csv) && !/or more/.test(all2.csv), list2026.csv);
+      check("the payees CSV flags by the year's own threshold, and not across years", /"\$2,000 or more"/.test(list2026.csv) && /,2000\.00,yes,\r/.test(list2026.csv) && /,1999\.99,,\r/.test(list2026.csv) && !/or more/.test(all2.csv), list2026.csv);
+      // $4,000 on a payable is over the threshold and not known to be paid: the 1099s page works it out by hand.
+      check("a total with a bill in it says to check, and how much was billed, never yes", /"Billed, not paid that day"\r/.test(list2026.csv) && /BILLED GAL[^\r]*,4000\.00,check,4000\.00\r/i.test(list2026.csv) && /Billed, not paid that day/.test(all2.csv), list2026.csv);
+
+      // A payment moved from 5300 to 5800 after its books closed: the correcting entry debits a contractor account again.
+      const { reclassRef } = await import("@/lib/reclassify");
+      const paid = await spend("2026-09-01", "5300", 250_000, "ACH MOVED ONCE");
+      const paidLine = await db.journalLine.findFirstOrThrow({ where: { journalEntryId: paid.id, debitCents: { gt: 0 } } });
+      const moveTo = async (n: number, from: string, to: string) =>
+        createJournalEntry({ date: on("2026-10-15"), memo: "Reclassified", clientReference: reclassRef(paidLine.id, n), lines: [{ accountId: await idOf(to), debitCents: 250_000 }, { accountId: await idOf(from), creditCents: 250_000 }] }, db);
+      await moveTo(1, "5300", "5800");
+      const movedOnce = await of(2026, "moved once");
+      check("a payment moved to another contractor account is still one payment, for the same money", movedOnce?.payments === 1 && movedOnce.totalCents === 250_000, movedOnce);
+      await moveTo(2, "5800", "5300");
+      check("…and one however often it is moved", (await of(2026, "moved once"))?.payments === 1 && (await of(2026, "moved once"))?.totalCents === 250_000, await of(2026, "moved once"));
+      // One that came onto these accounts only by its correction is counted by that.
+      const elsewhere = await spend("2026-09-02", "5700", 90_000, "ACH CAME LATER");
+      const elsewhereLine = await db.journalLine.findFirstOrThrow({ where: { journalEntryId: elsewhere.id, debitCents: { gt: 0 } } });
+      await createJournalEntry({ date: on("2026-10-16"), memo: "Reclassified", clientReference: reclassRef(elsewhereLine.id, 1), lines: [{ accountId: await idOf("5300"), debitCents: 90_000 }, { accountId: await idOf("5700"), creditCents: 90_000 }] }, db);
+      check("a payment that reached a contractor account by its correction counts once", (await of(2026, "came later"))?.payments === 1 && (await of(2026, "came later"))?.totalCents === 90_000, await of(2026, "came later"));
     } finally {
       useKey(keyBefore);
     }
@@ -551,6 +670,8 @@ Promise.resolve()
   .then(months)
   .then(pdfs)
   .then(form1099)
+  .then(runwayDates)
+  .then(downloads)
   .then(withDatabase)
   .catch((e) => {
     console.error(e);

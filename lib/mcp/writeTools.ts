@@ -16,7 +16,7 @@ import { attachDocument, removeDocument } from "@/lib/documents";
 import { categorizeTransaction, deleteEntry, editEntryMemo, reclassifyLine, recategorizeLine, reverseEntry, splitTransaction } from "@/lib/journalEdits";
 import { recordActivity, txnLabel } from "@/lib/activity";
 import { addNote, deleteNote } from "@/lib/notes";
-import { booksLockedThrough, closeBooks, setBooksLock } from "@/lib/lock";
+import { booksLockedThrough, closeBooks, reopenBooks } from "@/lib/lock";
 import { addTransaction, createManualEntry } from "@/lib/manual";
 import { toCents } from "@/lib/money";
 import { bookOpeningBalance } from "@/lib/reconcile";
@@ -34,6 +34,7 @@ import { merchantKey } from "@/lib/categorize/normalize";
 import { reclassifiedTo } from "@/lib/reclassify";
 import { makeUploadToken, UPLOAD_LINK_MINUTES } from "@/lib/uploadLinks";
 import { BRAND } from "@/lib/brand";
+import { MAX_ENTRY_LINES } from "@/lib/api/input";
 import {
   Day,
   Dollars,
@@ -45,6 +46,7 @@ import {
   labelByName,
   labelsByName,
   parseDay,
+  PartlyDone,
   unchanged,
   unwrap,
   usd,
@@ -79,7 +81,7 @@ function syncOut(r: SyncSummary) {
   if (r.meow) out.meow = { new_transactions: r.meow.created, errors: r.meow.errors };
   if (r.simplefin) {
     out.simplefin = r.simplefin.rested
-      ? { new_transactions: 0, errors: [], note: "Synced within the last hour, so SimpleFIN wasn't asked again: it allows about 24 requests a day and its banks update about once a day." }
+      ? { new_transactions: 0, errors: [], note: "The banks were asked within the last hour, so SimpleFIN wasn't asked again: it allows about 24 requests a day and its banks update about once a day." }
       : { new_transactions: r.simplefin.created, errors: r.simplefin.errors };
   }
   if (r.ramp) {
@@ -307,6 +309,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         splits: z
           .array(z.object({ account_code: AccountCode, amount: Dollars().describe("US dollars, e.g. 49.99.") }))
           .min(1)
+          .max(MAX_ENTRY_LINES)
           .describe("Two or more parts — or one, to undo a split."),
       },
       kind: "write",
@@ -387,8 +390,11 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     async ({ kind, name, new_name, archived }) => {
       if (new_name === undefined && archived === undefined) throw new Refused("Pass new_name, archived, or both.");
       const id = await labelByName(db, kindOf(kind), name);
-      if (new_name !== undefined) unwrap(await renameLabel(db, id, new_name));
-      if (archived !== undefined) unwrap(await archiveLabel(db, id, archived));
+      // Both or neither: a refusal thrown in the transaction takes the rename back with it.
+      await db.$tx(async (tx) => {
+        if (new_name !== undefined) unwrap(await renameLabel(tx, id, new_name));
+        if (archived !== undefined) unwrap(await archiveLabel(tx, id, archived));
+      });
       return { kind, name: new_name ?? name, ...(archived !== undefined ? { archived } : {}) };
     }
   );
@@ -653,7 +659,8 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
               memo: z.string().trim().max(200).optional(),
             })
           )
-          .min(2),
+          .min(2)
+          .max(MAX_ENTRY_LINES),
         client_reference: z
           .string()
           .trim()
@@ -818,7 +825,8 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         "The file is a CSV with a header row naming a date, a description, and an amount (or debit and credit) " +
         "column, or the bank's own OFX, QFX or QBO (QuickBooks Web Connect) download, as it is. Rows " +
         "already imported are skipped, so overlapping statements are safe; failed, cancelled and pending rows are " +
-        "left out.",
+        "left out, and so are rows on days the history moved in from the company's old books already covers " +
+        "(left_to_moved_in_history). unreadable_row_reasons names the first rows that couldn't be read, and why.",
       input: {
         account_code: AccountCode.describe("The bank account, by code."),
         csv: z.string().min(1).max(5 * 1024 * 1024).describe("The statement file's text: a CSV, header row first, or a whole OFX, QFX or QBO file."),
@@ -844,10 +852,11 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
         imported: r.created,
         already_there: r.alreadyThere,
         ...(r.leftToFeed ? { left_to_simplefin_feed: r.leftToFeed } : {}),
+        ...(r.movedIn ? { left_to_moved_in_history: r.movedIn } : {}),
         transfers_paired: r.transfersPaired,
         ...(r.closed ? { left_out_closed_period: r.closed } : {}),
         ...(r.skipped ? { skipped_failed_or_pending: r.skipped } : {}),
-        ...(r.unreadable ? { unreadable_rows: r.unreadable } : {}),
+        ...(r.unreadable ? { unreadable_rows: r.unreadable, unreadable_row_reasons: r.unreadableRows } : {}),
         ...(r.errors.length ? { errors: r.errors.slice(0, 10) } : {}),
       };
       return r.created + r.transfersPaired === 0 ? unchanged(out) : out;
@@ -962,12 +971,26 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       } else {
         id = unwrap(await startStatement(db, { accountId, endDate, endingCents })).id;
       }
-      unwrap(await tickItems(db, id, { only: true, ...(args.on_statement ? { on: args.on_statement } : { through: endDate, except: args.not_on_statement }) }));
-      const work = (await statementWork(db, id))!;
+      // Starting, ticking and finishing are three writes (lib/statements.ts),
+      // so from here a step that fails says what the ones before it left.
+      const begun = `The statement of ${args.end_date} on ${account.name} was ${open ? "updated" : "started"}`;
+      const ticked = await tickItems(db, id, { only: true, ...(args.on_statement ? { on: args.on_statement } : { through: endDate, except: args.not_on_statement }) });
+      if (!ticked.ok) throw new PartlyDone(`${begun}; what is ticked on it is as it was.`, new Refused(ticked.error));
+      let work: Awaited<ReturnType<typeof statementWork>>;
+      try {
+        work = await statementWork(db, id);
+      } catch (e) {
+        throw new PartlyDone(`${begun} and its items ticked; it is not finished.`, e);
+      }
+      if (!work) throw new PartlyDone(`${begun} and its items ticked.`, new Refused("It has since been discarded."));
       const money = (cents: number) => Number(plainMoney(cents, account.currency));
-      const missing = (args.on_statement ?? []).filter((k) => !work.items.some((i) => i.key === k));
+      const found = work.items;
+      const missing = (args.on_statement ?? []).filter((k) => !found.some((i) => i.key === k));
       const done = work.differenceCents === 0 && missing.length === 0;
-      if (done) unwrap(await finishStatement(db, id));
+      if (done) {
+        const finished = await finishStatement(db, id);
+        if (!finished.ok) throw new PartlyDone(`${begun} and its items ticked; it is not finished.`, new Refused(finished.error));
+      }
       return {
         finished: done,
         opening_balance: money(work.openingCents),
@@ -1238,7 +1261,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
     async () => {
       // Books that aren't closed are open already: nothing for Activity to list.
       if (!(await booksLockedThrough(db, { view: true }))) return unchanged({ reopened: true, were_closed: false });
-      await setBooksLock(db, null);
+      unwrap(await reopenBooks(db));
       return { reopened: true };
     }
   );

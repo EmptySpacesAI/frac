@@ -6,7 +6,7 @@
 // year it was first used, and changes the tax when the home is sold.
 
 /** Simplified: dollars a square foot, in cents, and the most square feet. */
-export const SIMPLIFIED_CENTS_PER_SQFT = 500;
+const SIMPLIFIED_CENTS_PER_SQFT = 500;
 export const SIMPLIFIED_MAX_SQFT = 300;
 
 export type HomeOfficeMethod = "SIMPLIFIED" | "ACTUAL";

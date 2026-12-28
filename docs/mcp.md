@@ -95,6 +95,20 @@ How it is built, for whoever adds a tool:
   open through the load balancer, nothing a deploy can drop. The route (`app/api/mcp/route.ts`) is
   public to the cookie middleware, like `/api/cron/*`, because its auth is the bearer
   token.
+- **Limits.** One token gets 120 tool calls a minute (`TOOL_CALLS_PER_MINUTE`), counted
+  per call in `registrar`, so a JSON-RPC batch is no way round it; past that each call
+  comes back as an error saying to wait. A batch of more than 4 messages is refused whole
+  with 400 (`MAX_BATCH`): the transport would run a hundred at once on a database pool
+  every company shares. A request body can be 16 MB, for `attach_document`. Unknown
+  tokens are limited by address, as the [REST API](api.md#errors)'s are.
+- **What is refused before a tool runs** is what the REST API refuses, from the same code
+  (`lib/api/input.ts`): text Postgres can't store (a NUL, half a surrogate pair), and a
+  journal entry or a split of more than 500 lines.
+- **A write made of several steps** that each commit by themselves
+  (`reconcile_statement`) throws `PartlyDone` when a later step fails: the assistant is
+  told what stands before what didn't, Activity records it and the pages refresh. A read
+  that only decorates a write's answer (`book_recurring`, `set_home_office`) is left out
+  of the answer when it fails, never reported as the write failing.
 - A tool that changed the books calls `revalidateBooks()`, so a person with the app
   open sees what their assistant did on their next navigation.
 

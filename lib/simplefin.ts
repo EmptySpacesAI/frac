@@ -34,8 +34,19 @@ function bridgeUrl(raw: string): URL | null {
 /** An access URL split into what a request needs: fetch refuses a URL with credentials in it. */
 function accessParts(accessUrl: string): { base: string; authorization: string } {
   const url = bridgeUrl(accessUrl);
-  if (!url || !url.username) throw new Error("The saved SimpleFIN connection isn't a SimpleFIN Bridge address. Connect it again with a new setup token.");
-  const authorization = `Basic ${Buffer.from(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`).toString("base64")}`;
+  const invalid = () => new Error("The saved SimpleFIN connection isn't a SimpleFIN Bridge address. Connect it again with a new setup token.");
+  if (!url || !url.username) throw invalid();
+  let user: string;
+  let password: string;
+  try {
+    user = decodeURIComponent(url.username);
+    password = decodeURIComponent(url.password);
+  } catch {
+    // A stray "%" in the credentials: the same thing to the person as any
+    // other address that isn't the bridge's, not a bare "URI malformed".
+    throw invalid();
+  }
+  const authorization = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
   return { base: `${url.origin}${url.pathname.replace(/\/+$/, "")}`, authorization };
 }
 
@@ -78,7 +89,7 @@ const ErrorItem = z
 
 export type SimplefinTxn = z.infer<typeof Transaction>;
 export type SimplefinAccount = z.infer<typeof Account> & { transactions: SimplefinTxn[] };
-export type SimplefinError = z.infer<typeof ErrorItem>;
+type SimplefinError = z.infer<typeof ErrorItem>;
 export type SimplefinAccountSet = {
   accounts: SimplefinAccount[];
   /** conn_id → the bank's name, for telling two "Checking"s apart. */

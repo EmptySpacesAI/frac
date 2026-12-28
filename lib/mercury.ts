@@ -22,7 +22,7 @@
 // Rows are checked with zod at this boundary (M25), as for the other banks.
 
 import { z } from "zod";
-import { fetchJson, HttpError, type Pulled } from "@/lib/http";
+import { fetchJson, HttpError, PULL_CAP, walkPages as walk, type Pulled } from "@/lib/http";
 
 // MERCURY_API_BASE points a local run at the sandbox
 // (https://api-sandbox.mercury.com/api/v1). Production never sets it: a
@@ -130,41 +130,30 @@ async function get<T>(token: string, path: string): Promise<T> {
   }
 }
 
-// The same runaway guard as lib/brex.ts's PULL_CAP; not a page budget. A
-// cursor seen twice ends the walk too: a server answering pages with the
-// same `nextPage` would otherwise never reach the row cap.
-const PULL_CAP = 50_000;
+// Mercury pages a thousand rows at a time, so the page cap is its own; the
+// row cap and the repeated-cursor guard are the shared walk's (lib/http.ts).
 const PAGE_SIZE = 1000;
 const PAGE_CAP = PULL_CAP / PAGE_SIZE + 5;
 
-export type CursorPage = { rows: unknown[]; nextPage?: string | null };
+type CursorPage = { rows: unknown[]; nextPage?: string | null };
 
 /**
  * Every page, by cursor: each page's `page.nextPage` goes back as
  * `start_after`. Exported so verify:mercury can drive it with a fake fetch.
  */
-export async function walkPages<T>(
+export function walkPages<T>(
   fetchPage: (startAfter: string | null) => Promise<CursorPage>,
   row: z.ZodTypeAny,
   cap = PULL_CAP
 ): Promise<Pulled<T>> {
-  const items: T[] = [];
-  const rejected: string[] = [];
-  const seen = new Set<string>();
-  let startAfter: string | null = null;
-  for (let pages = 1; ; pages++) {
-    const page = await fetchPage(startAfter);
-    for (const raw of page.rows) {
-      const parsed = row.safeParse(raw);
-      if (parsed.success) items.push(parsed.data as T);
-      else rejected.push(`${describe(raw)}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-    }
-    const next = typeof page.nextPage === "string" && page.nextPage ? page.nextPage : null;
-    if (!next) return { items, rejected, truncated: false };
-    if (seen.has(next) || items.length >= cap || pages >= PAGE_CAP) return { items, rejected, truncated: true };
-    seen.add(next);
-    startAfter = next;
-  }
+  return walk<T>(
+    async (startAfter) => {
+      const page = await fetchPage(startAfter);
+      return { rows: page.rows, next: typeof page.nextPage === "string" && page.nextPage ? page.nextPage : null };
+    },
+    row,
+    { cap, pageCap: PAGE_CAP, describe }
+  );
 }
 
 /** "row <id>", and the account it's on when it says: lib/syncMercury.ts reads that back. */

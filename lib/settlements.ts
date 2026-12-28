@@ -44,7 +44,7 @@ export const PAYING_TRANSACTION = {
   },
 } as const;
 
-export type PayingLine = {
+type PayingLine = {
   id: string;
   accountId: string;
   debitCents: number;

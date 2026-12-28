@@ -4,7 +4,7 @@ import PageHeader from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatDate } from "@/lib/period";
@@ -12,7 +12,7 @@ import { isCashAccount, isReservedCode } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
 import type { AccountType } from "@/lib/types";
 import NewAccountButton from "./NewAccountButton";
-import { mayImportBooks } from "@/lib/roles";
+import { mayEdit, mayImportBooks } from "@/lib/roles";
 import ImportBooksButton from "./ImportBooksButton";
 import EditAccountButton from "./EditAccountButton";
 import RestoreAccountButton from "./RestoreAccountButton";
@@ -40,6 +40,8 @@ type LastTxnRow = { accountId: string; lastDate: Date | null };
 
 export default async function AccountsPage({ searchParams }: { searchParams: SP }) {
   const { db, workspace, role } = await requireWorkspace();
+  // A viewer, the demo's visitor included, reads the chart and changes nothing on it.
+  const canEdit = mayEdit(role);
   const { type: typeParam } = single(await searchParams);
   const activeType: AccountType =
     typeParam && TAB_ORDER.includes(typeParam as AccountType)
@@ -89,7 +91,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
       <PageHeader title="Chart of accounts" actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             {mayImportBooks(role) && <ImportBooksButton workspaceId={workspace.id} />}
-            <NewAccountButton workspaceId={workspace.id} taxForm={taxForm} />
+            {canEdit && <NewAccountButton workspaceId={workspace.id} taxForm={taxForm} />}
           </div>
         }
       />
@@ -128,7 +130,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
               <FolderOpen />
             </EmptyMedia>
             <EmptyTitle>No {TAB_LABELS[activeType].toLowerCase()} accounts yet</EmptyTitle>
-            <EmptyDescription>Click “New account” to add one.</EmptyDescription>
+            {canEdit && <EmptyDescription>Click “New account” to add one.</EmptyDescription>}
           </EmptyHeader>
         </Empty>
       ) : (
@@ -139,9 +141,11 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
                 <TableHead className="h-9 w-20 pl-4 text-xs font-medium text-muted-foreground">Code</TableHead>
                 <TableHead className="h-9 w-72 text-xs font-medium text-muted-foreground">Account</TableHead>
                 <TableHead className="h-9 text-xs font-medium text-muted-foreground">Description</TableHead>
-                <TableHead className="h-9 w-12 pr-4">
-                  <span className="sr-only">Edit</span>
-                </TableHead>
+                {canEdit && (
+                  <TableHead className="h-9 w-12 pr-4">
+                    <span className="sr-only">Edit</span>
+                  </TableHead>
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -157,7 +161,9 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
                         {a.code}
                       </Link>
                     </TableCell>
-                    <TableCell className="w-72 py-3 align-top">
+                    {/* The row's header: moving down Description, a screen
+                        reader says which account each one is. */}
+                    <TableRowHead className="w-72 py-3 align-top">
                       <Link href={`/accounts/${a.id}`} className="group/name block">
                         <div className="flex items-center gap-2 font-medium">
                           <span className="group-hover/name:underline">{a.name}</span>
@@ -169,21 +175,23 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
                             : "No transactions for this account"}
                         </div>
                       </Link>
-                    </TableCell>
+                    </TableRowHead>
                     <TableCell className="py-3 align-top whitespace-normal text-muted-foreground">
                       {a.description ?? ""}
                       {isTaxCategory(a.taxLine) && (
                         <div className="mt-0.5 text-xs">Tax line: {taxCategoryLabel(a.taxLine, taxForm)}</div>
                       )}
                     </TableCell>
-                    <TableCell className="w-12 py-2 pr-4 text-right align-top">
-                      <EditAccountButton
-                        account={{ id: a.id, code: a.code, name: a.name, description: a.description, isCash: a.isCash, type: a.type, taxLine: a.taxLine }}
-                        taxForm={taxForm}
-                        reserved={isReservedCode(a.code)}
-                        mercuryLive={mercuryLive}
-                      />
-                    </TableCell>
+                    {canEdit && (
+                      <TableCell className="w-12 py-2 pr-4 text-right align-top">
+                        <EditAccountButton
+                          account={{ id: a.id, code: a.code, name: a.name, description: a.description, isCash: a.isCash, type: a.type, taxLine: a.taxLine }}
+                          taxForm={taxForm}
+                          reserved={isReservedCode(a.code)}
+                          mercuryLive={mercuryLive}
+                        />
+                      </TableCell>
+                    )}
                   </TableRow>
                 );
               })}
@@ -205,7 +213,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
                 <Link href={`/accounts/${a.id}`} className="min-w-0 truncate hover:underline">
                   <span className="text-muted-foreground">{a.code}</span> {a.name}
                 </Link>
-                <RestoreAccountButton id={a.id} name={`${a.code} ${a.name}`} />
+                {canEdit && <RestoreAccountButton id={a.id} name={`${a.code} ${a.name}`} />}
               </li>
             ))}
           </ul>

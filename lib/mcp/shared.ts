@@ -17,6 +17,8 @@ import type { Knowledge } from "@/lib/categorize";
 import { describeArgs, recordActivity, type Actor } from "@/lib/activity";
 import { BRAND } from "@/lib/brand";
 import { LABEL_WORDS, type LabelKind } from "@/lib/labelKinds";
+import { UNSTORABLE_MESSAGE, unstorableAt } from "@/lib/api/input";
+import { slidingWindow } from "@/lib/slidingWindow";
 
 // What every MCP tool is built from: who is calling, how a tool is declared,
 // and how the ledger's rows are put into words an assistant reads. The tools
@@ -85,6 +87,18 @@ export function assistantActor(ctx: McpContext): Actor {
   return { userId: ctx.userId, who: ctx.userName?.trim() || ctx.email, via: "assistant", client: ctx.tokenName ?? null };
 }
 
+// Per token, in this one process, as the REST API's limit is (lib/api/http.ts).
+// Counted per tool call rather than per request: a JSON-RPC batch is one
+// request holding several calls. More than an assistant working through a
+// month of transactions makes, and short of what would keep the database from
+// everyone else. The in-app chat has no token and is bounded by its own
+// lookups (lib/ai/chat.ts).
+export const TOOL_CALLS_PER_MINUTE = 120;
+/** Exported for verify:mcp, which makes more calls than this with one token and clears its count as it goes. */
+export const toolCalls = slidingWindow(TOOL_CALLS_PER_MINUTE, 60_000);
+
+const refusal = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
+
 export type Registrar = <S extends z.ZodRawShape>(
   name: string,
   def: ToolDef<S>,
@@ -136,18 +150,34 @@ export function registrar(server: McpServer, ctx: McpContext): Registrar {
       },
       // The SDK has validated `args` against `def.input` by the time this runs.
       (async (args: unknown) => {
+        if (ctx.tokenId && !toolCalls.take(ctx.tokenId)) {
+          return refusal(`That's more than ${TOOL_CALLS_PER_MINUTE} tool calls in a minute on this connection. Wait a minute and carry on.`);
+        }
+        // The same text the REST API refuses, in its words: Postgres would
+        // fail on it mid-write, and the assistant would hear only "unexpected error".
+        const bad = unstorableAt(args);
+        if (bad) return refusal(`${bad.join(".")}: ${UNSTORABLE_MESSAGE}`);
+        const changed = () => {
+          try {
+            ctx.onWrite?.();
+          } catch (e) {
+            console.error(`[mcp] ${name}: revalidating after the write:`, e);
+          }
+        };
         let out: unknown;
         try {
           out = await run(args as z.infer<z.ZodObject<S>>);
         } catch (e) {
-          if (e instanceof Refused) {
-            return { isError: true, content: [{ type: "text" as const, text: e.message }] };
-          }
-          console.error(`[mcp] ${name}:`, e);
-          return {
-            isError: true,
-            content: [{ type: "text" as const, text: `${BRAND.name} hit an unexpected error running that.` }],
-          };
+          const partly = e instanceof PartlyDone ? e : null;
+          const why = partly ? partly.why : e;
+          if (!(why instanceof Refused)) console.error(`[mcp] ${name}:`, why);
+          const said = why instanceof Refused ? why.message : `${BRAND.name} hit an unexpected error running that.`;
+          if (!partly) return refusal(said);
+          // Some of it is in the books: Activity says which part, the pages
+          // show it, and the assistant is told what stands before what didn't.
+          if (def.logged !== false) await recordActivity(ctx.db, assistantActor(ctx), def.title, `${partly.done} Then it stopped: ${said}`);
+          changed();
+          return refusal(`${partly.done} Then it stopped: ${said}`);
         }
         // Outside the try: the write has committed, and a failure to refresh
         // the pages must not tell the assistant it didn't — it would retry and
@@ -161,13 +191,7 @@ export function registrar(server: McpServer, ctx: McpContext): Registrar {
             describeArgs(args)
           );
         }
-        if (def.kind !== "read") {
-          try {
-            ctx.onWrite?.();
-          } catch (e) {
-            console.error(`[mcp] ${name}: revalidating after the write:`, e);
-          }
-        }
+        if (def.kind !== "read") changed();
         if (out instanceof ToolContent) return { content: out.content };
         const content = [{ type: "text" as const, text: JSON.stringify(out) }];
         // With an output schema the SDK requires structuredContent and checks
@@ -201,6 +225,22 @@ export class ToolContent {
       | { type: "resource"; resource: { uri: string; mimeType: string; blob: string } }
     >
   ) {}
+}
+
+/**
+ * Thrown by a write made of several steps, each committed by itself, when one
+ * after the first was refused or failed: `done` is a sentence saying what is
+ * already in the books, `why` what stopped the rest. Without it the assistant
+ * heard only the refusal, and Activity and the open pages nothing, of a change
+ * that had been made.
+ */
+export class PartlyDone extends Error {
+  constructor(
+    readonly done: string,
+    readonly why: unknown
+  ) {
+    super(done);
+  }
 }
 
 /** Turns a lib/ result into the tool's: the value, or a thrown Refused. */

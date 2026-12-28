@@ -1,17 +1,17 @@
 import type { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
-import { isCashAccount, isFeedBank, UNCATEGORIZED_CODES } from "@/lib/accounts";
+import { accountOption, bankOfAccount, categorySide, DUE_TO_FOUNDERS_CODE, isCashAccount, isFeedBank, pickBankLine, UNCATEGORIZED_CODES } from "@/lib/accounts";
 import { apportion, type Share } from "@/lib/documentMath";
 import { MONEY_OUT } from "@/lib/feedSigns";
 import { deleteEntry, otherSideProblem, splitTransactionIn } from "@/lib/journalEdits";
 import { lockForEdit } from "@/lib/journal";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
-import { addTransactionIn } from "@/lib/manual";
+import { addTransactionIn, manualDateError } from "@/lib/manual";
 import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { DAY_MS } from "@/lib/period";
 import { likeText } from "@/lib/likeText";
 import { Refused, fail } from "@/lib/result";
-import { paidByDocument, payableLines, PAYING_TRANSACTION, type Settlement, type Way } from "@/lib/settlements";
-import { simplefinFeeds } from "@/lib/syncSimplefin";
+import { paidByDocument, payableLines, PAYING_TRANSACTION, type PayingTransaction, type Settlement, type Way } from "@/lib/settlements";
 import { clearingAmong } from "@/lib/tools/accounts";
 
 // Paying an invoice or a bill: the same rules both ways round. Either points
@@ -19,8 +19,51 @@ import { clearingAmong } from "@/lib/tools/accounts";
 // at a transaction typed in here for money no bank will report
 // (recordPayment). What a payment is worth is lib/settlements.ts.
 
+// ── What writing one checks, either kind ─────────────────────────────────────
+
+/** Optional words, trimmed; refused when longer than `max`. */
+export function trimmed(s: string | null | undefined, max: number, what: string): string | null {
+  const t = s?.trim() || null;
+  if (t && t.length > max) throw new Refused(`${what} is too long: ${max.toLocaleString("en-US")} characters at most.`);
+  return t;
+}
+
+/** A document's own day is one the books take by hand (`today` is the company's own, lib/companyClock.ts), and it falls due on or after it, within five years. */
+export function checkDates(noun: DocumentKind["noun"], date: Date, dueDate: Date, today: Date): void {
+  const bad = manualDateError(date, today);
+  if (bad) throw new Refused(bad);
+  if (Number.isNaN(dueDate.getTime()) || dueDate.getTime() < date.getTime()) throw new Refused(`The due date can't be before the ${noun}'s own date.`);
+  if (dueDate.getTime() - date.getTime() > 5 * 366 * DAY_MS) throw new Refused("That due date is more than five years away. Check the year.");
+}
+
+/**
+ * Two people with the same document open: the second to save would write
+ * over what the first changed without having seen it. `seen` is the row's
+ * `updatedAt` as the form loaded it; a caller that sends none (an assistant,
+ * the API) is taken at its word.
+ */
+export function refuseChangedSince(noun: DocumentKind["noun"], updatedAt: Date, seen: Date | undefined): void {
+  if (seen && seen.getTime() !== updatedAt.getTime()) {
+    throw new Refused(`This ${noun} has been changed since you opened it. Reload to see it as it is now, then make your change again.`);
+  }
+}
+
+// Above this many documents, naming each one costs more than reading every payment.
+const SETTLE_BY_ID_MOST = 1000;
+
+/**
+ * The payments behind a list of documents. `narrowed`: the list is a few of
+ * the company's (one, a customer's, a page), so only theirs are read; the
+ * whole register reads them all in one go.
+ */
+export function settledFor(k: DocumentKind, db: TenantDb, rows: Array<{ id: string }>, narrowed: boolean): Promise<Settlement[]> {
+  return narrowed && rows.length <= SETTLE_BY_ID_MOST ? k.settlements(db, rows.map((r) => r.id)) : k.settlements(db);
+}
+
+// ── Paying one ───────────────────────────────────────────────────────────────
+
 /** One document, its row locked: every change to it, and every payment on it, waits its turn there. */
-export type LockedDocument = {
+type LockedDocument = {
   id: string;
   status: string;
   totalCents: number;
@@ -64,12 +107,29 @@ function refuseUnpayable(k: DocumentKind, status: string): void {
   if (status !== "ISSUED") throw new Refused(`Issue it before matching a ${k.money} to it.`);
 }
 
+/**
+ * The category side a bank row is left with once a payment's `parts` are
+ * filed by the document's accounts: the parts, what the payment didn't take
+ * of the lines that can pay, and, whole, the lines that pay nothing (money
+ * that went to a card or back to an owner). A split replaces the whole side,
+ * so leaving those out would come to less than the row and be refused.
+ */
+export function refiledLines(t: PayingTransaction, way: Way, takes: Settlement["takes"], parts: Share[]): Share[] {
+  const taken = new Map(takes.map((x) => [x.lineId, x.amountCents]));
+  const paying = payableLines(t, way);
+  const pays = new Set(paying.map((l) => l.id));
+  const lines = t.journalEntry?.lines ?? [];
+  const aside = categorySide(lines, pickBankLine(t.source, lines, t.amountCents))
+    .filter((l) => !pays.has(l.id))
+    .map((l) => ({ accountId: l.accountId, amountCents: way === "IN" ? l.creditCents : l.debitCents }));
+  const rest = paying.map((l) => ({ accountId: l.accountId, amountCents: l.amountCents - (taken.get(l.id) ?? 0) }));
+  return [...[...aside, ...rest].filter((r) => r.amountCents > 0), ...parts];
+}
+
 /** Files what the bank row brought by the document's own accounts, leaving any of it that paid something else where it was. */
 async function refile(k: DocumentKind, tx: TenantDb, transactionId: string, takes: Settlement["takes"], parts: Share[]): Promise<void> {
   const t = await tx.transaction.findUniqueOrThrow({ where: { id: transactionId }, select: PAYING_TRANSACTION });
-  const taken = new Map(takes.map((x) => [x.lineId, x.amountCents]));
-  const rest = payableLines(t, k.way).map((l) => ({ accountId: l.accountId, amountCents: l.amountCents - (taken.get(l.id) ?? 0) }));
-  await splitTransactionIn(tx, transactionId, [...rest.filter((r) => r.amountCents > 0), ...parts]);
+  await splitTransactionIn(tx, transactionId, refiledLines(t, k.way, takes, parts));
 }
 
 /**
@@ -186,16 +246,44 @@ export async function recordPayment(
   }
 }
 
+/**
+ * Where a payment typed in here may have come from or gone to: cash and the
+ * banks, in US dollars, and what an owner is owed back when they paid (or
+ * kept) it personally. Both the invoice's page and the bill's offer these.
+ */
+export async function paymentFunds(db: TenantDb) {
+  const accounts = await db.account.findMany({
+    where: { isArchived: false, currency: "USD", OR: [{ type: "ASSET" }, { code: DUE_TO_FOUNDERS_CODE }] },
+    orderBy: { code: "asc" },
+    select: { id: true, code: true, name: true, type: true, isCash: true },
+  });
+  return accounts.filter((a) => a.type !== "ASSET" || isCashAccount(a)).map(accountOption);
+}
+
 /** A payment whose money moved in closed books, whose accrual figures have it. */
 export const paidInClosed = (lockedThrough: Date) => ({ transaction: { journalEntry: { date: { lte: lockedThrough } } } });
 
-/** A bank whose own feed will bring this money in: typing it in as well books it twice. */
+/** A card whose own feed is connected: its charge arrives by itself, as a connected bank's payment does. */
+async function cardIsFed(tx: TenantDb, account: { code: string; name: string; type: string; isCash: boolean }): Promise<boolean> {
+  if (account.type !== "LIABILITY") return false;
+  const bank = bankOfAccount(account.code, account);
+  if (bank !== "brex" && bank !== "ramp" && bank !== "mercury") return false;
+  const s = await tx.workspaceSettings.findFirst({ select: { brexUserToken: true, rampClientSecret: true, mercuryApiToken: true } });
+  return Boolean(bank === "brex" ? s?.brexUserToken : bank === "ramp" ? s?.rampClientSecret : s?.mercuryApiToken);
+}
+
+/** A bank or card whose own feed will bring this money in: typing it in as well books it twice. */
 async function refuseFedBank(k: DocumentKind, tx: TenantDb, accountId: string): Promise<void> {
-  const account = await tx.account.findUnique({ where: { id: accountId }, select: { id: true, code: true, name: true, type: true, isCash: true, isArchived: true } });
+  const account = await tx.account.findUnique({ where: { id: accountId }, select: { id: true, code: true, name: true, type: true, isCash: true, isArchived: true, currency: true } });
   if (!account) throw new Refused(k.way === "IN" ? "Pick where the money went." : "Pick what it was paid from.");
+  // The shared rule knows every connected bank, a SimpleFIN link's included.
+  // It is asked only of a US-dollar bank: it also refuses another currency,
+  // which isn't a feed's doing and is refused in its own words when the
+  // transaction is written (lib/manual.ts).
+  const dollars = (account.currency || "USD").toUpperCase() === "USD";
   const fed =
-    (isFeedBank(account) && (await otherSideProblem(tx, account, undefined, "MANUAL")) !== null) ||
-    (isCashAccount(account) && (await simplefinFeeds(tx, account.id)));
+    (dollars && (isFeedBank(account) || isCashAccount(account)) && (await otherSideProblem(tx, account, undefined, "MANUAL")) !== null) ||
+    (await cardIsFed(tx, account));
   if (fed && !account.isArchived) {
     throw new Refused(`${account.name} is connected, so this will arrive by itself and would be counted twice. Match it once the bank sends it.`);
   }
@@ -267,7 +355,7 @@ export async function candidatesFor(k: DocumentKind, db: TenantDb, documentId: s
     transferPairId: null,
     journalEntry: { reversedBy: { is: null }, ...(lockedThrough ? { date: { gt: lockedThrough } } : {}) },
     // It may be paid before it is written up; a quarter is early enough.
-    date: { gte: new Date(doc.date.getTime() - 92 * 86_400_000) },
+    date: { gte: new Date(doc.date.getTime() - 92 * DAY_MS) },
   };
   const read = (where: Prisma.TransactionWhereInput, take: number) =>
     db.transaction.findMany({ where: { AND: [could, where] }, orderBy: [{ date: "desc" }, { id: "desc" }], take, select: PAYING_TRANSACTION });

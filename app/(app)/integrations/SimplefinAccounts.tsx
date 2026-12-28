@@ -95,15 +95,25 @@ export default function SimplefinAccounts({
           return (
             <div key={a.key} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:gap-4">
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">{a.name}</p>
-                <p className="truncate text-xs text-muted-foreground">{[a.bank, usd ? null : `${a.currency}: only US-dollar accounts import`].filter(Boolean).join(" · ")}</p>
+                {/* Wrapped, not cut short: two accounts at one bank differ in the last words of their names. */}
+                <p className="text-sm font-medium wrap-break-word">{a.name}</p>
+                <p className="text-xs text-muted-foreground wrap-break-word">{[a.bank, usd ? null : `${a.currency}: only US-dollar accounts import`].filter(Boolean).join(" · ")}</p>
               </div>
               {isOwner && usd ? (
-                <Select value={valueOf(a)} onValueChange={(v) => setPicks((p) => ({ ...p, [a.key]: v }))} disabled={pending}>
-                  <SelectTrigger className="w-full sm:w-72" aria-label={`Where ${a.name} books`}>
+                // aria-disabled while saving: a disabled trigger drops the focus it has.
+                <Select value={valueOf(a)} onValueChange={(v) => !pending && setPicks((p) => ({ ...p, [a.key]: v }))}>
+                  <SelectTrigger className="w-full sm:w-72" aria-label={`Where ${a.name} books`} aria-disabled={pending}>
                     <SelectValue placeholder="Choose where it books…" />
                   </SelectTrigger>
                   <SelectContent>
+                    {/* The account it feeds was archived, or stopped being one a
+                        feed may book onto: named, so the choice doesn't read as
+                        never made just when another has to be chosen. */}
+                    {a.accountId && !bankAccounts.some((b) => b.id === a.accountId) && (
+                      <SelectItem value={a.accountId} disabled>
+                        An account no longer available: choose another
+                      </SelectItem>
+                    )}
                     <SelectItem value={NEW}>A new bank account</SelectItem>
                     <SelectItem value={SKIP}>Don&rsquo;t import</SelectItem>
                     {bankAccounts.length > 0 && (
@@ -147,10 +157,17 @@ export default function SimplefinAccounts({
       )}
       {isOwner && (
         <div className="mt-3 flex justify-end">
-          <Button onClick={save} disabled={changed.length === 0} aria-disabled={pending}>
+          {/* aria-disabled, not disabled: a successful save leaves nothing
+              changed, and a disabled button would drop the focus it has. */}
+          <Button onClick={save} aria-disabled={pending || changed.length === 0} aria-describedby={changed.length === 0 ? "simplefin-nothing-changed" : undefined}>
             {pending && <Spinner />}
             Save
           </Button>
+          {changed.length === 0 && (
+            <span id="simplefin-nothing-changed" className="sr-only">
+              Nothing has changed since the last save.
+            </span>
+          )}
         </div>
       )}
     </section>

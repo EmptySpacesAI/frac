@@ -11,8 +11,11 @@ each category on Transactions, and as `why` in `list_transactions` ("Your rule �
 the workspace knows now):
 
 1. **What the workspace taught it** — a `CategoryRule`: `merchantKey(description)`
-   (lower-case, punctuation and reference numbers gone, four words at most, so
-   next month's payment from the same customer keys the same) plus direction
+   (lower-case, punctuation and reference numbers gone, the bank's own opening
+   words dropped, four words at most, so next month's payment from the same
+   customer keys the same and "RECURRING PAYMENT AUTHORIZED ON 03/15 ADOBE" is
+   "adobe"; a rule saved under the earlier key, which kept those words, still
+   applies unless that key is only the bank's wording) plus direction
    (`IN` / `OUT`, since money *to* a founder and money *from* one differ) → account.
    Re-categorising a bank-feed line in the UI writes one and moves the
    counterparty's other still-uncategorised lines at once (not reversed entries,
@@ -20,11 +23,13 @@ the workspace knows now):
    bank — `3200` for an investor's next SAFE wire, `2000` for a card paid from
    Wise. Not learned: a bank target (money between your own banks is **Match
    transfer**; the bank's own feed books its side, so a rule would book it
-   twice), a description that is only bank boilerplate ("Wire out"), a
+   twice — an account a SimpleFIN link feeds counts as one), a description that is only bank boilerplate ("Wire out"), a
    hand-added transaction, or a founder's payment picked onto `2600` or `5210` —
    which of the two it is depends on what is owed that day, so step 3 decides
    each one, and an older such rule is ignored. Moving a line back to Uncategorized forgets
-   the rule. A pick that swept others offers **Undo** for ten seconds — the line, the
+   the rule, and the line waits there for a person: the post-sync pass leaves it
+   (`JournalLine.keptUncategorized`). A pick that swept others offers **Undo** until its
+   notice is dismissed — the line, the
    swept lines and the rule all go back (`undoRecategorization`). In **To review**,
    tick rows and "Categorise as…" files them at once, each teaching its rule
    (`categorize_transactions` for an assistant).
@@ -214,7 +219,10 @@ chart from it; `pnpm run verify:company` holds all of it.
   account. A bank that renumbers its rows in every download is covered the same way:
   a new OFX row is there already when the account has an OFX row of that day, amount
   and words that the file doesn't name by id. Failed, cancelled and pending rows are left out, and so is the closed
-  period. One account per file; a credit card's file and a non-USD one are refused, and
+  period. A CSV whose amounts have no sign takes it from a debit or credit column
+  when it has one, and is refused when a row's says neither. Rows that can't be read
+  are listed by their row in the file. On an account with history moved in from
+  other books, rows up to the last moved-in entry are left out ([moving-in.md](moving-in.md#a-statement-onto-a-moved-in-bank)). One account per file; a credit card's file and a non-USD one are refused, and
   a row in a currency of its own in a USD file is counted unreadable, not booked.
   Slashed dates read the way the whole file says: a first number over 12 makes every
   date day first, a second over 12 month first, a file that says both is refused, and
@@ -229,12 +237,15 @@ chart from it; `pnpm run verify:company` holds all of it.
   close checklist; **Merge with the bank's** keeps the feed's row with the hand-picked
   category and files (`lib/duplicates.ts`). An assistant's `add_transaction` and
   `create_journal_entry` take a `client_reference`: a retry with it returns the first
-  booking (`JournalEntry.clientReference`, unique per company), and attaching the same
+  booking (`JournalEntry.clientReference`, unique per company), while the same
+  reference sent with another date, amount, account or description is refused
+  rather than answered as done, and attaching the same
   file to the same transaction twice keeps one.
 - **Who changed what** (Settings → Activity; `lib/activity.ts`, `list_activity`): every
-  change a person makes in the app, and every write an assistant makes over MCP on
-  their behalf (recorded centrally in the tool registrar, with the token's or OAuth
-  app's name), with what it was done to. Bank syncs aren't listed. Recorded after
+  change a person makes in the app, and every write an assistant makes over MCP or a
+  program makes over the REST API on their behalf (recorded centrally in the tool
+  registrar and the API's handler, with the token's or OAuth app's name), with what
+  it was done to. Bank syncs aren't listed. Recorded after
   the change commits and never fatal to it.
 - **Before closing** (Reports → Year-end, "Before you send it"; `lib/close.ts`,
   `get_close_checklist`): what's still waiting for a category, card charges not yet
@@ -274,7 +285,10 @@ chart from it; `pnpm run verify:company` holds all of it.
   against the same days of the last fiscal quarter — and the Year-end
   page lists who was paid the year's 1099-NEC threshold or more (1099s, below). The
   `payees` CSV and `get_payments_by_payee` have every payee on the contractor accounts,
-  grouped by the rule key (`paymentsByPayee`). Amounts
+  grouped by the rule key (`paymentsByPayee`); the CSV says "check", not "yes", against a
+  total that has a bill in it, with how much was billed and not paid that day. One export
+  runs per company and per person at a time, three in all, and a download nobody is
+  reading is ended after a minute (`claimExport`, `exportStream`). Amounts
   are plain numbers; a text cell that could be read as a formula is disarmed; the
   file starts with a UTF-8 BOM so Excel reads "€" as "€".
 - **PDFs for a bank or a lender** (`lib/statementsPdf.ts`, `/api/export/statements`). The
@@ -381,7 +395,7 @@ whether it books by itself or waits on the page for them to press Book.
 - **A loan payment made recurring is booked whole**, and split like any other
   (`lib/loans.ts`): each month has its own interest.
 - **A change is to what is still to come.** Rent booked on the 1st and then moved to the 5th
-  isn't booked again that month (`lib/recurrence.ts → carriedOver`). An account used here can't be archived or removed.
+  isn't booked again that month, nor a quarterly or yearly one before a quarter or a year has passed since the one booked (`lib/recurrence.ts → carriedOver`). An account used here can't be archived or removed.
 
 `pnpm run verify:recurring` holds all of it.
 

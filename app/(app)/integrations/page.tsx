@@ -1,7 +1,8 @@
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { mercuryIsLive, workspaceSettingsForDisplay } from "@/lib/settings";
 import { bankOfAccount, isCashAccount, isWiseAccountCode } from "@/lib/accounts";
-import { readLinks } from "@/lib/syncSimplefin";
+import { readLinks } from "@/lib/simplefinLinks";
+import { mayEdit } from "@/lib/roles";
 import { ALL_TARGETS, syncingSince } from "@/lib/syncWorkspace";
 import { VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 import Connections from "./Connections";
@@ -55,7 +56,7 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
       companyName={workspace.name}
       isOwner={isOwner}
       // runSync and syncAll refuse a viewer (requireRenderedWorkspace).
-      canSync={role !== "VIEWER"}
+      canSync={mayEdit(role)}
       brex={{
         connected: !!settings.brexUserToken,
         masked: mask(settings.brexUserToken, isOwner, unreadable.includes("brexUserToken")),
@@ -131,8 +132,9 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
       }}
       connect={ALL_TARGETS.find((t) => t === connect)}
       syncing={syncingSince(settings) !== null}
+      syncFinishedAt={settings.syncFinishedAt}
     />
-    <Reconciliation workspaceId={workspace.id} rows={recon} />
+    <Reconciliation workspaceId={workspace.id} rows={recon} canEdit={mayEdit(role)} />
     </>
   );
 }

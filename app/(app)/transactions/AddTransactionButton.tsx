@@ -1,11 +1,13 @@
 "use client";
 
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { CircleAlert, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
 import { addTransaction } from "./manualActions";
-import { parseMoneyInput } from "@/lib/money";
+import { amountOrZero } from "@/lib/money";
+import { badAmount } from "./amountField";
+import { useDraftReference } from "./draftReference";
 import { calendarDay } from "@/lib/period";
 import { DUE_TO_FOUNDERS_CODE, isCashAccount } from "@/lib/accounts";
 import type { AccountType } from "@/lib/types";
@@ -57,22 +59,14 @@ const FUNDS_GROUPS: Array<{ type: AccountType; label: string }> = [
   { type: "LIABILITY", label: "Card or other liability" },
 ];
 
-// 0 for an empty or malformed amount — the button stays off and the field
-// says why (lib/money.ts → parseMoneyInput; L3).
-function parseAmount(s: string): number {
-  const c = parseMoneyInput(s);
-  return c !== null && c > 0 ? c : 0;
-}
-const badAmount = (s: string) => s.trim() !== "" && parseMoneyInput(s) === null;
+/** What the dialog needs of an account — not the whole row (A5-27). */
+type AddTransactionAccount = AccountOption & { isCash: boolean; currency: string };
 
 /**
  * A transaction the bank feeds don't have, without a debit/credit grid: money
  * out or in, how much, what for, and whether the company or an owner paid.
  * The journal-entry form on the Journal page remains for everything else.
  */
-/** What the dialog needs of an account — not the whole row (A5-27). */
-export type AddTransactionAccount = AccountOption & { isCash: boolean; currency: string };
-
 export default function AddTransactionButton({ accounts }: { accounts: AddTransactionAccount[] }) {
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
@@ -91,10 +85,9 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
   // Set once Add was pressed with something missing: from then on each
   // missing field says so.
   const [tried, setTried] = useState(false);
-  // This draft's own reference, made on its first try and kept until it is
-  // booked: a retry after a response that never arrived gets the first
-  // booking back instead of adding it twice (lib/manual.ts, S70).
-  const reference = useRef<string | null>(null);
+  // A retry after a response that never arrived gets the first booking back
+  // instead of adding it twice; changed since, the server says the first landed.
+  const reference = useDraftReference();
 
   const options = useMemo<AccountOption[]>(
     () => accounts.map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type })),
@@ -127,7 +120,9 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
   // "Pick a category…", and must count as nothing picked.
   const category = categoryOptions.some((o) => o.id === categoryAccountId) ? categoryAccountId : "";
 
-  const amountCents = parseAmount(amount);
+  // 0 for an empty or malformed amount: Add then says what's missing, and a
+  // malformed one is marked as it is typed (L3).
+  const amountCents = amountOrZero(amount);
   const missing = {
     amount: amountCents === 0 && !badAmount(amount),
     description: !description.trim(),
@@ -146,7 +141,7 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
     setCategoryAccountId("");
     setError(null);
     setTried(false);
-    reference.current = null;
+    reference.clear();
   }
 
   function submit() {
@@ -160,8 +155,7 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
       return;
     }
     setError(null);
-    reference.current ??= crypto.randomUUID();
-    const clientReference = reference.current;
+    const clientReference = reference.current();
     start(async () => {
       const r = await runAction(
         () =>
@@ -177,6 +171,7 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
         { quiet: true }
       );
       if (!r.ok) {
+        reference.refused(r.error);
         setError(r.error);
         return;
       }
@@ -304,6 +299,8 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
               placeholder="Which account…"
               aria-label={out ? "Paid from which account" : "Received into which account"}
               aria-required
+              aria-invalid={tried && missing.funds}
+              aria-describedby={tried && missing.funds ? "add-txn-funds-error" : undefined}
               className="w-full"
             />
           ) : (
@@ -314,7 +311,7 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
                 : ""}
             </FieldDescription>
           )}
-          {tried && missing.funds && <FieldError>Pick the account.</FieldError>}
+          {tried && missing.funds && <FieldError id="add-txn-funds-error">Pick the account.</FieldError>}
         </Field>
 
         <Field>
@@ -328,9 +325,11 @@ export default function AddTransactionButton({ accounts }: { accounts: AddTransa
             placeholder="Pick a category…"
             aria-label="What for"
             aria-required
+            aria-invalid={tried && missing.category}
+            aria-describedby={tried && missing.category ? "add-txn-category-error" : undefined}
             className="w-full"
           />
-          {tried && missing.category && <FieldError>Pick what it was for.</FieldError>}
+          {tried && missing.category && <FieldError id="add-txn-category-error">Pick what it was for.</FieldError>}
         </Field>
 
         {error && (

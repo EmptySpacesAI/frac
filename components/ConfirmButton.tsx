@@ -13,6 +13,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { announce } from "@/components/Announcer";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useFocusFallback } from "@/hooks/use-focus-fallback";
@@ -45,6 +46,9 @@ export default function ConfirmButton({
   const ref = useFocusFallback();
   const run = () =>
     start(async () => {
+      // The spinner is for the eye, and the label is the caller's and stays
+      // as it is: said, so a screen reader knows the press was taken.
+      announce("Working…");
       const r = await runAction<Answer>(action);
       if (!r.ok) return;
       toast.success(r.message ?? done);

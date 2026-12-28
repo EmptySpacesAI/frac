@@ -6,6 +6,8 @@ import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { systemDb } from "@/lib/db";
 import { isCategoryType, isFeedBank, MERCURY_CHECKING_CODE, RAMP_CARD_CODE, RESERVED_CODES } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
+import { readLinks } from "@/lib/simplefinLinks";
+import { isGenericKey } from "./normalize";
 import { ENTITY_TYPES, isEntityType } from "@/lib/companyProfile";
 import {
   DUE_TO_FOUNDERS_CODE,
@@ -38,6 +40,15 @@ export type Categorizer = {
    * the rows it replays don't count a loan or a repayment twice.
    */
   checkpoint(): () => void;
+  /**
+   * What entries this categoriser does not book have put on 2600 by the day
+   * of the row about to be decided, in cents owed (negative: the founders owe
+   * the company). A rebuild sets it as its replay moves through the dates, so
+   * a cost a founder paid in June isn't there to be "repaid" by a payment in
+   * February. The whole figure each time, not a change: a chunk that rolled
+   * back and replays sets it again and counts nothing twice.
+   */
+  owedOutside(cents: number): void;
   /** The Uncategorized bucket's id for a direction: 6900 for money out, 4990 for money in. */
   uncategorized(direction: Direction): string;
 };
@@ -59,7 +70,13 @@ export type Categorizer = {
 export function makeCategorizer(byCode: Map<string, string>, knowledge: Knowledge): Categorizer {
   // What the company still owes its founders, drawn down as this categoriser
   // books repayments — one sync or rebuild sees each dollar repaid once.
-  let owed = Math.max(0, knowledge.owedToFoundersCents ?? 0);
+  // Signed, as 2600's balance is: where the founders have been paid back more
+  // than this categoriser has seen them lend (the loan is a row still to be
+  // replayed, the repayment typed by hand), the loan brings it back to zero
+  // rather than standing as owed a second time. Nothing is owed below zero.
+  let owed = knowledge.owedToFoundersCents ?? 0;
+  let outside = 0;
+  const dueToFounders = byCode.get(DUE_TO_FOUNDERS_CODE);
 
   function bucket(direction: Direction): string {
     const code = direction === "OUT" ? UNCATEGORIZED_EXPENSE_CODE : UNCATEGORIZED_INCOME_CODE;
@@ -79,7 +96,13 @@ export function makeCategorizer(byCode: Map<string, string>, knowledge: Knowledg
     // A learned rule first (decide() asks it before anything else), then the
     // caller's fallback, then what the words say.
     const d = decide({ description, direction }, knowledge);
-    if (d.via === "rule") return d.accountId;
+    if (d.via === "rule") {
+      // A rule onto 2600 moves what is owed like any other line there: a loan
+      // it files counts for the repayments booked after it in this sync or
+      // rebuild, which have not read it in the balance.
+      if (d.accountId === dueToFounders) owed += direction === "IN" ? Math.abs(amountCents ?? 0) : -Math.abs(amountCents ?? 0);
+      return d.accountId;
+    }
     if (fallbackCode) return byCode.get(fallbackCode) ?? uncategorized;
     // Money to a founder while the company owes them (they paid something
     // personally, booked to 2600) is the company paying them back: it clears
@@ -90,11 +113,12 @@ export function makeCategorizer(byCode: Map<string, string>, knowledge: Knowledg
     // (Only where an owner's money in is a loan: a sole proprietor's is
     // capital, which nothing repays.)
     if (d.via === "person" && direction === "IN" && d.code === DUE_TO_FOUNDERS_CODE) owed += Math.abs(amountCents ?? 0);
-    if (d.via === "person" && direction === "OUT" && owed > 0) {
+    const owedNow = Math.max(0, owed + outside);
+    if (d.via === "person" && direction === "OUT" && owedNow > 0) {
       const amount = Math.abs(amountCents ?? 0);
-      if (amount > 0 && amount <= owed) {
+      if (amount > 0 && amount <= owedNow) {
         owed -= amount;
-        return byCode.get(DUE_TO_FOUNDERS_CODE) ?? uncategorized;
+        return dueToFounders ?? uncategorized;
       }
       return uncategorized;
     }
@@ -111,7 +135,42 @@ export function makeCategorizer(byCode: Map<string, string>, knowledge: Knowledg
         owed = saved;
       };
     },
+    owedOutside: (cents) => {
+      outside = cents;
+    },
     uncategorized: bucket,
+  };
+}
+
+/**
+ * A running total by day: given amounts with their dates, the sum of those
+ * dated on or before a day. What the rebuild asks of the 2600 lines it does
+ * not replay — a line on a row's own day counts, as a founder who paid a cost
+ * and was paid back the same day did so in that order.
+ */
+export function owedByDay(lines: Array<{ date: Date; cents: number }>): (day: Date) => number {
+  const sorted = [...lines].sort((a, b) => a.date.getTime() - b.date.getTime());
+  const days: number[] = [];
+  const totals: number[] = [];
+  let total = 0;
+  for (const l of sorted) {
+    total += l.cents;
+    if (days[days.length - 1] === l.date.getTime()) totals[totals.length - 1] = total;
+    else {
+      days.push(l.date.getTime());
+      totals.push(total);
+    }
+  }
+  return (day) => {
+    // The last day on or before `day`, by bisection.
+    let lo = 0;
+    let hi = days.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (days[mid] <= day.getTime()) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo === 0 ? 0 : totals[lo - 1];
   };
 }
 
@@ -158,8 +217,10 @@ export async function loadKnowledge(db: WorkspaceDb | TenantDb, workspaceId: str
       where: { account: { code: DUE_TO_FOUNDERS_CODE } },
       _sum: { debitCents: true, creditCents: true },
     }),
-    db.workspaceSettings.findFirst({ select: { rampClientSecret: true, entityType: true } }),
+    db.workspaceSettings.findFirst({ select: { rampClientSecret: true, entityType: true, simplefinAccessUrl: true, simplefinAccounts: true } }),
   ]);
+  // The bank accounts SimpleFIN feeds: any cash account on the chart, by the link and not by a code.
+  const simplefinFed = new Set(ramp?.simplefinAccessUrl ? Object.values(readLinks(ramp.simplefinAccounts)).map((l) => l.accountId) : []);
   const ownerCodes = ownerCodesOf(ramp?.entityType);
   // Only asked when a rule points at 1070: until Mercury feeds it, it's a bank like any other.
   const mercuryLive = rules.some((r) => r.account.code === MERCURY_CHECKING_CODE) ? await mercuryIsLive(db) : true;
@@ -168,10 +229,15 @@ export async function loadKnowledge(db: WorkspaceDb | TenantDb, workspaceId: str
     // counterparty a second time (deep review H4). New ones are refused when
     // taught; one written before that rule is ignored here (A4-20). So is one
     // onto the Ramp card while Ramp books its own payments — taught, say,
-    // while its payments were filed by hand (lib/syncRamp.ts).
+    // while its payments were filed by hand (lib/syncRamp.ts). And one onto a
+    // bank account SimpleFIN has been linked to since. A rule whose key is only
+    // the bank's wording, taught before such keys were refused, files
+    // unrelated payees together and is ignored too.
     rules: new Map(
       rules
         .filter((r) => !isFeedBank(r.account, mercuryLive))
+        .filter((r) => !simplefinFed.has(r.accountId))
+        .filter((r) => !isGenericKey(r.matchKey))
         .filter((r) => !(ramp?.rampClientSecret && r.account.code === RAMP_CARD_CODE))
         .map((r) => [`${r.direction}:${r.matchKey}`, r.accountId])
     ),

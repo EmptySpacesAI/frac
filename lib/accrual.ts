@@ -38,7 +38,7 @@ type Synthetic = (typeof ACCRUAL_ACCOUNTS)[number]["id"];
 export const accrualHref = (id: string): string | null => ACCRUAL_ACCOUNTS.find((a) => a.id === id)?.href ?? null;
 
 /** One side of a pair: debits above zero, credits below. */
-export type Posting = { date: Date; accountId: string; cents: number };
+type Posting = { date: Date; accountId: string; cents: number };
 
 type Doc = {
   id: string;

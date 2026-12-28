@@ -1,4 +1,5 @@
-import { FAR_PAST } from "@/lib/period";
+import { DAY_MS, FAR_PAST } from "@/lib/period";
+import { unescapeXml } from "@/lib/xlsx";
 
 // The file a bank's "Download transactions" button gives: OFX, and the two
 // names Intuit sells it under — .QFX (Quicken) and .QBO (QuickBooks Web
@@ -9,7 +10,7 @@ import { FAR_PAST } from "@/lib/period";
 // next "<" or line break. Deterministic, like the CSV reader beside it
 // (lib/csvImport.ts): nothing is guessed from a value.
 
-export type OfxRow = {
+type OfxRow = {
   date: Date;
   description: string;
   amountCents: number;
@@ -17,8 +18,9 @@ export type OfxRow = {
   fitId: string;
 };
 
-export type OfxRead =
-  | { ok: true; rows: OfxRow[]; unreadable: number; skipped: number; card: boolean }
+type OfxRead =
+  /** `unreadableRows`: the first few of the transactions counted in `unreadable`, each with which it is and why. */
+  | { ok: true; rows: OfxRow[]; unreadable: number; unreadableRows: string[]; skipped: number; card: boolean }
   | { ok: false; error: string };
 
 /** Whether a file's text is OFX (or QFX, or QBO), whatever its name says. */
@@ -27,15 +29,8 @@ export function looksLikeOfx(text: string): boolean {
   return /<OFX>/i.test(head) || /^\s*OFXHEADER\s*[:=]/im.test(head) || /<\?OFX\s/i.test(head);
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-
-function decodeEntities(v: string): string {
-  return v.replace(/&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]+);/gi, (whole, name: string) => {
-    if (name[0] !== "#") return ENTITIES[name.toLowerCase()] ?? whole;
-    const code = name[1].toLowerCase() === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1));
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-  });
-}
+/** Rows named in an answer, with why each wasn't read. */
+const NAMED_ROWS = 20;
 
 /** A tag's value inside `block`: up to the next tag or line break. "" when the tag isn't there. */
 function valueOf(block: string, tag: string): string {
@@ -43,7 +38,8 @@ function valueOf(block: string, tag: string): string {
   if (!m) return "";
   // XML files may wrap a value in CDATA, which the "<" above stops short of.
   const cdata = block.match(new RegExp(`<${tag}>\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>`, "i"));
-  return decodeEntities(cdata ? cdata[1] : m[1]).trim().replace(/\s+/g, " ");
+  // SGML's names are in any case, and banks write &nbsp;.
+  return unescapeXml(cdata ? cdata[1] : m[1], true).trim().replace(/\s+/g, " ");
 }
 
 /**
@@ -112,7 +108,7 @@ function describe(block: string): string {
   } else words = name || memo;
   if (!words) {
     const type = valueOf(block, "TRNTYPE").toUpperCase();
-    words = TYPE_WORDS[type] ?? "";
+    words = Object.hasOwn(TYPE_WORDS, type) ? TYPE_WORDS[type] : "";
     if (check && /^\d+$/.test(check) && Number(check) > 0) words = `${words || "Check"} ${check}`.trim();
   } else if (check && /^\d+$/.test(check) && Number(check) > 0 && !words.includes(check) && valueOf(block, "TRNTYPE").toUpperCase() === "CHECK") {
     words = `${words} ${check}`;
@@ -154,12 +150,14 @@ export function readOfx(text: string, maxRows: number): OfxRead {
 
   const rows: OfxRow[] = [];
   let unreadable = 0;
+  const unreadableRows: string[] = [];
   // Nothing before the books can begin, nor after tomorrow: a misread date,
   // counted, not booked a century off (as lib/csvImport.ts → readStatement).
-  const latest = Date.now() + 2 * 86_400_000;
-  for (const block of blocks) {
-    const date = parseOfxDate(valueOf(block, "DTPOSTED"));
-    const amountCents = parseOfxAmount(valueOf(block, "TRNAMT"));
+  const latest = Date.now() + 2 * DAY_MS;
+  for (const [nth, block] of blocks.entries()) {
+    const [rawDate, rawAmount] = [valueOf(block, "DTPOSTED"), valueOf(block, "TRNAMT")];
+    const date = parseOfxDate(rawDate);
+    const amountCents = parseOfxAmount(rawAmount);
     const description = describe(block);
     const dateFits = date !== null && date.getTime() >= FAR_PAST.getTime() && date.getTime() <= latest;
     // A row may name a currency of its own (<CURRENCY>): its amount is in
@@ -169,11 +167,26 @@ export function readOfx(text: string, maxRows: number): OfxRead {
     const foreign = ownCurrency !== "" && ownCurrency !== "USD";
     if (!date || !dateFits || amountCents === null || amountCents === 0 || !description || foreign) {
       unreadable++;
+      if (unreadableRows.length < NAMED_ROWS) {
+        const said = (v: string) => `“${v.slice(0, 30)}”`;
+        const why = !date
+          ? rawDate ? `${said(rawDate)} isn't a date` : "it has no date"
+          : !dateFits
+            ? `${said(rawDate)} is before 2000 or after tomorrow`
+            : amountCents === null
+              ? rawAmount ? `${said(rawAmount)} isn't an amount` : "it has no amount"
+              : amountCents === 0
+                ? "its amount is zero"
+                : !description
+                  ? "it has no description"
+                  : `it is in ${ownCurrency}, not US dollars`;
+        unreadableRows.push(`Transaction ${nth + 1}: ${why}.`);
+      }
       continue;
     }
     rows.push({ date, description, amountCents, fitId: valueOf(block, "FITID") });
   }
   // Oldest first and stable, as the CSV reader sorts and for its reasons.
   rows.sort((a, b) => a.date.getTime() - b.date.getTime());
-  return { ok: true, rows, unreadable, skipped: 0, card: /<CCSTMTRS>/i.test(text) };
+  return { ok: true, rows, unreadable, unreadableRows, skipped: 0, card: /<CCSTMTRS>/i.test(text) };
 }

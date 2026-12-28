@@ -28,7 +28,7 @@ import { BRAND } from "@/lib/brand";
 
 const FX_CODE = "4950";
 
-export type CloseCheck = {
+type CloseCheck = {
   id: string;
   /** What is checked, as a heading. */
   label: string;
@@ -73,7 +73,9 @@ export async function closeChecks(db: TenantDb, from: Date, through: Date): Prom
     db.transaction.count({ where: { isPending: true, isIgnored: false, date: { gte: from, lte: to } } }),
     reconciliation(db),
     balancesAt(db, to),
-    manualTwins(db),
+    // The period's own, as the link below shows them: without it, every
+    // hand-added row the company ever typed was read on each checklist.
+    manualTwins(db, { from, to }),
     statementStandings(db),
   ]);
   const checks: CloseCheck[] = [];

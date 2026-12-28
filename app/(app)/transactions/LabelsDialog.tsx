@@ -15,7 +15,7 @@ import { runAction } from "@/lib/runAction";
 import { LABEL_WORDS, type LabelKind, type LabelOption } from "@/lib/labelKinds";
 import { labelTransactions } from "./actions";
 
-export type TxnLabels = { classId: string | null; locationId: string | null; tagIds: string[] };
+type TxnLabels = { classId: string | null; locationId: string | null; tagIds: string[] };
 
 // What a select holds for "no class" and, over several rows, "whatever each has".
 const NONE = "none";

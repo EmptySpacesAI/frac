@@ -7,12 +7,12 @@ import AccountCombobox, { type AccountOption } from "@/components/AccountCombobo
 import FormDialog, { CheckField, DateField, FormField, TextField } from "@/components/FormDialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { amortizationSchedule, addMonths, monthlyPaymentCents, parseRate, termsProblem, type InterestMethod, type LoanTerms } from "@/lib/loanMath";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { dollarsInput, formatUSD, parseMoneyInput } from "@/lib/money";
 import { formatMonthYear, ledgerDay, toInputDate } from "@/lib/period";
 import { saveLoan } from "./actions";
 
 /** What the form edits: a plain object, as a loan read through Prisma can't cross to the browser. */
-export type LoanDraft = LoanTerms & {
+type LoanDraft = LoanTerms & {
   id: string;
   name: string;
   autoSplit: boolean;
@@ -20,7 +20,7 @@ export type LoanDraft = LoanTerms & {
   interestAccountId: string;
 };
 
-const dollars = (cents: number | null) => (cents === null ? "" : (cents / 100).toFixed(2));
+const dollars = (cents: number | null) => (cents === null ? "" : dollarsInput(cents));
 
 // Add a loan, or change its terms. The payment the terms work out to is shown
 // as they're typed, so a wrong rate or term is seen against the lender's letter.
@@ -119,15 +119,15 @@ export default function LoanDialog({
         };
       }}
     >
-      <TextField label="Name" value={f.name} onChange={set("name")} placeholder="Van loan" maxLength={80} error={said("name")} />
+      <TextField label="Name" value={f.name} onChange={set("name")} required placeholder="Van loan" maxLength={80} error={said("name")} />
       <div className="grid gap-4 sm:grid-cols-3">
-        <TextField label="Amount borrowed" value={f.amount} onChange={set("amount")} placeholder="25,000" numeric error={said("amount")} />
-        <TextField label="Yearly rate, %" value={f.rate} onChange={set("rate")} placeholder="6.875" numeric error={said("rate")} hint="0 if there is none" />
-        <TextField label="Term in months" value={f.term} onChange={set("term")} placeholder="60" numeric error={said("term")} />
+        <TextField label="Amount borrowed" value={f.amount} onChange={set("amount")} required placeholder="25,000" numeric error={said("amount")} />
+        <TextField label="Yearly rate, %" value={f.rate} onChange={set("rate")} required placeholder="6.875" numeric error={said("rate")} hint="0 if there is none" />
+        <TextField label="Term in months" value={f.term} onChange={set("term")} required placeholder="60" numeric error={said("term")} />
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        <DateField label="Borrowed on" value={f.started} onChange={set("started")} />
-        <DateField label="First payment due" value={f.first} onChange={set("first")} />
+        <DateField label="Borrowed on" value={f.started} onChange={set("started")} required />
+        <DateField label="First payment due" value={f.first} onChange={set("first")} required />
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField
@@ -161,8 +161,8 @@ export default function LoanDialog({
       />
       {f.underWay && (
         <div className="grid gap-4 sm:grid-cols-2">
-          <TextField label="Still owed" value={f.owed} onChange={set("owed")} placeholder="18,400" numeric error={said("owed")} />
-          <DateField label="At the end of" value={f.owedOn} onChange={set("owedOn")} />
+          <TextField label="Still owed" value={f.owed} onChange={set("owed")} required placeholder="18,400" numeric error={said("owed")} />
+          <DateField label="At the end of" value={f.owedOn} onChange={set("owedOn")} required />
         </div>
       )}
       <div className="grid gap-4 sm:grid-cols-2">

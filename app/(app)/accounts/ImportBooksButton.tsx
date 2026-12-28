@@ -114,7 +114,8 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
  * Moving in from QuickBooks Online, QuickBooks Desktop, Xero, Wave or GnuCash
  * (lib/quickbooksImport.ts), from the files each one exports. Checked first and shown — what
  * would be added, and the total to hold against QuickBooks' own — then
- * imported on a second press. Owners only; the server says so too.
+ * imported on a second press. Owners and accountants only (lib/roles.ts →
+ * mayImportBooks); the server says so too.
  */
 export default function ImportBooksButton({ workspaceId }: { workspaceId: string }) {
   const [open, setOpen] = useState(false);
@@ -163,7 +164,11 @@ export default function ImportBooksButton({ workspaceId }: { workspaceId: string
       }
       if ("background" in r) {
         setOpen(false);
-        toast.message(write ? `Still importing from ${from.name}. The entries appear in the Journal as they land.` : "That file is taking a while to check. Try again in a minute.");
+        // It asks for something to be done later, so it stays until dismissed.
+        toast.message(
+          write ? `Still importing from ${from.name}. The entries appear in the Journal as they land, and Activity says how it ended.` : "That file is taking a while to check. Try again in a minute.",
+          { duration: Infinity }
+        );
         return router.refresh();
       }
       if (!r.imported) return setPreview(r);
@@ -301,12 +306,12 @@ export default function ImportBooksButton({ workspaceId }: { workspaceId: string
           {preview && preview.entries + preview.newAccounts.length > 0 ? (
             <Button onClick={() => send(true)} aria-disabled={pending}>
               {pending && <Spinner />}
-              Import
+              {pending ? "Importing…" : "Import"}
             </Button>
           ) : (
             <Button onClick={() => send(false)} aria-disabled={pending}>
               {pending && <Spinner />}
-              {from.second ? "Check the files" : "Check the file"}
+              {pending ? "Checking…" : from.second ? "Check the files" : "Check the file"}
             </Button>
           )}
         </DialogFooter>

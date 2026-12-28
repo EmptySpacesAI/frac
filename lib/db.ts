@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Prisma, PrismaClient } from "@prisma/client";
+import { atOnce } from "@/lib/atOnce";
 
 // Tenant isolation lives in Postgres, not in `where` clauses: every ledger
 // table has a row-level-security policy that shows a row only inside a
@@ -171,7 +173,7 @@ function idleDisconnect(base: PrismaClient) {
   });
 }
 
-export type SystemDb = ReturnType<typeof makeClient>;
+type SystemDb = ReturnType<typeof makeClient>;
 
 const globalForPrisma = globalThis as unknown as { prisma?: SystemDb };
 
@@ -194,7 +196,7 @@ const TENANT_TABLES = [
   "ActivityEvent",
   "ApiCategorization",
   "TransactionNote",
-  "ActivityEvent",
+  "TransferRejection",
   "Label",
   "TransactionTag",
   "StatementReconciliation",
@@ -259,7 +261,7 @@ export type TenantDb = Pick<
   | "activityEvent"
   | "apiCategorization"
   | "transactionNote"
-  | "activityEvent"
+  | "transferRejection"
   | "label"
   | "transactionTag"
   | "statementReconciliation"
@@ -301,6 +303,9 @@ export type WorkspaceDb = TenantDb & {
    * connection, sees none of the transaction's writes, and can deadlock
    * against it. The transaction holds its connection for as long as `fn`
    * runs, so keep network calls out of it.
+   *
+   * It waits up to TX_MAX_WAIT_MS for a connection unless `maxWait` says
+   * otherwise.
    */
   $tx<T>(
     fn: (tx: TenantDb) => Promise<T>,
@@ -330,19 +335,47 @@ export function onOneSnapshot<T>(db: TenantDb, fn: (tx: TenantDb) => Promise<T>,
     : fn(db);
 }
 
+// How long a `$tx` waits for a pooled connection. Prisma's own default is two
+// seconds, while a plain read waits out the URL's pool_timeout (45 s): with
+// the pool busy, an edit or a report failed where a page beside it merely
+// queued. Ten seconds is what the writers that set it by hand already chose.
+const TX_MAX_WAIT_MS = 10_000;
+
+// How many scoped operations one WorkspaceDb runs at a time. Each one outside
+// `$tx` is its own transaction on its own pooled connection, so a page that
+// starts seventeen reads in a Promise.all asked for seventeen connections of a
+// pool of ten (docs/database.md), and every other company's requests queued
+// behind it. A request gets one WorkspaceDb (requireWorkspace is memoized, a
+// token's context is built once), so this is a cap per request: the rest of
+// its reads wait here, in order, not in the pool.
+const SCOPED_AT_ONCE = 4;
+
+// Set while a `$tx` callback runs, to the WorkspaceDb that opened it. The
+// transaction holds one of its WorkspaceDb's places for as long as it runs;
+// a call on the outer `db` from inside the callback (which the doc comment on
+// `$tx` forbids, and helpers still do by mistake) must not wait for a place of
+// its own, or enough of them at once would each hold a place and wait for one.
+const insideTx = new AsyncLocalStorage<object>();
+
 export function workspaceDb(workspaceId: string): WorkspaceDb {
   if (!workspaceId) throw new Error("workspaceDb: workspaceId is required");
+
+  const inTurn = atOnce(SCOPED_AT_ONCE);
+  const self = {};
+  const queued = <T>(job: () => Promise<T>): Promise<T> => (insideTx.getStore() === self ? job() : inTurn(job));
 
   const scoped = systemDb.$extends({
     query: {
       // Top-level $allOperations covers raw queries as well as model calls.
       async $allOperations({ args, query }) {
         await assertRlsInForce();
-        const [, result] = await systemDb.$transaction([
-          scopeTo(systemDb, workspaceId),
-          query(args),
-        ]);
-        return result;
+        return queued(async () => {
+          const [, result] = await systemDb.$transaction([
+            scopeTo(systemDb, workspaceId),
+            query(args),
+          ]);
+          return result;
+        });
       },
     },
     client: {
@@ -353,11 +386,17 @@ export function workspaceDb(workspaceId: string): WorkspaceDb {
       ): Promise<T> {
         await assertRlsInForce();
         // systemDb's own transaction client, so the hook above does not wrap
-        // each statement a second time.
-        return systemDb.$transaction(async (tx) => {
-          await scopeTo(tx, workspaceId);
-          return fn(tx);
-        }, options);
+        // each statement a second time: queries on `tx` take no place, the
+        // transaction as a whole takes one.
+        return queued(() =>
+          systemDb.$transaction(
+            async (tx) => {
+              await scopeTo(tx, workspaceId);
+              return insideTx.run(self, () => fn(tx));
+            },
+            { maxWait: TX_MAX_WAIT_MS, ...options }
+          )
+        );
       },
     },
   });
@@ -433,17 +472,21 @@ export async function rlsProblems(
   const missing = TENANT_TABLES.filter((t) => !rows.some((r) => r.relname === t));
   if (missing.length) problems.push(`tables not found: ${missing.join(", ")} (migrations not applied?)`);
 
-  // From the catalog, not the list above: a new table with a workspaceId
-  // column, missing from both lists, has no policy anyone checked for (R-M11).
+  // From the catalog, for every table with a workspaceId column but the global
+  // ones. A listed table is held to more than "RLS is on": a second policy on
+  // it that lets every row through (policies are OR-ed) would leave the switch
+  // on and the books open, so each policy's text must be the workspace rule.
   //
+  // A table missing from both lists has no policy anyone checked for (R-M11).
   // One that does have the policy is the next release's: its migration runs
   // before its code does, and for good if that code is rolled back. Refusing it
   // here took every company's books down the next time this release restarted.
   // So what counts is the isolation itself, read from the catalog: RLS on, and
   // every policy held to the current workspace. verify:rls still fails on a
   // table nobody listed (`unlisted`), which is where forgetting is caught.
-  const found = await client.$queryRaw<Array<{ relname: string; isolated: boolean }>>`
+  const withWorkspace = await client.$queryRaw<Array<{ relname: string; relrowsecurity: boolean; isolated: boolean }>>`
     SELECT c.relname,
+           c.relrowsecurity,
            c.relrowsecurity
              AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
              AND NOT EXISTS (
@@ -456,9 +499,16 @@ export async function rlsProblems(
     JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'workspaceId' AND NOT a.attisdropped
     WHERE c.relnamespace = current_schema()::regnamespace
       AND c.relkind IN ('r', 'p')
-      AND c.relname NOT IN (${Prisma.join([...TENANT_TABLES, ...GLOBAL_TABLES_WITH_WORKSPACE])})
+      AND c.relname NOT IN (${Prisma.join([...GLOBAL_TABLES_WITH_WORKSPACE])})
     ORDER BY c.relname
   `;
+  const listed = new Set<string>(TENANT_TABLES);
+  // With RLS off the table is already named above.
+  const loose = withWorkspace.filter((r) => listed.has(r.relname) && r.relrowsecurity && !r.isolated).map((r) => r.relname);
+  if (loose.length) {
+    problems.push(`${loose.join(", ")} ha${loose.length === 1 ? "s" : "ve"} no policy, or one that is not "workspaceId" = current_workspace_id()`);
+  }
+  const found = withWorkspace.filter((r) => !listed.has(r.relname));
   const unlisted = found.filter((r) => !r.isolated);
   if (unlisted.length) {
     problems.push(

@@ -6,6 +6,9 @@ import { keptByRegister } from "@/lib/ownEntries";
 import { bankOfAccount, categorySide, isFeedBank, MERCURY_CHECKING_CODE, pickBankLine, RAMP_CARD_CODE, UNCATEGORIZED_CODES } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
 import { learnFromRecategorization, type LearnResult } from "@/lib/categorize/rules";
+import { loadFounders } from "@/lib/categorize";
+import type { Knowledge } from "@/lib/categorize/decide";
+import { simplefinFeeds } from "@/lib/simplefinLinks";
 import { lockForEdit, validateJournalLines } from "@/lib/journal";
 import { correctionsOf, nextReclassN, reclassifiedLineId, reclassRef } from "@/lib/reclassify";
 import { formatUSD } from "@/lib/money";
@@ -66,19 +69,35 @@ export async function recategorizeLine(
   opts: { learn?: boolean } = {}
 ): Promise<(LearnResult & { ok: true; from?: string }) | { ok: false; error: string }> {
   try {
-    return await db.$tx((tx) => recategorizeLineIn(tx, db.workspaceId, lineId, accountId, opts));
+    // Read before the transaction opens: the founders come from the global
+    // tables on a pooled connection of their own (loadFounders).
+    const founders = opts.learn === false ? NO_FOUNDERS : await loadFounders(db.workspaceId);
+    return await db.$tx((tx) => recategorizeLineIn(tx, founders, lineId, accountId, opts), SWEEP_TX);
   } catch (e) {
     return fail(e);
   }
 }
 
-/** recategorizeLine inside the caller's transaction; throws Refused for what it refuses. */
+type Founders = Pick<Knowledge, "people" | "workspaceName">;
+const NO_FOUNDERS: Founders = { people: [] };
+
+// A pick that teaches a rule also sweeps the counterparty's uncategorised
+// backlog inside the same transaction (lib/categorize/rules.ts). After a big
+// first import that is thousands of rows, and Prisma's five seconds rolled the
+// pick back.
+const SWEEP_TX = { timeout: 30_000 };
+
+/**
+ * recategorizeLine inside the caller's transaction; throws Refused for what
+ * it refuses. `undoing`: the move puts a pick back, so a line going back to
+ * Uncategorized is undecided again, not held there by a person.
+ */
 async function recategorizeLineIn(
   tx: TenantDb,
-  workspaceId: string,
+  founders: Founders,
   lineId: string,
   accountId: string,
-  opts: { learn?: boolean }
+  opts: { learn?: boolean; undoing?: boolean }
 ): Promise<LearnResult & { ok: true; from?: string }> {
   await lockForEdit(tx, { lineIds: [lineId] });
   const [line, target] = await Promise.all([
@@ -106,7 +125,7 @@ async function recategorizeLineIn(
         },
       },
     }),
-    tx.account.findUnique({ where: { id: accountId }, select: { isArchived: true, code: true, name: true, type: true } }),
+    tx.account.findUnique({ where: { id: accountId }, select: { isArchived: true, code: true, name: true, type: true, currency: true } }),
   ]);
   if (!line) throw new Refused("Line not found.");
   if (!target) throw new Refused("Account not found.");
@@ -137,14 +156,18 @@ async function recategorizeLineIn(
   if (isLocked(line.journalEntry.date, lockedThrough)) throw new Refused(lockedMessage(lockedThrough!));
   if (line.accountId === accountId) return { ok: true as const, learned: false, siblingsFixed: 0, from: line.accountId };
 
-  await tx.journalLine.update({ where: { id: line.id }, data: { accountId } });
+  // A person who moves a line back to Uncategorized means it to wait there
+  // (for an accountant, say): the post-sync pass would otherwise file it again
+  // on the next sync (lib/categorize/recategorize.ts).
+  const keptUncategorized = UNCATEGORIZED_CODES.has(target.code) && !opts.undoing;
+  await tx.journalLine.update({ where: { id: line.id }, data: { accountId, keptUncategorized } });
   if (opts.learn === false) return { ok: true as const, learned: false, siblingsFixed: 0, from: line.accountId };
   const fromType = line.journalEntry.lines.find((l) => l.id === line.id)?.account.type;
-  const learned = await learnFromRecategorization(tx, { id: line.id, accountId }, txn, lockedThrough, workspaceId, fromType);
+  const learned = await learnFromRecategorization(tx, { id: line.id, accountId }, txn, lockedThrough, founders, fromType);
   return { ok: true as const, ...learned, from: line.accountId };
 }
 
-export type Categorized = LearnResult & { ok: true; from?: string; repeated?: boolean };
+type Categorized = LearnResult & { ok: true; from?: string; repeated?: boolean };
 
 /**
  * Says what a transaction was for, by its id: finds the category line of its
@@ -163,6 +186,7 @@ export async function categorizeTransaction(
   try {
     const before = await categorizedBefore(db, input);
     if (before) return before;
+    const founders = await loadFounders(db.workspaceId);
     return await db.$tx(async (tx) => {
       const txn = await tx.transaction.findUnique({
         where: { id: transactionId },
@@ -194,7 +218,7 @@ export async function categorizeTransaction(
             categoryLines.map((l) => `${l.id} (${l.account.code} ${l.account.name})`).join(", ")
         );
       }
-      const r = await recategorizeLineIn(tx, db.workspaceId, line.id, accountId, {});
+      const r = await recategorizeLineIn(tx, founders, line.id, accountId, {});
       if (clientReference) {
         await tx.apiCategorization.create({
           data: { reference: clientReference, transactionId, accountId, lineId: lineId ?? null, learned: r.learned, siblingsFixed: r.siblingsFixed },
@@ -202,7 +226,7 @@ export async function categorizeTransaction(
         });
       }
       return r;
-    });
+    }, SWEEP_TX);
   } catch (e) {
     // Two retries raced: the other one's committed, and this one rolled back.
     if (clientReference && e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
@@ -272,7 +296,10 @@ export async function undoRecategorization(
       // all are; lib/categorize/rules.ts), and only lines that aren't their
       // entry's bank side, of ordinary entries — not a transfer, a reversal or
       // a reversed entry, whose lines must keep netting (re-sweep #2, #3).
-      const ruleTarget = !!to && !isFeedBank(to, to.code === MERCURY_CHECKING_CODE ? await mercuryIsLive(tx) : true);
+      const ruleTarget =
+        !!to &&
+        !isFeedBank(to, to.code === MERCURY_CHECKING_CODE ? await mercuryIsLive(tx) : true) &&
+        !(to.type === "ASSET" && (await simplefinFeeds(tx, undo.to)));
       const asked = ruleTarget ? undo.swept.filter((l) => bucketIds.has(l.from)) : [];
       // The line and every swept one locked before any is read, in one go and
       // in lockForEdit's order: the write's own check alone let a reversal in
@@ -348,7 +375,7 @@ export async function undoRecategorization(
       // one a person has moved on since isn't (R-L50).
       const line = await tx.journalLine.findUnique({ where: { id: undo.lineId }, select: { accountId: true } });
       if (line?.accountId === undo.to) {
-        await recategorizeLineIn(tx, db.workspaceId, undo.lineId, undo.from, { learn: false });
+        await recategorizeLineIn(tx, NO_FOUNDERS, undo.lineId, undo.from, { learn: false, undoing: true });
         n++;
       }
       return n;
@@ -378,18 +405,29 @@ async function paysRampTwice(tx: TenantDb, targetCode: string, source: string): 
  * is `bankAccountId`, or null. Not the bank the money moved through: DR bank /
  * CR bank erases the row (sweep S3). Not a connected bank: its own feed books
  * its side, so filing one half there books the money twice — that is a
- * transfer, for Match transfer. Not the Ramp card while Ramp books its own
- * payments. One rule for a category pick, a split's parts and a twin merge
- * (R-H5, R-H6).
+ * transfer, for Match transfer. A connected bank is one of the feeds' own
+ * accounts while that feed is connected, or any account a SimpleFIN link
+ * points at — which can be any bank account on the chart, so its code says
+ * nothing. Not an account in another currency: the amount is US dollars, and
+ * the line would carry no native amount, so the account's own-currency balance
+ * drifts from the bank's (as lib/manual.ts refuses). Not the Ramp card while
+ * Ramp books its own payments. One rule for a category pick, a split's parts
+ * and a twin merge (R-H5, R-H6).
+ *
+ * `currency`, where the caller has read it; otherwise it is read here.
  */
 export async function otherSideProblem(
   tx: TenantDb,
-  target: { id: string; code: string; name: string; type: string; isArchived: boolean },
+  target: { id: string; code: string; name: string; type: string; isArchived: boolean; currency?: string | null },
   bankAccountId: string | undefined,
   source: string
 ): Promise<string | null> {
   if (target.isArchived) return `${target.code} ${target.name} is archived.`;
   if (bankAccountId === target.id) return "That's the account the money moved through. Pick what it was for.";
+  const connectedBank =
+    "That bank is connected, so its own feed books its side. Money between your own banks is a transfer — " +
+    "open the row and use Match transfer.";
+  if (target.type === "ASSET" && (await simplefinFeeds(tx, target.id))) return connectedBank;
   if (isFeedBank(target)) {
     const bank = bankOfAccount(target.code, target);
     const settings = await tx.workspaceSettings.findFirst({
@@ -400,12 +438,14 @@ export async function otherSideProblem(
       (bank === "meow" && !!settings?.meowApiKey) ||
       (bank === "mercury" && !!settings?.mercuryApiToken) ||
       (bank === "wise" && !!settings?.wiseApiToken);
-    if (connected) {
-      return (
-        "That bank is connected, so its own feed books its side. Money between your own banks is a transfer — " +
-        "open the row and use Match transfer."
-      );
-    }
+    if (connected) return connectedBank;
+  }
+  const currency =
+    target.currency !== undefined
+      ? target.currency
+      : (await tx.account.findUnique({ where: { id: target.id }, select: { currency: true } }))?.currency;
+  if ((currency || "USD").toUpperCase() !== "USD") {
+    return `${target.code} ${target.name} holds ${currency}, and this amount is in US dollars. Money between your own accounts is a transfer — open the row and use Match transfer.`;
   }
   return paysRampTwice(tx, target.code, source);
 }
@@ -733,7 +773,7 @@ export async function deleteEntry(db: WorkspaceDb, entryId: string): Promise<Res
   }
 }
 
-export type SplitInput = Array<{ accountId: string; amountCents: number }>;
+type SplitInput = Array<{ accountId: string; amountCents: number }>;
 
 /**
  * Re-books a transaction's category side (categorySide) across several
@@ -816,7 +856,7 @@ export async function splitTransactionIn(tx: TenantDb, transactionId: string, sp
   const ids = [...new Set(splits.map((s) => s.accountId))];
   const accounts = await tx.account.findMany({
     where: { id: { in: ids } },
-    select: { id: true, code: true, name: true, type: true, isArchived: true },
+    select: { id: true, code: true, name: true, type: true, isArchived: true, currency: true },
   });
   if (accounts.length !== ids.length) throw new Refused("One or more split accounts not found.");
   for (const a of accounts) {

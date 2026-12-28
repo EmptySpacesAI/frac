@@ -1,8 +1,8 @@
 "use client";
 
-import { BookCheck, Trash2, Undo2 } from "lucide-react";
+import { BookCheck, Undo2 } from "lucide-react";
 import ConfirmButton from "@/components/ConfirmButton";
-import { bookMileage, removeTrip, undoBooking } from "./actions";
+import { bookMileage, undoBooking } from "./actions";
 
 export function BookMileageButton({ workspaceId, year, amount, account }: { workspaceId: string; year: number; amount: string; account: string }) {
   return (
@@ -34,22 +34,6 @@ export function UndoBookingButton({ entryId, month }: { entryId: string; month: 
       <Undo2 />
       Undo
       <span className="sr-only"> the booking for {month}</span>
-    </ConfirmButton>
-  );
-}
-
-export function RemoveTripButton({ id, label }: { id: string; label: string }) {
-  return (
-    <ConfirmButton
-      variant="ghost"
-      size="icon-sm"
-      className="text-muted-foreground"
-      aria-label={`Remove the trip ${label}`}
-      action={() => removeTrip(id)}
-      done="Trip removed."
-      confirm={{ title: "Remove this trip?", description: label, yes: "Remove trip", no: "Keep it", destructive: true }}
-    >
-      <Trash2 />
     </ConfirmButton>
   );
 }

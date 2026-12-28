@@ -1,6 +1,6 @@
 // Replays a workspace's bank feeds through the current booking rules.
 // Operator tool, not a button — docs/banks.md → "Transfers between two of our own banks".
-//   pnpm tsx scripts/rebuild.ts <slug>
+//   pnpm tsx scripts/rebuild.ts <slug> [--yes]   (--yes: anywhere but a local database)
 import { rebuildJournalEntries } from "../lib/rebuild";
 import { finishSync, withSyncLock } from "../lib/syncWorkspace";
 import { workspaceFromArgs } from "./lib";

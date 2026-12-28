@@ -13,13 +13,13 @@ import {
   UNCATEGORIZED_CODE as UNCATEGORIZED_EXPENSE_CODE,
   UNCATEGORIZED_INCOME_CODE,
 } from "@/lib/accounts";
-import { containsPhrase, merchantKey, normalizeText, searchText } from "./normalize";
+import { containsPhrase, normalizeText, ruleKeysOf, searchText } from "./normalize";
 import { INFLOW_VENDORS, VENDORS } from "./vendors";
 
 export type Direction = "IN" | "OUT";
 
 export { UNCATEGORIZED_EXPENSE_CODE, UNCATEGORIZED_INCOME_CODE };
-export const FOUNDER_COMPENSATION_CODE = "5210";
+const FOUNDER_COMPENSATION_CODE = "5210";
 export { DUE_TO_FOUNDERS_CODE };
 
 export type Knowledge = {
@@ -78,13 +78,17 @@ export function ownerDecidedCodes(ownerCodes?: { in: string; out: string }): str
   return [...new Set([...ownerLogicCodes(ownerCodes), FOUNDER_COMPENSATION_CODE])];
 }
 
-export type Decision =
+type Decision =
   | { via: "rule"; accountId: string }
   | { via: "person" | "vendor" | "fallback"; code: string };
 
-function ruleKey(direction: Direction, description: string): string | null {
-  const key = merchantKey(description);
-  return key ? `${direction}:${key}` : null;
+/** The rule a description falls under, as `Knowledge.rules` keys it and with its account; today's key before the earlier one (ruleKeysOf). */
+function ruleFor(direction: Direction, description: string, knowledge: Knowledge): { key: string; accountId: string } | undefined {
+  for (const key of ruleKeysOf(description)) {
+    const accountId = knowledge.rules.get(`${direction}:${key}`);
+    if (accountId) return { key, accountId };
+  }
+  return undefined;
 }
 
 // A name is matched when every word of it appears in the description — so
@@ -189,8 +193,7 @@ function learnedRule(
   input: { description: string; direction: Direction },
   knowledge: Knowledge
 ): string | undefined {
-  const key = ruleKey(input.direction, input.description);
-  const learned = key ? knowledge.rules.get(key) : undefined;
+  const learned = ruleFor(input.direction, input.description, knowledge)?.accountId;
   if (!learned || !knowledge.founderAccountIds?.has(learned)) return learned;
   return matchesPerson(searchText(input.description), namesFor(knowledge)) ? undefined : learned;
 }
@@ -242,7 +245,7 @@ export function decide(
  * Either direction's reasoning counts, since a refund is booked the way its
  * purchase was.
  */
-export type Reason =
+type Reason =
   | { via: "rule"; detail: string }
   | { via: "person"; detail: string }
   | { via: "vendor"; detail: string }
@@ -265,8 +268,8 @@ export function explain(
   const text = searchText(input.description);
   const directions: Direction[] = input.direction === "OUT" ? ["OUT", "IN"] : ["IN", "OUT"];
   for (const direction of directions) {
-    const key = ruleKey(direction, input.description);
-    if (key && knowledge.rules.get(key) === current.accountId) return { via: "rule", detail: key.slice(direction.length + 1) };
+    const rule = ruleFor(direction, input.description, knowledge);
+    if (rule?.accountId === current.accountId) return { via: "rule", detail: rule.key };
   }
   if (CARD_PAYMENT_CODES.has(current.code)) return { via: "card" };
   const person = personIn(text, namesFor(knowledge));

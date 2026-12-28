@@ -15,7 +15,7 @@ export function aiClient(): Anthropic {
 
 const NOT_CONFIGURED = "AI isn't set up on this server.";
 
-export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
 /**
  * When the model's safety checks decline a request that is only bookkeeping,
@@ -24,7 +24,7 @@ export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
  * take it are sent it.
  */
 export function fallbackFor(model: string): { betas: string[]; fallbacks: "default" } | Record<string, never> {
-  return /^claude-(opus-5|sonnet-5-5|fable-5)/.test(model) ? { betas: [FALLBACK_BETA], fallbacks: "default" } : {};
+  return /^claude-(opus-5|sonnet-5-[56]|fable-5)/.test(model) ? { betas: [FALLBACK_BETA], fallbacks: "default" } : {};
 }
 
 /**

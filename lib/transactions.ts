@@ -36,7 +36,7 @@ export function needsReview(lockedThrough: Date | null): Prisma.TransactionWhere
   };
 }
 
-export type TransactionFilter = {
+type TransactionFilter = {
   from: Date;
   to: Date;
   /** Text in the description or the entry's memo. */

@@ -28,8 +28,9 @@ import {
   profitAndLossByMonth,
   paymentsByPayee,
   trialBalance,
+  CASH_FLOW_LABEL,
+  CASH_FLOW_SECTIONS,
   RETAINED_EARNINGS_CODE,
-  type CashFlowSection,
 } from "@/lib/reports";
 
 // The books, as CSV. This is how they leave the building: to the CPA filing
@@ -106,36 +107,106 @@ export function isExportReport(s: string): s is ExportReport {
 // (EXPORT_SNAPSHOT_MS) and its CSV text in memory, and anyone who can see the
 // books can start one, a viewer too: ten at once of a long ledger took every
 // connection in the pool, from every company. The app is one process, so a
-// count here is enough: one export per company at a time, EXPORTS_AT_ONCE in
-// all. A slot nobody gave back within EXPORT_SLOT_MAX_MS belongs to a
-// download that never finished, and is let go rather than held forever.
+// count here is enough: one export per company and per person at a time,
+// EXPORTS_AT_ONCE in all. Per person as well, or one account with three
+// companies holds every slot there is. A slot nobody gave back within
+// EXPORT_SLOT_MAX_MS belongs to a download that never finished, and is let go
+// rather than held forever.
 const EXPORTS_AT_ONCE = 3;
 const EXPORT_SLOT_MAX_MS = 15 * 60_000;
-const exporting = new Map<string, { since: number }>();
+type ExportSlot = { since: number; workspaceId: string; userId: string | null };
+const exporting = new Set<ExportSlot>();
 
 /**
  * A slot for one export of this company's books — give it back with
  * `release` once the download has finished or failed — or the sentence to
- * answer with (a 429) when there's none.
+ * answer with (a 429) when there's none. `userId`: who asked, when a person did.
  */
 export function claimExport(
-  workspaceId: string,
+  who: string | { workspaceId: string; userId: string },
   now = Date.now()
 ): { ok: true; release: () => void } | { ok: false; error: string } {
-  for (const [id, slot] of exporting) if (now - slot.since > EXPORT_SLOT_MAX_MS) exporting.delete(id);
-  if (exporting.has(workspaceId)) {
+  const { workspaceId, userId } = typeof who === "string" ? { workspaceId: who, userId: null } : who;
+  for (const slot of exporting) if (now - slot.since > EXPORT_SLOT_MAX_MS) exporting.delete(slot);
+  const running = [...exporting];
+  if (running.some((s) => s.workspaceId === workspaceId)) {
     return { ok: false, error: "An export of these books is already running. Try again once it has downloaded." };
   }
-  if (exporting.size >= EXPORTS_AT_ONCE) return { ok: false, error: "Too many exports are running right now. Try again in a minute." };
-  const slot = { since: now };
-  exporting.set(workspaceId, slot);
-  return {
-    ok: true,
-    // Only its own: a slot let go as stale may be another export's by now.
-    release: () => {
-      if (exporting.get(workspaceId) === slot) exporting.delete(workspaceId);
-    },
+  if (userId !== null && running.some((s) => s.userId === userId)) {
+    return { ok: false, error: "You have an export running already. Try again once it has downloaded." };
+  }
+  if (running.length >= EXPORTS_AT_ONCE) return { ok: false, error: "Too many exports are running right now. Try again in a minute." };
+  const slot: ExportSlot = { since: now, workspaceId, userId };
+  exporting.add(slot);
+  // Only its own: one let go as stale is no longer in the set, and another export's may be.
+  return { ok: true, release: () => void exporting.delete(slot) };
+}
+
+// A reader that takes nothing for this long while its export holds a slot is
+// dropped: reading a few bytes a minute kept a slot, and the CSV text waiting
+// behind it, for as long as the slot lasts. A minute is the load balancer's
+// own patience with a silent connection.
+const EXPORT_IDLE_MS = 60_000;
+// Handed over this much at a time, so "took nothing" is measured against a
+// piece any working connection clears in well under the minute, not against a
+// whole ledger enqueued at once.
+const EXPORT_PIECE_BYTES = 64 * 1024;
+
+/**
+ * A streamed download's body. `next` gives the next bytes, or null at the end;
+ * `stop` ends the source early and gives back what it holds, and is called
+ * once, when the reader cancels, when `next` throws, or when the reader goes
+ * quiet for `idleMs` while `rationed()` says a slot is still held.
+ */
+export function exportStream(
+  source: { next: () => Promise<Uint8Array[] | null>; stop: () => Promise<void>; rationed: () => boolean },
+  idleMs = EXPORT_IDLE_MS,
+  pieceBytes = EXPORT_PIECE_BYTES
+): ReadableStream<Uint8Array> {
+  const pending: Uint8Array[] = [];
+  let idle: ReturnType<typeof setTimeout> | null = null;
+  let over = false;
+  const end = async () => {
+    over = true;
+    pending.length = 0;
+    if (idle) clearTimeout(idle);
+    await source.stop();
   };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (idle) clearTimeout(idle);
+      try {
+        while (pending.length === 0) {
+          const more = await source.next();
+          if (over) return;
+          if (more === null) {
+            over = true;
+            return controller.close();
+          }
+          for (const part of more) for (let at = 0; at < part.length; at += pieceBytes) pending.push(part.subarray(at, at + pieceBytes));
+        }
+        const piece = pending.shift();
+        if (piece) controller.enqueue(piece);
+        if (source.rationed()) {
+          idle = setTimeout(() => {
+            controller.error(new Error("The download stopped being read."));
+            void end().catch((e) => console.error("[export] ending an abandoned download:", e));
+          }, idleMs);
+          // A timer, not a reason to keep the process alive.
+          idle.unref?.();
+        }
+      } catch (e) {
+        if (over) return;
+        console.error("[export]", e);
+        await end().catch(() => undefined);
+        controller.error(e);
+      }
+    },
+    // The download was abandoned: the slot goes back once the source has ended.
+    async cancel() {
+      if (!over) await end();
+    },
+  });
 }
 
 type Cell = string | number | null | undefined;
@@ -161,7 +232,7 @@ export function toCsv(rows: Cell[][]): string {
   return rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
 }
 
-export type ExportFile = { filename: string; csv: string };
+type ExportFile = { filename: string; csv: string };
 
 function name(slug: string, report: string, suffix: string): string {
   return `${slug}-${report}-${suffix}.csv`;
@@ -305,9 +376,15 @@ async function exportPayees(db: TenantDb, slug: string, from: Date, to: Date): P
   const threshold = from.getFullYear() === to.getFullYear() ? form1099Threshold(to.getFullYear()).cents : null;
   const rows: Cell[][] = [["Payee", "Example description", "Accounts", "Payments", "Total"]];
   if (threshold !== null) rows[0].push(`$${(threshold / 100).toLocaleString("en-US")} or more`);
+  // Part of the total that was billed and not paid the day it was booked
+  // (PayeeTotal.billedCents). A 1099 counts what was paid in the year, so such
+  // a total can't say "yes" on its own: the 1099s page works those out by hand,
+  // and this says to.
+  rows[0].push("Billed, not paid that day");
   for (const p of r) {
     const row: Cell[] = [p.payee, p.example, p.codes.join(" "), p.payments, dollars(p.totalCents)];
-    if (threshold !== null) row.push(p.totalCents >= threshold ? "yes" : "");
+    if (threshold !== null) row.push(p.billedCents !== 0 ? "check" : p.totalCents >= threshold ? "yes" : "");
+    row.push(p.billedCents !== 0 ? dollars(p.billedCents) : "");
     rows.push(row);
   }
   return { filename: name(slug, "payments-by-payee", `${toInputDate(from)}-to-${toInputDate(to)}`), csv: toCsv(rows) };
@@ -574,19 +651,13 @@ export function streamedReport(
   return null;
 }
 
-const SECTION_LABEL: Record<CashFlowSection, string> = {
-  operating: "Operating activities",
-  investing: "Investing activities",
-  financing: "Financing activities",
-};
-
 async function exportCashFlow(db: TenantDb, slug: string, from: Date, to: Date): Promise<ExportFile> {
   const r = await cashFlow(db, from, to);
   const rows: Cell[][] = [["Section", "Code", "Account", "Amount"]];
   rows.push(["", "", "Opening cash", dollars(r.openingCash)]);
-  for (const s of ["operating", "investing", "financing"] as CashFlowSection[]) {
-    for (const b of r.rows[s]) rows.push([SECTION_LABEL[s], b.code, b.name, dollars(b.amountCents)]);
-    rows.push([SECTION_LABEL[s], "", `Net ${s}`, dollars(r.totals[s])]);
+  for (const s of CASH_FLOW_SECTIONS) {
+    for (const b of r.rows[s]) rows.push([CASH_FLOW_LABEL[s], b.code, b.name, dollars(b.amountCents)]);
+    rows.push([CASH_FLOW_LABEL[s], "", `Net ${s}`, dollars(r.totals[s])]);
   }
   rows.push(["", "", "Net change in cash", dollars(r.netChange)]);
   rows.push(["", "", "Closing cash", dollars(r.closingCash)]);
@@ -756,7 +827,7 @@ export async function documentRegisters(db: TenantDb, slug: string, range: { fro
  * decides what a comparison sets them beside (lib/compare.ts). `basis` is for
  * the P&L, balance sheet and trial balance; the rest are the cash books whatever it says.
  */
-export type ExportRange = { from: Date; to: Date; presetId?: PresetId | null; basis?: Basis };
+type ExportRange = { from: Date; to: Date; presetId?: PresetId | null; basis?: Basis };
 
 export async function exportReport(
   db: TenantDb,

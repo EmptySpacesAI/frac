@@ -217,8 +217,8 @@ export async function accountsFor(
   if (intoId && !all.some((a) => a.id === intoId && a.type === wants[main].type && !a.isArchived)) {
     return { ok: false, error: `The account picked for ${main} isn't ${main === "sales" ? "an income" : "an expense"} account on your chart. Pick another.` };
   }
-  const use = (slot: Slot, a: Existing, taxLine: string | null = null) =>
-    out.set(slot, { slot, id: a.id, code: a.code, name: a.name, type: a.type as AccountType, description: "", taxLine });
+  const use = (slot: Slot, a: Existing) =>
+    out.set(slot, { slot, id: a.id, code: a.code, name: a.name, type: a.type as AccountType, description: "", taxLine: null });
 
   // The accounts this tool's entries used before, so that a second import doesn't
   // split what is owed or paid over two. Told by what their lines say.

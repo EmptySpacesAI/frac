@@ -115,8 +115,16 @@ export default function OpeningBalanceButton({
           <FieldGroup className="gap-4">
             <Field>
               <FieldLabel htmlFor={`${id}-date`}>Statement date</FieldLabel>
-              <DatePicker id={`${id}-date`} value={date} onChange={setDate} aria-label="Statement date" />
-              {tried && !date && <FieldError>Pick the statement&rsquo;s date.</FieldError>}
+              <DatePicker
+                id={`${id}-date`}
+                value={date}
+                onChange={setDate}
+                // A button can't carry aria-required, so its name says it.
+                aria-label="Statement date (required)"
+                aria-invalid={tried && !date}
+                aria-describedby={tried && !date ? `${id}-date-error` : undefined}
+              />
+              {tried && !date && <FieldError id={`${id}-date-error`}>Pick the statement&rsquo;s date.</FieldError>}
             </Field>
             <Field>
               <FieldLabel htmlFor={`${id}-balance`}>Balance that day</FieldLabel>

@@ -12,6 +12,7 @@ import { resolveUserId, WORKSPACE_COOKIE } from "@/lib/auth/workspace";
 import { originFromHeaders } from "@/lib/auth/constants";
 import { isKnownAppScheme, opensWithoutAsking, parseAuthorizeRequest } from "@/lib/oauth";
 import { BRAND } from "@/lib/brand";
+import { mayEdit, type Role } from "@/lib/roles";
 import ConsentForm from "./ConsentForm";
 
 export const dynamic = "force-dynamic";
@@ -70,7 +71,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: SP
     orderBy: { workspace: { name: "asc" } },
   });
   // The role, so a viewer isn't offered write access it won't get (R-L20).
-  const companies = memberships.map((m) => ({ ...m.workspace, viewOnly: m.role === "VIEWER" }));
+  const companies = memberships.map((m) => ({ ...m.workspace, viewOnly: !mayEdit(m.role as Role) }));
   if (companies.length === 0) {
     return (
       <Shell email={session.email} returnTo={`/oauth/authorize?${query.toString()}`}>
@@ -142,7 +143,8 @@ function Shell({ email, returnTo, children }: { email?: string; returnTo?: strin
         {children}
         {email && (
           <CardFooter className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span className="truncate">Signed in as {email}</span>
+            {/* Wrapped, not cut short: which account this is decides whether to allow. */}
+            <span className="min-w-0 break-all">Signed in as {email}</span>
             {/* The wrong account, from the page itself: sign out and come back
                 here to sign in as the right one (A2-18). */}
             {returnTo && (
@@ -163,12 +165,20 @@ function Shell({ email, returnTo, children }: { email?: string; returnTo?: strin
 
 function problem(message: string) {
   return (
-    <CardContent>
-      <Alert variant="destructive">
-        <CircleAlert />
-        <AlertDescription>{message}</AlertDescription>
-      </Alert>
-    </CardContent>
+    <>
+      {/* A heading like the page's other states have, for someone moving by headings. */}
+      <CardHeader>
+        <CardTitle className="text-lg">
+          <h1>This app can&rsquo;t connect</h1>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Alert variant="destructive">
+          <CircleAlert />
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+      </CardContent>
+    </>
   );
 }
 

@@ -42,6 +42,8 @@ export default function ConsentForm({
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState<{ allowed: boolean; navigating: boolean } | null>(null);
   const [pending, start] = useTransition();
+  // Which button is working, so its label can say so.
+  const [pressed, setPressed] = useState<"allow" | "deny" | null>(null);
   const sentRef = useRef<HTMLDivElement>(null);
   // A viewer's assistant only reads, whichever box is ticked (S88), so write
   // isn't offered (R-L20).
@@ -57,6 +59,7 @@ export default function ConsentForm({
     // aria-disabled rather than disabled, so the pressed button keeps focus (R-M60).
     if (pending) return;
     setError(null);
+    setPressed(allow ? "allow" : "deny");
     start(async () => {
       // Quiet: the error shows above the buttons, not in a toast too (R-L94).
       const r = await runAction(() => decide(query, { allow, workspaceId, access: granted }), { quiet: true });
@@ -73,7 +76,8 @@ export default function ConsentForm({
       <Alert ref={sentRef} tabIndex={-1} className="outline-none">
         <CircleCheck />
         <AlertDescription>
-          {sent.allowed ? "Connected. " : "Not connected. "}
+          {/* "Allowed", not "Connected": the app has a code, and has yet to swap it for its access. */}
+          {sent.allowed ? "Allowed. " : "Not connected. "}
           {sent.navigating
             ? `Taking you back to ${destination} — if nothing happens, return to the app and close this tab.`
             : "Return to the app and close this tab."}
@@ -130,7 +134,7 @@ export default function ConsentForm({
                 key={a.value}
                 className={cn(
                   "flex items-start gap-3 rounded-md border p-3 text-sm transition-colors",
-                  off ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                  off ? "cursor-not-allowed" : "cursor-pointer",
                   granted === a.value ? "border-primary bg-primary/5" : !off && "hover:bg-muted/50"
                 )}
               >
@@ -141,10 +145,11 @@ export default function ConsentForm({
                   checked={granted === a.value}
                   disabled={off}
                   onChange={() => setAccess(a.value)}
-                  className="mt-0.5 accent-primary"
+                  className={cn("mt-0.5 accent-primary", off && "opacity-60")}
                 />
                 <span>
-                  <span className="font-medium">{a.label}</span>
+                  {/* Only the choice that is off is dimmed: why it is off is information, and stays at full contrast. */}
+                  <span className={cn("font-medium", off && "opacity-60")}>{a.label}</span>
                   <span className="block text-muted-foreground">
                     {off ? "You can view this company's books only, so its assistant can only read." : a.detail}
                   </span>
@@ -157,11 +162,12 @@ export default function ConsentForm({
 
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={() => submit(false)} aria-disabled={pending}>
-          Deny
+          {pending && pressed === "deny" && <Spinner />}
+          {pending && pressed === "deny" ? "Denying…" : "Deny"}
         </Button>
         <Button type="button" onClick={() => submit(true)} aria-disabled={pending}>
-          {pending && <Spinner />}
-          Allow
+          {pending && pressed === "allow" && <Spinner />}
+          {pending && pressed === "allow" ? "Allowing…" : "Allow"}
         </Button>
       </div>
     </div>

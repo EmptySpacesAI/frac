@@ -8,30 +8,28 @@
 //   BOOKS_DATA_KEY=… pnpm tsx scripts/encryptSecrets.ts
 import { systemDb, workspaceDb } from "../lib/db";
 import { dataKey } from "../lib/crypto";
-import { updateWorkspaceSettings, workspaceSettings } from "../lib/settings";
+import { SECRET_FIELDS, updateWorkspaceSettings, workspaceSettings, type SecretField } from "../lib/settings";
 
 (async () => {
   if (!dataKey()) {
     console.error("BOOKS_DATA_KEY is not set; nothing to encrypt with.");
     process.exit(2);
   }
-  const workspaces = await systemDb.workspace.findMany({ select: { id: true, slug: true } });
+  const workspaces = await systemDb.workspace.findMany({ select: { id: true } });
   let rewritten = 0;
   for (const w of workspaces) {
     const db = workspaceDb(w.id);
     const s = await workspaceSettings(db);
-    const patch = {
-      ...(s.brexUserToken ? { brexUserToken: s.brexUserToken } : {}),
-      ...(s.meowApiKey ? { meowApiKey: s.meowApiKey } : {}),
-      ...(s.wiseApiToken ? { wiseApiToken: s.wiseApiToken } : {}),
-      ...(s.rampClientSecret ? { rampClientSecret: s.rampClientSecret } : {}),
-      ...(s.mercuryApiToken ? { mercuryApiToken: s.mercuryApiToken } : {}),
-      ...(s.simplefinAccessUrl ? { simplefinAccessUrl: s.simplefinAccessUrl } : {}),
-    };
+    const patch: Partial<Record<SecretField, string>> = {};
+    for (const f of SECRET_FIELDS) {
+      const value = s[f];
+      if (value) patch[f] = value;
+    }
     if (Object.keys(patch).length === 0) continue;
     await updateWorkspaceSettings(db, patch);
     rewritten++;
-    console.log(`${w.slug}: ${Object.keys(patch).join(", ")} re-encrypted`);
+    // By id: a slug is a company's name, and this runs where logs are kept (prisma/seed.ts says the same).
+    console.log(`${w.id}: ${Object.keys(patch).join(", ")} re-encrypted`);
   }
   console.log(`${rewritten} workspace(s) rewritten.`);
   await systemDb.$disconnect();

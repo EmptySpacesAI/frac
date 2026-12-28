@@ -7,7 +7,7 @@
  *
  * Run: pnpm run verify:recurring
  */
-import "dotenv/config";
+import { local } from "./kit";
 import { canBeMonthEnd, carriedOver, handled, nextAfter, occurrence, outstanding, scheduleLabel, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
 import { toInputDate } from "@/lib/period";
 
@@ -59,11 +59,21 @@ function pure() {
   const until = (before: Schedule & Progress, after: Schedule) => toInputDate(carriedOver(before, after)!);
   check("moved to later in a month already booked, it isn't due again that month", until(booked, every("MONTHLY", "2026-03-05")) === "2026-12-05" && until(every("MONTHLY", "2026-11-30", { handledThrough: on("2026-12-30") }), every("MONTHLY", "2026-11-30", { monthEnd: true })) === "2026-12-31");
   check("…nor is anything passed over when it isn't moved, moves earlier, or is as often no more", until(booked, booked) === "2026-12-01" && until(booked, every("MONTHLY", "2027-01-05")) === "2026-12-01" && until(every("MONTHLY", "2026-03-15", { handledThrough: on("2026-11-15") }), booked) === "2026-11-15" && until(booked, every("WEEKLY", "2026-12-03")) === "2026-12-01");
+  // Every three months or every year, a month is not the measure: the next
+  // was due a quarter, or a year, on from the one booked.
+  const quarter = every("QUARTERLY", "2026-01-01", { handledThrough: on("2026-01-01") });
+  check(
+    "a quarterly one moved a month on isn't due again inside the quarter it is booked for",
+    until(quarter, every("QUARTERLY", "2026-02-01")) === "2026-02-01" && days(outstanding({ ...every("QUARTERLY", "2026-02-01"), handledThrough: carriedOver(quarter, every("QUARTERLY", "2026-02-01")) }, on("2026-05-01"))) === "2026-05-01"
+  );
+  check(
+    "…while one moved past that quarter, or a yearly one past its year, is due when it comes",
+    until(quarter, every("QUARTERLY", "2026-04-15")) === "2026-01-01" && until(every("YEARLY", "2026-03-01", { handledThrough: on("2026-03-01") }), every("YEARLY", "2026-06-01")) === "2026-06-01" && until(every("YEARLY", "2026-03-01", { handledThrough: on("2026-03-01") }), every("YEARLY", "2027-03-15")) === "2026-03-01"
+  );
   const long = outstanding(every("WEEKLY", "2000-01-03"), on("2026-12-21"));
   check("twenty-six years of weeks are counted", long.length === 1_408 && toInputDate(long[long.length - 1]) === "2026-12-21", `${long.length}`);
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-recurring-verify";
 const OWNER = "zz-recurring-verify@example.invalid";
 
@@ -322,7 +332,7 @@ async function withDatabase() {
     const { booksBySchedule } = await import("@/lib/syncWorkspace");
     const { saveAsset } = await import("@/lib/assets");
     const idle = await booksBySchedule(elsewhere);
-    const van = await saveAsset(elsewhere, { name: "Van", kind: "VEHICLE", costCents: 24_000_00, salvageCents: 0, purchasedOn: on("2026-01-01"), inServiceOn: on("2026-01-01"), method: "STRAIGHT_LINE", lifeMonths: 60, assetAccountId: null, accumulatedAccountId: null, expenseAccountId: null } as never, undefined, at("2026-02-15"));
+    const van = await saveAsset(elsewhere, { name: "Van", kind: "VEHICLE", costCents: 24_000_00, salvageCents: 0, inServiceOn: on("2026-01-01"), method: "STRAIGHT_LINE", lifeMonths: 60, openingDepreciationCents: 0, depreciateFrom: null, assetAccountId: null, accumulatedAccountId: null, expenseAccountId: null }, undefined, at("2026-02-15"));
     check("a company with no bank is on the schedule for what is recurring, or for an asset losing value", !idle && van.ok && (await booksBySchedule(elsewhere)) && (await booksBySchedule(db)), { idle, van });
     const ranAlone = await syncAllProviders(elsewhere);
     check("…and its depreciation is booked there", ranAlone.ran.length === 0 && ranAlone.finishError === undefined && (await elsewhere.journalEntry.count({ where: { clientReference: { startsWith: "dep:" } } })) > 1, ranAlone);

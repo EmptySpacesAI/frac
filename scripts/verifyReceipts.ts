@@ -6,6 +6,7 @@
 //
 // The ranking is pure and runs in CI's `check`. The rest needs a local
 // database (CI's db-check has one); companies are deleted afterwards.
+import { local } from "./kit";
 import { readUpload } from "@/lib/documents";
 import { rankMatches } from "@/lib/receipts";
 import { account, ago, bankRow, checker, on } from "./documentsKit";
@@ -51,7 +52,6 @@ function pure() {
   check("with no amount, the nearest day first", order([row("far", 14, -5_00), row("near", 9, -7_00)], { amountCents: null, date: day(10) }) === "near far");
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUGS = ["zz-receipts-a", "zz-receipts-b"];
 const OWNER = "zz-receipts-verify@example.invalid";
 
@@ -143,7 +143,11 @@ async function withDatabase() {
 
     console.log("\n— the company's 2 GB —");
     const big = await kept("big");
-    await db.receipt.update({ where: { id: big }, data: { sizeBytes: 2 * 1024 * 1024 * 1024 - 1 }, select: { id: true } });
+    // No one file is over 10 MB (the table's own check), so the 2 GB is made of many: 204 at the limit and this one a byte short of it.
+    const { id: _id, sha256, ...row } = await db.receipt.findUniqueOrThrow({ where: { id: big } });
+    const TEN_MB = 10 * 1024 * 1024;
+    await db.receipt.update({ where: { id: big }, data: { sizeBytes: TEN_MB - 1 }, select: { id: true } });
+    await db.receipt.createMany({ data: Array.from({ length: 204 }, (_, n) => ({ ...row, sizeBytes: TEN_MB, sha256: `${sha256.slice(0, 56)}${String(n).padStart(8, "0")}` })) });
     refused("counts what is waiting, for another receipt", await keep("one more"), /2 GB/);
     refused("…and for a file on a transaction", await attachDocument(db, { transactionId: charge, filename: "a.jpg", bytes: photo("one more"), uploadedByUserId: null }), /2 GB/);
 

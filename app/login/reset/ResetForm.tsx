@@ -9,7 +9,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, withNext } from "@/lib/auth/constants";
-import { authClient, authErrorMessage } from "../authClient";
+import { answered, authClient, authErrorMessage } from "../authClient";
 
 const MESSAGES: Record<string, string> = {
   INVALID_TOKEN: "This link has expired or was already used.",
@@ -29,7 +29,7 @@ export default function ResetForm({ token, next }: { token: string; next: string
     const newPassword = String(new FormData(e.currentTarget).get("password") ?? "");
     setPending(true);
     setError(null);
-    const { error } = await authClient.resetPassword({ newPassword, token });
+    const { error } = await answered(() => authClient.resetPassword({ newPassword, token }));
     if (error) {
       setPending(false);
       setSpent(error.code === "INVALID_TOKEN");
@@ -72,7 +72,7 @@ export default function ResetForm({ token, next }: { token: string; next: string
         )}
         <Button type="submit" size="lg" className="w-full" aria-disabled={pending}>
           {pending && <Spinner />}
-          Set password
+          {pending ? "Setting your password…" : "Set password"}
         </Button>
       </FieldGroup>
     </form>

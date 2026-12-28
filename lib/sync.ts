@@ -13,7 +13,8 @@ import { bookFeedTransaction, bookFeedTransactions, type FeedBooking } from "@/l
 import { merchantKey } from "@/lib/categorize/normalize";
 import { HAS_ATTACHED, moveAttached } from "@/lib/documents";
 import { moveLabels } from "@/lib/labels";
-import { bankDay } from "@/lib/period";
+import { bankDay, DAY_MS } from "@/lib/period";
+import { PAST_PULL_CAP } from "@/lib/http";
 import { companyTimeZone } from "@/lib/settings";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
 import { companyToday } from "@/lib/companyClock";
@@ -62,7 +63,33 @@ export type ReportedBalance = { accountId: string; cents: number; currency: stri
 export type SyncOptions = {
   /** Pull rows from this instant on; omitted means the whole history. */
   since?: Date;
+  /**
+   * Whether the credential this sync was started with is still the saved one
+   * (lib/syncWorkspace.ts builds it). Left out by a caller that has none saved
+   * to compare with: a script, a test.
+   */
+  current?: () => Promise<boolean>;
 };
+
+/**
+ * Whether the credential a sync was started with has been replaced or removed
+ * since. Every feed asks just before it books, and says so and holds its
+ * cursor when it has: a pull runs for minutes on a first import, and an owner
+ * who pasted another company's token and disconnected on noticing must not
+ * find that company's history booked into these books all the same. A read
+ * that fails counts as changed: nothing books on a credential nobody can vouch for.
+ */
+export async function credentialChanged(
+  opts: SyncOptions,
+  res: { errors: string[]; fetchedThrough: Date | null },
+  credential: string
+): Promise<boolean> {
+  if (!opts.current) return false;
+  if (await opts.current().catch(() => false)) return false;
+  res.errors.push(`The ${credential} changed while this sync ran; nothing was booked from it.`);
+  res.fetchedThrough = null;
+  return true;
+}
 
 export type BrexCtx = {
   brexCard: string;
@@ -111,7 +138,7 @@ async function loadContext(db: WorkspaceDb): Promise<BrexCtx> {
 // and as a card statement lists it — the deduction date on a cash basis —
 // so a charge made on Dec 30 that posts on Jan 2 stays in December instead of
 // leaving the closed year when it settles (sweep S29).
-function dateOf(t: { id: string; posted_at_date?: string; initiated_at_date?: string }, prefer: "posted" | "initiated" = "posted"): Date {
+function dateOf(t: { id: string; posted_at_date?: string | null; initiated_at_date?: string | null }, prefer: "posted" | "initiated" = "posted"): Date {
   const s = prefer === "initiated" ? t.initiated_at_date || t.posted_at_date : t.posted_at_date || t.initiated_at_date;
   if (!s) throw new Refused(`${t.id}: no posted or initiated date`);
   const d = new Date(s);
@@ -299,11 +326,15 @@ async function syncPendingCardExpenses(
   token: string,
   ctx: BrexCtx,
   res: SyncResult,
-  timeZone: string
+  timeZone: string,
+  opts: SyncOptions = {}
 ): Promise<void> {
   let expenses: BrexExpense[];
   try {
     const pulled = await brex.listPendingCardExpenses(token);
+    // A disconnect meanwhile has settled the pending rows for good
+    // (disconnectBrex prunes them all): none is booked again after it.
+    if (await credentialChanged(opts, res, "Brex token")) return;
     expenses = pulled.items;
     res.errors.push(...pulled.rejected.map((r) => `pending ${r}`));
     // A truncated pending list would prune every charge past the cap as
@@ -455,11 +486,17 @@ export async function settlePendingCardRows(
     let replacedBy: string | undefined;
     try {
       await db.$tx(async (tx) => {
-        const twin = await settledTwinOf(tx, { ...prior, externalId }, taken);
-        replacedBy = twin?.id;
+        const found = await settledTwinOf(tx, { ...prior, externalId }, taken);
         // Both held, so a class being set on either right now is waited for, not lost.
-        await lockForEdit(tx, { transactionIds: [prior.id, ...(twin ? [twin.id] : [])] });
+        await lockForEdit(tx, { transactionIds: [prior.id, ...(found ? [found.id] : [])] });
         const lockedThrough = await booksLockedThrough(tx);
+        // In the closed period a pending row is deleted only for the settled
+        // row that is its own: one that already took another pending charge's
+        // place in this run is another purchase from the same merchant, and a
+        // declined charge matched to it would leave the closed period without
+        // the reversal that says so.
+        const twin = found && isLocked(prior.date, lockedThrough) && found.claimed ? null : found;
+        replacedBy = twin?.id;
         if (isLocked(prior.date, lockedThrough) && !twin) {
           const today = await companyToday(tx);
           const locked = await lockError(tx, today);
@@ -530,8 +567,6 @@ export async function settlePendingCardRows(
   }
 }
 
-const DAY_MS = 86_400_000;
-
 /** A pending charge with something of a person's on it, which the settled row must get. */
 const HOLDS_WORK = {
   OR: [...HAS_ATTACHED.OR, { classId: { not: null } }, { locationId: { not: null } }, { tags: { some: {} } }],
@@ -549,13 +584,15 @@ const HELD = { isIgnored: true, journalEntryId: null, ...HOLDS_WORK } satisfies 
  * settled charge of exactly that amount in the window. `sure` is false for
  * that last one more than a week off: it may be another purchase altogether.
  * A file or a note can be moved off it again; a class would have moved money on a report.
- * Of one merchant's, a row not in `taken` comes first, however close the amounts.
+ * Of one merchant's, a row not in `taken` comes first, however close the amounts;
+ * `claimed` says the one returned is in it all the same (an expense-id match never is:
+ * that row is this charge's own).
  */
 async function settledTwinOf(
   tx: TenantDb,
   pending: { externalId: string; amountCents: number; date: Date; description: string },
   taken: ReadonlySet<string>
-): Promise<{ id: string; sure: boolean } | null> {
+): Promise<{ id: string; sure: boolean; claimed: boolean } | null> {
   const expenseId = pending.externalId.replace(/^brex_card_pending_/, "");
   const candidates = await tx.transaction.findMany({
     where: {
@@ -579,7 +616,7 @@ async function settledTwinOf(
       return false;
     }
   });
-  if (byExpense) return { id: byExpense.id, sure: true };
+  if (byExpense) return { id: byExpense.id, sure: true, claimed: false };
 
   const key = merchantKey(pending.description);
   const tolerance = Math.max(100, Math.round(pending.amountCents * 0.3));
@@ -593,10 +630,12 @@ async function settledTwinOf(
             Math.abs(a.date.getTime() - pending.date.getTime()) - Math.abs(b.date.getTime() - pending.date.getTime())
         )
     : [];
-  if (sameMerchant.length > 0) return { id: sameMerchant[0].id, sure: true };
+  if (sameMerchant.length > 0) return { id: sameMerchant[0].id, sure: true, claimed: taken.has(sameMerchant[0].id) };
 
   const exact = candidates.filter((c) => c.amountCents === pending.amountCents);
-  return exact.length === 1 ? { id: exact[0].id, sure: Math.abs(exact[0].date.getTime() - pending.date.getTime()) <= 7 * DAY_MS } : null;
+  return exact.length === 1
+    ? { id: exact[0].id, sure: Math.abs(exact[0].date.getTime() - pending.date.getTime()) <= 7 * DAY_MS, claimed: taken.has(exact[0].id) }
+    : null;
 }
 
 export async function syncBrex(db: WorkspaceDb, token: string, opts: SyncOptions = {}): Promise<SyncResult> {
@@ -636,7 +675,7 @@ export async function syncBrex(db: WorkspaceDb, token: string, opts: SyncOptions
     res.errors.push(...cardTxnsResult.value.rejected.map((r) => `card ${r}`));
     if (cardTxnsResult.value.truncated) {
       fetchFailed();
-      res.errors.push("card txns: more than the pull cap; older rows were not fetched — sync again to continue.");
+      res.errors.push(`card txns: ${PAST_PULL_CAP}`);
     }
   }
 
@@ -699,6 +738,7 @@ export async function syncBrex(db: WorkspaceDb, token: string, opts: SyncOptions
       res.errors.push(`card ${t.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  if (await credentialChanged(opts, res, "Brex token")) return res;
   const cardWrite = await bookFeedTransactions(db, cardBookings);
   res.cardCreated += cardWrite.created;
   res.errors.push(...cardWrite.errors.map((e) => `card ${e.externalId}: ${e.error}`));
@@ -711,7 +751,7 @@ export async function syncBrex(db: WorkspaceDb, token: string, opts: SyncOptions
         res.errors.push(...pulled.rejected.map((r) => `cash ${r}`));
         if (pulled.truncated) {
           fetchFailed();
-          res.errors.push(`cash ${a.id}: more than the pull cap; older rows were not fetched — sync again to continue.`);
+          res.errors.push(`cash ${a.id}: ${PAST_PULL_CAP}`);
         }
         return { id: a.id, items: pulled.items };
       } catch (e) {
@@ -757,12 +797,13 @@ export async function syncBrex(db: WorkspaceDb, token: string, opts: SyncOptions
       res.errors.push(`cash ${t.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  if (await credentialChanged(opts, res, "Brex token")) return res;
   const cashWrite = await bookFeedTransactions(db, cashBookings);
   res.cashCreated += cashWrite.created;
   res.errors.push(...cashWrite.errors.map((e) => `cash ${e.externalId}: ${e.error}`));
   if (cashWrite.retry) fetchFailed();
 
-  await syncPendingCardExpenses(db, token, ctx, res, await companyTimeZone(db));
+  await syncPendingCardExpenses(db, token, ctx, res, await companyTimeZone(db), opts);
 
   return res;
 }
