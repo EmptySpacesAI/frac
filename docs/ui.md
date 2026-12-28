@@ -6,18 +6,24 @@ such as [tweakcn](https://tweakcn.com) design for — with lucide icons; all rec
 `pnpm dlx shadcn@latest add <name>` adds one.
 
 **Theme.** Every colour is a CSS variable in `app/globals.css`, with a light set on `:root` and
-a dark set on `.dark`. The current theme is a tweakcn theme — square corners, flat, Chakra Petch / IBM Plex
-Mono — recoloured on 2026-10-08 with the Empty Spaces core palette: Paper page and Ink
-text, white cards (one step lighter than an Ink page in dark), **Flame** `#FA520F` for
-actions (buttons with Ink text, the focus ring, a tint behind the active nav item) and
-Rebase Green for money in. Teal and Sun are the main product's and stay out. The colour
-rules are in the comment above `:root` in `app/globals.css`; re-applying a theme from
-tweakcn replaces them, and its fonts then need loading in `app/layout.tsx`. To try another, pick one on
-tweakcn and run `pnpm dlx shadcn@latest add <its /r/themes/… URL>` — it rewrites the variables
-and leaves the rest of the file alone. The web fonts are self-hosted through `next/font`
-in `app/layout.tsx`; a theme naming other fonts means changing the imports there and the
-`--font-*` stacks in `@theme inline` (heading included). Delete the `--font-*` copies tweakcn
-writes into `:root` and `.dark`: they aren't inert — they name fonts next/font never registers.
+a dark set on `.dark`. The look is the Frac website's, whose product shots are drawn from
+this app: white pages with a warm-grey rail for the sidebar (a blue-black surface and a
+darker rail in dark), hairline rules, 4–8 px corners, Geist for words and Geist Mono for
+ledger figures. **Ink** `#1a1b1c` is the light theme's action colour (buttons are Ink with
+white type); **Flame** `#ff762b` is the dark theme's, with Ink type. Flame is never text on
+white (3.3:1); the deeper orange (`--warning`, `--sidebar-primary`, the current page's icon
+in the sidebar) is. Focus is a blue outline (`--ring`), except inside a menu, a select or a
+tab list, where the focused item's ring is the foreground: the blue is under 3:1 on those
+fills. Green (`--positive`) is money in. The colour rules, with their contrast figures, are
+in the comment above `:root` in `app/globals.css`; change a token there and the comments in
+`components/ui/` that argue from its ratios (`button.tsx`, `badge.tsx`, `tabs.tsx`) with it.
+Applying a theme from a builder (`pnpm dlx shadcn@latest add <its /r/themes/… URL>`)
+rewrites the variables and so replaces all of this: it is how to try another look, not
+how to adjust this one. The web fonts are self-hosted through `next/font`
+in `app/layout.tsx`, which sets `--font-geist` and `--font-geist-mono`; other fonts mean
+changing the imports there and the `--font-*` stacks in `@theme inline` (heading included).
+Delete the `--font-*` copies a theme builder writes into `:root` and `.dark`: they aren't
+inert — they name fonts next/font never registers.
 Style with the semantic utilities — `bg-background`,
 `bg-card`, `bg-muted`, `text-muted-foreground`, `border`, `text-destructive` — never a palette
 colour (`text-emerald-700`), or a theme change won't reach it. books adds four of its own:
@@ -26,15 +32,22 @@ colour (`text-emerald-700`), or a theme change won't reach it. books adds four o
 dark or system is per browser, via `next-themes` (the user menu at the bottom of the sidebar,
 and Settings → General). Re-running `shadcn init … --reinstall` (to change the component style) rewrites
 `components/ui/`, so re-add those two variants afterwards — `tsc` points at every use.
+`cn` is imported from `@/lib/utils`, the path `components.json` names, everywhere.
+`components/ui/` holds only what something imports: an export, a variant or a theme
+token nothing uses is deleted rather than kept as library surface, and `shadcn add`
+brings it back when it is wanted.
 
 **Shared pieces** in `components/`: the shell (`AppSidebar`, `AppHeader`, `WorkspaceSwitcher`,
 `NavUser`, `SettingsDialog`, `CommandPalette`, with the nav in `nav.ts` — the books and
 reports on top; a Settings group of Integrations, Rules, Team, Activity, MCP and General pinned to
 the bottom, General being a dialog opened in place rather than a page. ⌘K / Ctrl+K, or
 the search in the top bar, opens the palette: every page from `nav.ts` (with its
-`keywords`), the other companies, and accounts and transactions from `lib/search.ts`), `PageHeader`, `ReportIntro`, `StatCard`, `ReportSection`,
-`PeriodPicker`, `AsOfPicker`, `DatePicker` (takes and gives `YYYY-MM-DD`, like
-`<input type="date">`), `AccountCombobox` (searchable account picker, grouped by type),
+`keywords`), the other companies, and accounts and transactions from `lib/search.ts`. What the palette and General show is in `CommandPaletteBody` and `SettingsDialogBody`, fetched with `next/dynamic` the first time each is opened; whether each is open stays in its provider, which every page loads, so the first press counts), `PageHeader`, `ReportIntro`, `StatCard`, `ReportSection`,
+`PeriodPicker`, `AsOfPicker`, `YearNav` (the years a page can be opened for), `DatePicker` (takes and gives `YYYY-MM-DD`, like
+`<input type="date">`), `FormDialog` with its `FormField`, `TextField`, `DateField` and `CheckField` (a dialog
+with a form in it: `required` marks a field, `error` names what is wrong under it and
+takes focus there; it opens from its `trigger`, or from `open` / `onOpenChange` where a
+row's menu opens it), `AccountCombobox` (searchable account picker, grouped by type),
 `BankLogo` (Brex, Ramp, Mercury, Meow and Wise's marks), `CopyButton` and
 `charts/MonthlyFlow` (with a Table tab of the same figures). Reach for these before building a variant.
 
@@ -47,7 +60,7 @@ dashboard as "Finish setting up" (dismissible per browser) instead of vanishing.
 synced or by hand, switches it to the dashboard: each feed's last sync, cash on hand with
 its month ends (`cashByMonth` in `lib/timeseries.ts`) and runway as two years of month
 cells (`components/overview/`), the month's profit with money in and money out, burn, revenue, the uncategorized queue, income against
-expense, top expenses and recent activity. Figures in the dashboard are set in IBM Plex Mono.
+expense, top expenses and recent activity. Figures in the dashboard are set in Geist Mono.
 
 Runway (`lib/runway.ts`, shared by the Overview, /reports/runway and `get_runway`)
 divides cash on hand **less what is owed on the cards** — card spending is in burn the
@@ -75,10 +88,15 @@ bottom of the screen; the page follows the answer down until someone scrolls up.
 reader is told "Answered", not read the words as they arrive.
 
 Conventions: tables sit flush in `<Card className="gap-0 overflow-hidden py-0">`; money is
-right-aligned (the body sets tabular numbers); confirmations are `AlertDialog`, never
+right-aligned (the body sets tabular numbers); the cell that names a row is a
+`TableRowHead`, and a table that can be wider than its card gets an `aria-label`, which
+names both the table and its scrolling region; a submit button is never `disabled`:
+`aria-disabled` while its action runs, and pressed early it says what is missing and
+goes to it; confirmations are `AlertDialog`, never
 `confirm()`; a client calls a server action through `runAction` (`lib/runAction.ts`), so a
 throw is a toast rather than an error boundary, and failures are `toastError(...)` (stays
-until dismissed) or an inline `Alert`; an action that calls `revalidateBooks()` returns the
+until dismissed) or, inside a dialog, an inline `Alert` (`runAction(…, { quiet: true })`):
+a toast is outside an open dialog, where a screen reader doesn't go; an action that calls `revalidateBooks()` returns the
 fresh page with its response, so clients never `router.refresh()` after one; a row with
 several actions gets a `…` `DropdownMenu`; every date formatter is in `lib/period.ts` and
 pinned to UTC. Ledger dates are calendar days at UTC midnight; a bank that reports an

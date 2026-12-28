@@ -122,7 +122,7 @@ export type SetupStatus = {
 };
 
 /** What the Overview's dashboard needs of setup, once something is booked. */
-export type BookedSetup = {
+type BookedSetup = {
   banks: BankConnection[];
   syncing: boolean;
   assistants: number;

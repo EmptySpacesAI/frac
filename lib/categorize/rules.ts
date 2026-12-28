@@ -1,18 +1,26 @@
 import { randomUUID } from "node:crypto";
 import type { TenantDb } from "@/lib/db";
-import { MERCURY_CHECKING_CODE, RAMP_CARD_CODE, UNCATEGORIZED_CODES, isFeedBank } from "@/lib/accounts";
+import { MERCURY_CHECKING_CODE, RAMP_CARD_CODE, UNCATEGORIZED_CODE, UNCATEGORIZED_CODES, isFeedBank } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
-import { namesAFounder, ownerDecidedCodes, type Direction } from "./decide";
-import { loadFounders, ownerCodesOf } from "./index";
-import { GENERIC_WORDS, merchantKey, normalizeText } from "./normalize";
+import { simplefinFeeds } from "@/lib/simplefinLinks";
+import { namesAFounder, ownerDecidedCodes, type Direction, type Knowledge } from "./decide";
+import { ownerCodesOf } from "./index";
+import { isGenericKey, merchantKey, ruleKeysOf } from "./normalize";
 import { directionOf } from "@/lib/feedSigns";
 import { lockFreeLines } from "@/lib/journal";
-import type { Result } from "@/lib/result";
+import { fail, type Result } from "@/lib/result";
 
-/** A key no rule can be learned from: bank boilerplate and nothing else. */
-export function isGenericKey(key: string): boolean {
-  const words = normalizeText(key).split(" ").filter(Boolean);
-  return words.length === 0 || words.every((w) => GENERIC_WORDS.has(w));
+export { isGenericKey };
+
+/**
+ * Whether an account is a bank some feed books into: one of the feeds' own
+ * (isFeedBank), or any bank account a SimpleFIN link points at — which can be
+ * any cash account on the chart, so its code says nothing. A rule onto either
+ * books the other half of every transfer there a second time.
+ */
+async function isFedBank(tx: TenantDb, account: { id: string; code: string; type: string; name?: string | null }): Promise<boolean> {
+  if (isFeedBank(account, account.code === MERCURY_CHECKING_CODE ? await mercuryIsLive(tx) : true)) return true;
+  return account.type === "ASSET" && (await simplefinFeeds(tx, account.id));
 }
 
 export type LearnResult = {
@@ -51,14 +59,17 @@ export type LearnResult = {
  * works out each time (R-H7) — a rule would book every later one the same way.
  *
  * Runs inside the caller's transaction, so the line move it follows and the
- * rule commit together (M14).
+ * rule commit together (M14). `founders` is read before that transaction
+ * opens (lib/categorize → loadFounders): it comes from the global tables, on
+ * a second pooled connection the transaction must not wait for while it
+ * holds its own.
  */
 export async function learnFromRecategorization(
   tx: TenantDb,
   line: { id: string; accountId: string },
   transaction: { source: string; description: string; amountCents: number } | null,
   lockedThrough: Date | null,
-  workspaceId: string,
+  founders: Pick<Knowledge, "people" | "workspaceName">,
   /** The type of the account the line was moved off. */
   fromType?: string
 ): Promise<LearnResult> {
@@ -73,14 +84,15 @@ export async function learnFromRecategorization(
   }
   const target = await tx.account.findUnique({
     where: { id: line.accountId },
-    select: { type: true, name: true, code: true, isCash: true },
+    select: { id: true, type: true, name: true, code: true, isCash: true },
   });
   const direction: Direction =
     fromType === "EXPENSE" ? "OUT" : fromType === "INCOME" ? "IN" : directionOf(transaction.source, transaction.amountCents);
   if (target && UNCATEGORIZED_CODES.has(target.code)) {
     // Back to "nobody has decided": that is an undo, so the rule for this
     // counterparty is forgotten rather than a rule to Uncategorized learned.
-    const forgotten = await tx.categoryRule.deleteMany({ where: { matchKey: key, direction } });
+    // Under the key it was taught by, which for an older rule is the earlier one.
+    const forgotten = await tx.categoryRule.deleteMany({ where: { matchKey: { in: ruleKeysOf(transaction.description) }, direction } });
     return {
       learned: false,
       siblingsFixed: 0,
@@ -92,7 +104,7 @@ export async function learnFromRecategorization(
   // review H4). Any other account is fair, but for a founder's 2600 or 5210
   // (below): 3200 for an investor's next SAFE wire, 2000 for a card paid from
   // Wise (S6), 1200 for a sweep into treasury, an SVB account with no feed (S12).
-  if (!target || isFeedBank(target, target.code === MERCURY_CHECKING_CODE ? await mercuryIsLive(tx) : true)) {
+  if (!target || (await isFedBank(tx, target))) {
     return {
       learned: false,
       siblingsFixed: 0,
@@ -102,7 +114,7 @@ export async function learnFromRecategorization(
 
   if (
     ownerDecidedCodes(ownerCodesOf((await tx.workspaceSettings.findFirst({ select: { entityType: true } }))?.entityType)).includes(target.code) &&
-    namesAFounder(transaction.description, await loadFounders(workspaceId))
+    namesAFounder(transaction.description, founders)
   ) {
     return {
       learned: false,
@@ -153,10 +165,10 @@ export async function teachRule(
   if (!key || isGenericKey(key)) {
     return { ok: false, error: "That's too generic to make a rule from — use the counterparty's name as the bank writes it." };
   }
-  const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { type: true, code: true, name: true, isArchived: true } });
+  const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, type: true, code: true, name: true, isArchived: true } });
   if (!target || target.isArchived) return { ok: false, error: "Account not found." };
   if (UNCATEGORIZED_CODES.has(target.code)) return { ok: false, error: "A rule onto Uncategorized decides nothing." };
-  if (isFeedBank(target, target.code === MERCURY_CHECKING_CODE ? await mercuryIsLive(tx) : true)) {
+  if (await isFedBank(tx, target)) {
     return { ok: false, error: "A rule never points at a connected bank — money between your own banks is a transfer." };
   }
   if (target.code === RAMP_CARD_CODE && (await tx.workspaceSettings.findFirst({ select: { rampClientSecret: true } }))?.rampClientSecret) {
@@ -174,8 +186,12 @@ export async function teachRule(
  * Uncategorized, and teaches a fresh rule when someone picks its category.
  */
 export async function forgetRule(db: TenantDb, id: string): Promise<Result> {
-  const r = await db.categoryRule.deleteMany({ where: { id } });
-  return r.count === 0 ? { ok: false, error: "Rule not found" } : { ok: true };
+  try {
+    const r = await db.categoryRule.deleteMany({ where: { id } });
+    return r.count === 0 ? { ok: false, error: "Rule not found" } : { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 async function applyRuleToUncategorized(
@@ -186,11 +202,18 @@ async function applyRuleToUncategorized(
   exceptLineId: string,
   lockedThrough: Date | null
 ): Promise<Array<{ id: string; from: string }>> {
+  // Direction is the one the booking used, which the bucket keeps: 6900 is
+  // money out and 4990 money in. A bank's card refund is positive but booked
+  // to 6900 as a purchase undone, and read by its sign an IN rule moved it
+  // into income (as lib/categorize/recategorize.ts reads it). So only the one
+  // bucket is read, which is also half the backlog this holds the edit's
+  // transaction open for.
   const buckets = await db.account.findMany({
     where: { code: { in: [...UNCATEGORIZED_CODES] } },
-    select: { id: true },
+    select: { id: true, code: true },
   });
-  const bucketIds = buckets.map((b) => b.id);
+  const bucketIds = buckets.filter((b) => (b.code === UNCATEGORIZED_CODE ? "OUT" : "IN") === direction).map((b) => b.id);
+  if (bucketIds.length === 0) return [];
   const candidates = await db.journalLine.findMany({
     where: {
       id: { not: exceptLineId },
@@ -213,13 +236,13 @@ async function applyRuleToUncategorized(
       id: true,
       accountId: true,
       journalEntry: {
-        select: { transaction: { select: { source: true, description: true, amountCents: true } } },
+        select: { transaction: { select: { description: true } } },
       },
     },
   });
   const wanted = candidates.filter((c) => {
     const t = c.journalEntry.transaction;
-    return t !== null && directionOf(t.source, t.amountCents) === direction && merchantKey(t.description) === key;
+    return t !== null && merchantKey(t.description) === key;
   });
   if (wanted.length === 0) return [];
   // Each line's rows locked before it moves, so a reversal or a match in

@@ -2,7 +2,6 @@
 
 import { FISCAL_MONTHS } from "@/lib/fiscalYear";
 import { cookies } from "next/headers";
-import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
   requireRenderedOwner,
@@ -12,12 +11,12 @@ import {
   workspaceCookieOptions,
 } from "@/lib/auth/workspace";
 import { requireSession } from "@/lib/auth/session";
-import { safeNextPath } from "@/lib/auth/constants";
+import { SESSION_COOKIE_NAMES, safeNextPath } from "@/lib/auth/constants";
+import { withoutEntities } from "@/lib/switchPath";
 import { companyNameError, deleteUserAccount, deleteWorkspace, renameWorkspace, setCompanyProfile, setFiscalYearStart } from "@/lib/workspaces";
 import { CompanyProfileInput, profileLabel } from "@/lib/companyProfile";
 import { revalidateBooks } from "@/lib/cache";
-import { Refused } from "@/lib/result";
-import { SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
+import { fail } from "@/lib/result";
 import { updateWorkspaceSettings } from "@/lib/settings";
 import { TIME_ZONES } from "@/lib/period";
 import { noteWeb } from "@/lib/activity";
@@ -37,20 +36,6 @@ export async function switchWorkspace(formData: FormData): Promise<{ ok: false; 
   redirect(withoutEntities(safeNextPath(formData.get("next"))));
 }
 
-/**
- * The page to land on in the other company: the same section, without what
- * names a row of the first one — /accounts/<id>, /loans/<id>, /assets/<id> or ?account=<id> would be a
- * not-found or an empty list there (A6-35). Period and view filters stay.
- */
-function withoutEntities(next: string): string {
-  const url = new URL(next, "http://x");
-  const path = url.pathname.replace(/^\/(accounts|loans|assets)\/[^/]+$/, "/$1");
-  url.searchParams.delete("account");
-  url.searchParams.delete("page");
-  const q = url.searchParams.toString();
-  return q ? `${path}?${q}` : path;
-}
-
 // From the Settings dialog (components/SettingsDialog.tsx). Owners only.
 export async function renameCompany(
   workspaceId: string,
@@ -65,7 +50,7 @@ export async function renameCompany(
   await renameWorkspace(workspaceId, name);
   await noteWeb(ws.ctx, "Renamed the company", `${ws.ctx.workspace.name} → ${name}`);
   // The name is in the sidebar on every page.
-  revalidatePath("/", "layout");
+  revalidateBooks();
   return { ok: true, message: `Renamed to ${name}.` };
 }
 
@@ -85,7 +70,7 @@ export async function deleteCompany(
   }
   await deleteWorkspace(workspaceId);
   (await cookies()).delete(WORKSPACE_COOKIE);
-  revalidatePath("/", "layout");
+  revalidateBooks();
   redirect("/");
 }
 
@@ -105,7 +90,7 @@ export async function setTimeZone(
   }
   await updateWorkspaceSettings(ws.ctx.db, { timeZone: raw });
   await noteWeb(ws.ctx, "Changed the time zone", raw);
-  revalidatePath("/", "layout");
+  revalidateBooks();
   return { ok: true, message: `Time zone set to ${raw.replace(/_/g, " ")}.` };
 }
 
@@ -127,13 +112,11 @@ export async function setFiscalYear(
   try {
     ({ budgets } = await setFiscalYearStart(ws.ctx.db, raw));
   } catch (e) {
-    if (e instanceof Refused) return { ok: false, error: e.message };
-    throw e;
+    return fail(e);
   }
   const month = FISCAL_MONTHS[raw - 1].name;
   await noteWeb(ws.ctx, "Changed the fiscal year", `Starts in ${month}`);
   revalidateBooks();
-  revalidatePath("/", "layout");
   return { ok: true, message: `The fiscal year now starts on ${month} 1.${budgets ? " Your budgets stay with their year, which now covers other months: look them over." : ""}` };
 }
 
@@ -154,12 +137,10 @@ export async function setBusinessType(
   try {
     ({ added, renamed } = await setCompanyProfile(ws.ctx.db, profile.data));
   } catch (e) {
-    if (e instanceof Refused) return { ok: false, error: e.message };
-    throw e;
+    return fail(e);
   }
   await noteWeb(ws.ctx, "Set the business type", profileLabel(profile.data));
   revalidateBooks();
-  revalidatePath("/", "layout");
   const changes = [added ? `${added} account${added === 1 ? "" : "s"} added` : "", renamed ? `${renamed} renamed` : ""].filter(Boolean).join(", ");
   return { ok: true, message: `${profileLabel(profile.data)}. ${changes ? `${changes[0].toUpperCase()}${changes.slice(1)} on the chart.` : "The chart already had its accounts."}` };
 }
@@ -178,7 +159,7 @@ export async function setAiEnabled(
   if (on && !aiConfigured()) return { ok: false, error: "AI isn't set up on this server." };
   await updateWorkspaceSettings(ws.ctx.db, { aiEnabled: on });
   await noteWeb(ws.ctx, on ? "Turned AI on" : "Turned AI off", on ? "Anthropic is sent what a question or a suggestion needs" : "Nothing more is sent to Anthropic");
-  revalidatePath("/", "layout");
+  revalidateBooks();
   return { ok: true, message: on ? "AI is on." : "AI is off. Nothing more is sent to Anthropic." };
 }
 

@@ -16,6 +16,7 @@ import { accountsApart, ASSET_KINDS, assetStandings } from "@/lib/assets";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { companyToday } from "@/lib/companyClock";
 import { FAR_PAST, formatDate, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { BookDepreciationButton } from "./AssetButtons";
 import AssetDialog from "./AssetDialog";
 
@@ -27,17 +28,19 @@ const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const NUM = "text-right font-mono tabular-nums";
 
 export default async function AssetsPage() {
-  const { db, workspace } = await requireWorkspace();
+  const { db, workspace, role } = await requireWorkspace();
+  const canEdit = mayEdit(role);
   const today = await companyToday(db);
   const [standings, accounts] = await Promise.all([
     assetStandings(db, today),
-    db.account.findMany({ where: { isArchived: false, type: { in: ["ASSET", "EXPENSE"] } }, orderBy: { code: "asc" } }),
+    // The form's accounts, for someone who can use it.
+    canEdit ? db.account.findMany({ where: { isArchived: false, type: { in: ["ASSET", "EXPENSE"] } }, orderBy: { code: "asc" } }) : [],
   ]);
   const apart = await accountsApart(db, standings, today);
   const owned = standings.filter((s) => !s.asset.disposedOn);
   const due = owned.reduce((n, s) => n + s.notBooked, 0);
   const sum = (f: (s: (typeof owned)[number]) => number) => owned.reduce((n, s) => n + f(s), 0);
-  const add = (
+  const add = canEdit && (
     <AssetDialog
       workspaceId={workspace.id}
       kinds={ASSET_KINDS}
@@ -60,7 +63,7 @@ export default async function AssetsPage() {
           standings.length ? (
             <>
               <ExportButton report="assets" workspaceId={workspace.id} from={FAR_PAST} to={today} />
-              {due > 0 && <BookDepreciationButton months={due} />}
+              {canEdit && due > 0 && <BookDepreciationButton workspaceId={workspace.id} months={due} />}
               {add}
             </>
           ) : undefined
@@ -82,7 +85,7 @@ export default async function AssetsPage() {
               <EmptyTitle>Nothing on the register</EmptyTitle>
               <EmptyDescription>Add a van, a machine or a set of computers with what it cost and the day it came into use.</EmptyDescription>
             </EmptyHeader>
-            <EmptyContent>{add}</EmptyContent>
+            {add && <EmptyContent>{add}</EmptyContent>}
           </Empty>
         </Card>
       ) : (

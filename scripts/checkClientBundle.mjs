@@ -22,7 +22,9 @@ function* files(dir) {
 }
 
 let bad = 0;
+let read = 0;
 for (const file of files(ROOT)) {
+  read++;
   const text = readFileSync(file, "utf8");
   for (const marker of MARKERS) {
     if (text.includes(marker)) {
@@ -32,4 +34,9 @@ for (const file of files(ROOT)) {
   }
 }
 if (bad > 0) process.exit(1);
-console.log("client bundles: no server code");
+// A build that put its chunks somewhere else would otherwise pass by reading nothing.
+if (read === 0) {
+  console.error(`${ROOT}: no .js files found. Run this after \`next build\`, from the repository root.`);
+  process.exit(1);
+}
+console.log(`client bundles: no server code in ${read} files`);

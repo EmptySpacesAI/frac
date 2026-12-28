@@ -10,9 +10,20 @@ import { Button } from "@/components/ui/button";
 import { formatUSD, parseMoneyInput } from "@/lib/money";
 import { bookDepreciation, disposeAsset, removeAsset, undoDisposal } from "./actions";
 
-export function BookDepreciationButton({ months }: { months: number }) {
+// Every month due on the register is booked, whichever asset's page it is
+// pressed on; `months` is how many of them the page shows.
+export function BookDepreciationButton({ workspaceId, months }: { workspaceId: string; months: number }) {
   return (
-    <ConfirmButton variant="outline" action={bookDepreciation} done="Booked.">
+    <ConfirmButton
+      variant="outline"
+      action={() => bookDepreciation(workspaceId)}
+      done="Booked."
+      confirm={{
+        title: "Book the depreciation that is due?",
+        description: "One entry for each asset and month up to last month: an expense, and that much off what the asset is worth in the books. Months in the closed period are left.",
+        yes: "Book it",
+      }}
+    >
       <CalendarPlus />
       Book {months} {months === 1 ? "month" : "months"}
     </ConfirmButton>
@@ -89,9 +100,10 @@ export function DisposeButton({ id, name, bookValueCents, today }: { id: string;
         };
       }}
     >
-      <DateField label="Date" value={on} onChange={setOn} />
+      <DateField label="Date" value={on} onChange={setOn} required />
       <TextField
         label="What you got for it"
+        required
         value={proceeds}
         onChange={setProceeds}
         placeholder="0 if it was scrapped"

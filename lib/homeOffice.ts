@@ -14,8 +14,9 @@ import {
   type HomeOfficeMethod,
   type HomeOfficeTerms,
 } from "@/lib/homeOfficeMath";
+import { likeText } from "@/lib/likeText";
 import { oneAtATime } from "@/lib/lock";
-import { mileageDeduction } from "@/lib/mileage";
+import { mileageNotBooked } from "@/lib/mileage";
 import { DISPOSAL_PREFIX } from "@/lib/ownEntries";
 import { endOfDay, startOfDay } from "@/lib/period";
 import { profitAndLoss } from "@/lib/reports";
@@ -66,7 +67,7 @@ const SELECT = {
   incomeCents: true,
 } satisfies Prisma.HomeOfficeSelect;
 
-export type HomeOfficeRow = HomeOfficeTerms & { id: string; basis: RowBasis; person: string; incomeCents: number | null };
+type HomeOfficeRow = HomeOfficeTerms & { id: string; basis: RowBasis; person: string; incomeCents: number | null };
 
 const asRow = (r: Omit<HomeOfficeRow, "method" | "costs" | "basis"> & { method: string; basis: string; costs: unknown }): HomeOfficeRow => ({
   id: r.id,
@@ -89,7 +90,7 @@ const asRow = (r: Omit<HomeOfficeRow, "method" | "costs" | "basis"> & { method: 
  * PARTNER: each partner's, on their own. REIMBURSE: nobody's, as a corporation
  * or a nonprofit can only pay the person back. Null until the type is set.
  */
-export type HomeOfficeBasis = RowBasis | "REIMBURSE";
+type HomeOfficeBasis = RowBasis | "REIMBURSE";
 /** The two that a deduction can be worked out for. */
 type RowBasis = "SCHEDULE_C" | "PARTNER";
 
@@ -130,7 +131,7 @@ export async function saveHomeOffice(db: WorkspaceDb, input: HomeOfficeInput, id
     if (data.year > (await companyToday(db)).getUTCFullYear()) throw new Refused(`${data.year} hasn't come yet.`);
     return await db.$tx(async (tx) => {
       await oneAtATime(tx);
-      const same = await tx.homeOffice.findFirst({ where: { year: data.year, person: { equals: data.person, mode: "insensitive" }, ...(id ? { NOT: { id } } : {}) }, select: { id: true } });
+      const same = await tx.homeOffice.findFirst({ where: { year: data.year, person: { equals: likeText(data.person), mode: "insensitive" }, ...(id ? { NOT: { id } } : {}) }, select: { id: true } });
       if (same) throw new Refused(`${data.person ? `${data.person}'s home office` : "The home office"} for ${data.year} is here already. Edit that one.`);
       if (id && (await tx.homeOffice.updateMany({ where: { id }, data: { ...data } })).count === 0) throw new Refused("That home office is no longer here.");
       return { ok: true as const, id: id ?? (await tx.homeOffice.create({ data, select: { id: true } })).id };
@@ -141,8 +142,12 @@ export async function saveHomeOffice(db: WorkspaceDb, input: HomeOfficeInput, id
 }
 
 export async function removeHomeOffice(db: WorkspaceDb, id: string): Promise<Result> {
-  const r = await db.homeOffice.deleteMany({ where: { id } });
-  return r.count > 0 ? { ok: true } : { ok: false, error: "That home office is no longer here." };
+  try {
+    const r = await db.homeOffice.deleteMany({ where: { id } });
+    return r.count > 0 ? { ok: true } : { ok: false, error: "That home office is no longer here." };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 export type HomeOfficeYear = {
@@ -165,14 +170,20 @@ export type HomeOfficeYear = {
  * Schedule C's line for business use of the home, or each partner's own. It
  * isn't in the books, so a report adds it to what they say. `profitCents` is
  * the books' profit as Schedule C would have it; a report that has worked out
- * the line the IRS limits this to can pass its own.
+ * the line the IRS limits this to can pass its own. A caller that has read
+ * homeOfficeBasis, or the year's mileage still to be booked, passes those too,
+ * and they aren't read again.
  */
-export async function homeOfficeDeduction(db: TenantDb, year: number, opts: { profitCents?: number } = {}): Promise<HomeOfficeYear> {
-  const now = await homeOfficeBasis(db);
+export async function homeOfficeDeduction(
+  db: TenantDb,
+  year: number,
+  opts: { profitCents?: number; basis?: HomeOfficeBasis | null; mileageNotBookedCents?: number } = {}
+): Promise<HomeOfficeYear> {
+  const now = opts.basis !== undefined ? opts.basis : await homeOfficeBasis(db);
   const all = (await db.homeOffice.findMany({ where: { year }, select: SELECT, orderBy: { person: "asc" } })).map(asRow);
   const basis = all.length === 0 || all.some((o) => o.basis === now) ? now : all[0].basis;
   const rows = all.filter((o) => o.basis === basis);
-  const worked = basis === "SCHEDULE_C" && opts.profitCents === undefined ? await scheduleCProfit(db, year) : { profitCents: null, addedBackCents: 0, assetGainsCents: 0 };
+  const worked = basis === "SCHEDULE_C" && opts.profitCents === undefined ? await scheduleCProfit(db, year, opts.mileageNotBookedCents) : { profitCents: null, addedBackCents: 0, assetGainsCents: 0 };
   const profitCents = basis === "SCHEDULE_C" ? opts.profitCents ?? worked.profitCents : null;
   const offices = rows.map((office) => ({ office, figure: homeOfficeFigure(office, basis === "PARTNER" ? office.incomeCents : profitCents) }));
   return { year, basis, profitCents, addedBackCents: worked.addedBackCents, assetGainsCents: worked.assetGainsCents, offices, deductionCents: offices.reduce((s, o) => s + o.figure.deductionCents, 0) };
@@ -183,15 +194,15 @@ export async function homeOfficeDeduction(db: TenantDb, year: number, opts: { pr
  * sold, with what Schedule C doesn't deduct put back. A loss on equipment
  * stays in: Form 8829 takes it off the limit too.
  */
-async function scheduleCProfit(db: TenantDb, year: number): Promise<{ profitCents: number; addedBackCents: number; assetGainsCents: number }> {
+async function scheduleCProfit(db: TenantDb, year: number, mileageNotBookedCents?: number): Promise<{ profitCents: number; addedBackCents: number; assetGainsCents: number }> {
   const [from, to] = [new Date(Date.UTC(year, 0, 1)), endOfDay(new Date(Date.UTC(year, 11, 31)))];
-  const [pnl, gains, mileage, accounts] = await Promise.all([
+  const [pnl, gains, notBooked, accounts] = await Promise.all([
     profitAndLoss(db, from, to),
     db.journalLine.aggregate({
       where: { account: { type: "INCOME" }, journalEntry: { date: { gte: from, lte: to }, clientReference: { startsWith: DISPOSAL_PREFIX } } },
       _sum: { creditCents: true },
     }),
-    mileageDeduction(db, year),
+    mileageNotBookedCents ?? mileageNotBooked(db, year),
     db.account.findMany({ where: { type: "EXPENSE", taxLine: { not: null } }, select: { id: true, taxLine: true } }),
   ]);
   const lines = new Map(accounts.map((a) => [a.id, a.taxLine]));
@@ -201,24 +212,26 @@ async function scheduleCProfit(db: TenantDb, year: number): Promise<{ profitCent
     return isTaxCategory(line) && taxLineOn("SCHEDULE_C", line) === null ? s + e.amountCents : s;
   }, 0);
   const assetGainsCents = Number(gains._sum.creditCents ?? 0);
-  return { profitCents: pnl.netIncome - mileage.notBookedCents + addedBackCents - assetGainsCents, addedBackCents, assetGainsCents };
+  return { profitCents: pnl.netIncome - notBooked + addedBackCents - assetGainsCents, addedBackCents, assetGainsCents };
 }
 
 /** Names are matched whatever their capitals, here and in saveHomeOffice. */
-export const personKey = (person: string) => person.trim().toLowerCase();
+const personKey = (person: string) => person.trim().toLowerCase();
 
 /**
  * What an earlier year kept back, by personKey, for a new year's form: the
  * last year on actual costs, as a year on the simplified method in between
- * leaves it waiting.
+ * leaves it waiting. `basis` is homeOfficeBasis, when the caller has read it.
  */
-export async function carriedInto(db: TenantDb, year: number): Promise<Record<string, number>> {
+export async function carriedInto(db: TenantDb, year: number, basis?: HomeOfficeBasis | null): Promise<Record<string, number>> {
   const earlier = await db.homeOffice.findMany({ where: { year: { lt: year }, method: "ACTUAL" }, select: { year: true, person: true }, orderBy: { year: "desc" } });
   const last = new Map<string, number>();
   for (const r of earlier) if (!last.has(personKey(r.person))) last.set(personKey(r.person), r.year);
-  const years = await Promise.all([...new Set(last.values())].map((y) => homeOfficeDeduction(db, y)));
   const out: Record<string, number> = {};
-  for (const y of years) {
+  // A year at a time: each is a profit and loss of its own, and together they
+  // would take most of the connections there are.
+  for (const earlierYear of new Set(last.values())) {
+    const y = await homeOfficeDeduction(db, earlierYear, { basis });
     for (const { office, figure } of y.offices) {
       const key = personKey(office.person);
       if (last.get(key) === y.year && figure.carriedOutCents > 0) out[key] = figure.carriedOutCents;

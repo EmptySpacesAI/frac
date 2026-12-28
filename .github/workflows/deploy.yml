@@ -54,6 +54,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc --noEmit
+      # Every export of a "use server" file is a public endpoint: each must
+      # reach a guard, or be named as an exception with its reason.
+      - run: pnpm run check:actions
       - run: pnpm run verify:wise
       - run: pnpm run verify:categorize
       - run: pnpm run verify:sync
@@ -81,6 +84,8 @@ jobs:
       - run: pnpm run verify:ai
       - run: pnpm run verify:api
       - run: pnpm run verify:receipts
+      - run: pnpm run verify:referral
+      - run: pnpm run verify:db
       # The ChatGPT plugin's skills and test prompts name the server's tools:
       # one renamed or removed here must not leave them pointing at nothing
       # (R-L107). The packager checks that before it zips; the zip is left in
@@ -94,10 +99,10 @@ jobs:
       - run: node scripts/checkClientBundle.mjs
 
   # The database-backed suites against a throwaway Postgres in Docker: the
-  # migrations apply from empty and match schema.prisma, and verify:rls,
-  # ledger, mcp, oauth, team, notes, the database halves of mercury and ramp, and last
-  # verify:auth pass (S75). verify:auth runs `next dev` cold, compiling each
-  # page on its first request. scripts/ciDbCheck.sh runs on a laptop too.
+  # migrations apply from empty and match schema.prisma, then every suite in
+  # scripts/ciDbCheck.sh's list (the one place they are named), verify:auth
+  # last (S75). verify:auth runs `next dev` cold, compiling each page on its
+  # first request. scripts/ciDbCheck.sh runs on a laptop too.
   db-check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -124,8 +129,9 @@ jobs:
     # run still green.
     if: github.repository_owner_id == '195989061' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Two uncached builds take most of it (R-M12).
-    timeout-minutes: 45
+    # Two uncached builds take most of it (R-M12); the rest is room for a
+    # migration, which is waited on for up to half an hour.
+    timeout-minutes: 75
     concurrency:
       group: frac-deploy
       cancel-in-progress: false
@@ -231,7 +237,19 @@ jobs:
             --overrides "{\"containerOverrides\":[{\"name\":\"$CONTAINER\",\"environment\":[{\"name\":\"DEMO_COMPANY\",\"value\":\"1\"}]}]}" \
             --query 'tasks[0].taskArn' --output text)
           echo "migrate task $TASK"
-          aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$TASK"
+          # Polled here rather than with `aws ecs wait tasks-stopped`, which
+          # gives up after ten minutes: a migration that takes longer would
+          # fail the deploy while still running, with nothing of it printed.
+          STATUS=""
+          for _ in $(seq 1 180); do
+            STATUS=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" --query 'tasks[0].lastStatus' --output text || true)
+            [[ "$STATUS" == "STOPPED" ]] && break
+            sleep 10
+          done
+          if [[ "$STATUS" != "STOPPED" ]]; then
+            echo "the migrate task is still $STATUS after 30 minutes. It carries on, and nothing was rolled: watch it in CloudWatch (/ecs/factor, stream migrate/migrate/${TASK##*/}) and run the deploy again once it has stopped."
+            exit 1
+          fi
           # Anyone can read this output, and a Postgres error can quote the row it
           # failed on. So only the lines known to carry no data are printed; the
           # whole log, with the error itself, is in CloudWatch.
@@ -258,6 +276,10 @@ jobs:
       # a success (S24). The primary deployment must be this revision.
       - name: Roll the service
         run: |
+          # What is serving now, for the smoke test to put back.
+          PREVIOUS_TD=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+            --query 'services[0].deployments[?status==`PRIMARY`]|[0].taskDefinition' --output text)
+          echo "PREVIOUS_TD=$PREVIOUS_TD" >> "$GITHUB_ENV"
           aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$WEB_TD" >/dev/null
           aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
           # The waiter can return a moment before ECS marks the rollout COMPLETED:
@@ -284,6 +306,10 @@ jobs:
       # those reads the database, so last a token request from a client nobody
       # registered: invalid_client is the database answering, server_error a
       # task that can't reach it (R-L104).
+      # The roll has completed by now, so a release that fails here is the one
+      # serving: the previous task definition is put back before the job
+      # fails. The migrations stay, as they would after any rollback, which is
+      # why they must suit the release before them (docs/database.md).
       - name: Smoke test
         run: |
           for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
@@ -304,6 +330,15 @@ jobs:
           echo "smoke test failed"
           aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
             --query 'services[0].events[:10].message' --output text | tr '\t' '\n'
+          if [[ -n "${PREVIOUS_TD:-}" && "$PREVIOUS_TD" != "None" && "$PREVIOUS_TD" != "$WEB_TD" ]]; then
+            echo "putting back $PREVIOUS_TD"
+            if aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$PREVIOUS_TD" >/dev/null \
+              && aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"; then
+              echo "the previous release is serving again"
+            else
+              echo "could not put the previous release back: the failed one is still serving"
+            fi
+          fi
           exit 1
 
   # Its own job, so a red `check` or `db-check` on main is announced too, not

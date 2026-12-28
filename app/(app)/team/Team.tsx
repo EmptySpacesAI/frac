@@ -40,7 +40,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { ROLE_LABEL, ROLES, type Role } from "@/lib/roles";
 import { changeRole, inviteTeammate, leaveCompany, removeTeammate } from "./actions";
 import { BRAND } from "@/lib/brand";
@@ -159,24 +159,25 @@ export default function TeamCard({
             const isSelf = m.email === currentEmail;
             return (
               <TableRow key={m.email}>
-                <TableCell className="w-full max-w-0 py-3 pl-6">
+                <TableRowHead className="w-full max-w-0 py-3 pl-6 whitespace-normal">
                   <div className="flex items-center gap-3">
                     <Avatar className="size-8 rounded-lg">
                       <AvatarFallback className="rounded-lg text-xs" aria-hidden>
                         {initials(m.name || m.email)}
                       </AvatarFallback>
                     </Avatar>
+                    {/* Wrapped, not cut short: two long addresses at one domain must be told apart. */}
                     <div className="min-w-0">
-                      <div className="truncate">
+                      <div className="wrap-anywhere">
                         {m.name || m.email}
                         {isSelf && <span className="ml-1 text-muted-foreground">(you)</span>}
                       </div>
                       {m.name && (
-                        <div className="mt-0.5 truncate text-xs text-muted-foreground">{m.email}</div>
+                        <div className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">{m.email}</div>
                       )}
                     </div>
                   </div>
-                </TableCell>
+                </TableRowHead>
                 <TableCell className="whitespace-nowrap">
                   {isOwner && !isSelf && !m.pending ? (
                     <Select

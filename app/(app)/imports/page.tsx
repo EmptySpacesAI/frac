@@ -1,10 +1,12 @@
 import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
 import { Card } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { accountOption } from "@/lib/accounts";
+import { atOnce } from "@/lib/atOnce";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatDate, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { importedTools } from "@/lib/tools/status";
 import { toolBank } from "@/lib/tools/deposits";
 import BankMatch from "./BankMatch";
@@ -26,9 +28,12 @@ export default async function ImportsPage() {
     db.account.findMany({ where: { type: { in: ["INCOME", "EXPENSE"] }, isArchived: false }, orderBy: { code: "asc" }, select: { id: true, code: true, name: true, type: true } }),
     importedTools(db),
   ]);
-  const banks = await Promise.all(imported.map(({ tool }) => toolBank(db, tool)));
+  // Two tools at a time: each asks several questions of the books, and a
+  // company that imports from many would hold most of the pool for one page.
+  const two = atOnce(2);
+  const banks = await Promise.all(imported.map(({ tool }) => two(() => toolBank(db, tool))));
   const ofType = (type: string) => accounts.filter((a) => a.type === type).map(accountOption);
-  const canEdit = role !== "VIEWER" && !demo;
+  const canEdit = mayEdit(role) && !demo;
 
   return (
     <div>
@@ -58,7 +63,7 @@ export default async function ImportsPage() {
               <TableBody>
                 {imported.map(({ tool, entries, from, to }) => (
                   <TableRow key={tool.id}>
-                    <TableCell className="pl-4 font-medium">{tool.name}</TableCell>
+                    <TableRowHead className="pl-4 font-medium">{tool.name}</TableRowHead>
                     <TableCell className="text-muted-foreground">
                       {formatDate(from)} to {formatDate(to)}
                     </TableCell>

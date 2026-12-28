@@ -3,7 +3,7 @@ import { z } from "zod";
 import { categorySide, isCardCode, isCashAccount, pickBankLine, RAMP_CLEARING_CODE, UNCATEGORIZED_CODE, UNCATEGORIZED_CODES } from "@/lib/accounts";
 import { loadFounders, ownerCodesOf } from "@/lib/categorize";
 import { namesAFounder, ownerDecidedCodes, type Direction } from "@/lib/categorize/decide";
-import { merchantKey, stripFeeSuffix } from "@/lib/categorize/normalize";
+import { ruleKeysOf, stripFeeSuffix } from "@/lib/categorize/normalize";
 import { isGenericKey } from "@/lib/categorize/rules";
 import { profileLabel } from "@/lib/companyProfile";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
@@ -44,14 +44,26 @@ type Row = {
   } | null;
 };
 
-/** The payee a row is waiting on, keyed as its rule would be; null when no rule could be learned from it. */
-export function payeeOf(row: Row): { matchKey: string; direction: Direction } | null {
+/**
+ * The payee a row is waiting on, under every key a suggestion for it may be
+ * stored by: the one its rule would be saved under today first, then the
+ * earlier shape of it (lib/categorize/normalize.ts → ruleKeysOf), which is
+ * what a suggestion kept from before the keys changed is filed under. Null
+ * when no rule could be learned from the row.
+ */
+function payeeKeysOf(row: Row): { matchKeys: string[]; direction: Direction } | null {
   const lines = row.journalEntry?.lines ?? [];
   const category = categorySide(lines, pickBankLine(row.source, lines, row.amountCents));
   if (category.length !== 1 || !UNCATEGORIZED_CODES.has(category[0].account.code)) return null;
-  const matchKey = merchantKey(row.description);
-  if (!matchKey || isGenericKey(matchKey)) return null;
-  return { matchKey, direction: directionOfBucket(category[0].account.code) };
+  const matchKeys = ruleKeysOf(row.description);
+  if (matchKeys.length === 0 || isGenericKey(matchKeys[0])) return null;
+  return { matchKeys, direction: directionOfBucket(category[0].account.code) };
+}
+
+/** The payee a row is waiting on, keyed as its rule would be; null when no rule could be learned from it. */
+export function payeeOf(row: Row): { matchKey: string; direction: Direction } | null {
+  const payee = payeeKeysOf(row);
+  return payee && { matchKey: payee.matchKeys[0], direction: payee.direction };
 }
 
 /** The company's own name as a bank may write it: any case, spacing or punctuation, its "Inc" run on or left off. */
@@ -120,10 +132,12 @@ export async function payeesToAsk(db: WorkspaceDb): Promise<Payee[]> {
       },
     });
     for (const row of rows) {
-      const payee = payeeOf(row);
-      if (!payee || seen.has(keyOf(payee)) || namesAFounder(row.description, founders)) continue;
+      const keys = payeeKeysOf(row);
+      // Answered under the key it had before counts as asked.
+      if (!keys || keys.matchKeys.some((matchKey) => seen.has(keyOf({ direction: keys.direction, matchKey }))) || namesAFounder(row.description, founders)) continue;
       const text = payeeText(row.description, founders.workspaceName);
       if (!text) continue;
+      const payee = { matchKey: keys.matchKeys[0], direction: keys.direction };
       seen.add(keyOf(payee));
       payees.push({ ...payee, text });
     }
@@ -227,7 +241,9 @@ const asking = new Set<string>();
  * answer isn't, and is asked about next time.
  */
 export async function suggestCategories(
-  db: WorkspaceDb
+  db: WorkspaceDb,
+  /** Who pressed the button: the call counts against their day too (lib/ai/usage.ts). */
+  userId: string
 ): Promise<{ ok: true; asked: number; suggested: number; left: number } | { ok: false; error: string }> {
   if (asking.has(db.workspaceId)) return { ok: false, error: "Someone here has just asked. Their suggestions will show in a moment." };
   asking.add(db.workspaceId);
@@ -268,7 +284,7 @@ export async function suggestCategories(
     };
 
     const client = aiClient();
-    const reserved = await reserveCall(db, mostTokens(request, MAX_TOKENS));
+    const reserved = await reserveCall(db, userId, mostTokens(request, MAX_TOKENS));
     let message: BetaMessage;
     try {
       message = await client.beta.messages.create({ ...request, ...fallbackFor(model) }, { signal: AbortSignal.timeout(DEADLINE_MS) });
@@ -338,6 +354,11 @@ async function suggestionRows(db: TenantDb) {
 /** The suggestion for a row, if it is still waiting and its payee has one. */
 export function suggestionFor(row: Row, stored: Map<string, Suggestion>): Suggestion | null {
   if (stored.size === 0) return null;
-  const payee = payeeOf(row);
-  return payee ? (stored.get(`${payee.direction}:${payee.matchKey}`) ?? null) : null;
+  const payee = payeeKeysOf(row);
+  if (!payee) return null;
+  for (const matchKey of payee.matchKeys) {
+    const found = stored.get(keyOf({ direction: payee.direction, matchKey }));
+    if (found) return found;
+  }
+  return null;
 }

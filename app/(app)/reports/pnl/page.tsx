@@ -6,7 +6,8 @@ import ReportIntro from "@/components/ReportIntro";
 import PeriodPicker from "@/components/PeriodPicker";
 import StatCard from "@/components/StatCard";
 import ReportSection from "@/components/ReportSection";
-import ExportButton, { PdfButton } from "@/components/ExportButton";
+import Downloads, { VIEWS, type View } from "./Downloads";
+import { COLUMN_HEAD, LAST_ROW_RULED_HEAVY, ROW, SECTION_HEAD, SECTION_ROW } from "../statementTable";
 import BasisSwitch, { AccrualNote } from "@/components/BasisSwitch";
 import { basisOf, type Basis } from "@/lib/accrual";
 import { profitAndLoss, profitAndLossByMonth, type ColumnRow, type MonthlyProfitAndLoss } from "@/lib/reports";
@@ -17,6 +18,7 @@ import { changeRatio, profitAndLossCompared, type ComparedProfitAndLoss } from "
 import { companyNow } from "@/lib/companyClock";
 import { cn } from "@/lib/utils";
 import { Card, CardFooter } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import Link from "next/link";
 import { Fragment } from "react";
 import { formatUSD } from "@/lib/money";
@@ -51,18 +53,7 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
             <BasisSwitch basis={basis} path="/reports/pnl" params={{ ...Object.fromEntries(periodParams(period)), ...(view === "total" ? {} : { view }) }} />
             <ViewSwitch period={period} view={view} basis={basis} />
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
-            {!noSuchBasis && (
-              <ExportButton
-                report={view === "total" ? "pnl" : view === "compare" ? "pnl-compared" : `pnl-by-${view}`}
-                workspaceId={workspace.id}
-                from={period.from}
-                to={period.to}
-                basis={basis}
-                presetId={view === "compare" ? period.presetId : undefined}
-              />
-            )}
-            {/* The period's totals; the other views are spreadsheets' work. */}
-            {view === "total" && <PdfButton statement="pnl" workspaceId={workspace.id} from={period.from} to={period.to} />}
+            <Downloads view={view} basis={basis} workspaceId={workspace.id} from={period.from} to={period.to} presetId={period.presetId} />
           </div>
         }
       />
@@ -106,15 +97,6 @@ export default async function PnlPage({ searchParams }: { searchParams: SP }) {
     </div>
   );
 }
-
-const VIEWS = [
-  { view: "total", label: "Total" },
-  { view: "month", label: "By month" },
-  { view: "compare", label: "Compare" },
-  { view: "class", label: "By class" },
-  { view: "location", label: "By location" },
-] as const;
-type View = (typeof VIEWS)[number]["view"];
 
 /** The views as links: which one lives in the URL with the period. */
 function ViewSwitch({ period, view: current, basis }: { period: Period; view: View; basis: Basis }) {
@@ -180,12 +162,12 @@ function Change({ now, was, upIsGood }: { now: number; was: number; upIsGood: bo
   const tone = diff === 0 ? "text-muted-foreground" : diff > 0 === upIsGood ? "text-positive" : "text-negative";
   return (
     <>
-      <td className={cn("px-2 py-1.5 text-right font-mono whitespace-nowrap", tone)}>
+      <TableCell className={cn("py-1.5 text-right font-mono", tone)}>
         {diff === 0 ? "—" : formatUSD(diff, { signed: "always" })}
-      </td>
-      <td className={cn("px-2 py-1.5 text-right font-mono whitespace-nowrap", ratio === null ? "text-muted-foreground" : tone)}>
+      </TableCell>
+      <TableCell className={cn("py-1.5 text-right font-mono", ratio === null ? "text-muted-foreground" : tone)}>
         {ratio === null || diff === 0 ? "—" : `${ratio > 0 ? "+" : "−"}${Math.abs(ratio * 100).toFixed(Math.abs(ratio) < 0.1 ? 1 : 0)}%`}
-      </td>
+      </TableCell>
     </>
   );
 }
@@ -209,13 +191,14 @@ function Compared({ period, report }: { period: Period; report: ComparedProfitAn
   }
   const columns = 2 + comparisons.length * 3;
   const money = (v: number) => (
-    <td className={cn("px-2 py-1.5 text-right font-mono whitespace-nowrap", v === 0 && "text-muted-foreground")}>{v === 0 ? "—" : <Money cents={v} />}</td>
+    <TableCell className={cn("py-1.5 text-right font-mono", v === 0 && "text-muted-foreground")}>{v === 0 ? "—" : <Money cents={v} />}</TableCell>
   );
   const row = (key: string, head: React.ReactNode, v: { amountCents: number; was: number[] }, upIsGood: boolean, cls: string) => (
-    <tr key={key} className={cls}>
-      <th scope="row" className="sticky left-0 max-w-44 truncate bg-card px-4 py-1.5 text-left font-[weight:inherit] sm:max-w-none">
+    <TableRow key={key} className={cn(ROW, cls)}>
+      {/* A long account name wraps at a phone's width: cut short, two accounts could read the same. */}
+      <TableRowHead className="sticky left-0 max-w-44 bg-card px-4 py-1.5 font-[weight:inherit] break-words whitespace-normal sm:max-w-none sm:whitespace-nowrap">
         {head}
-      </th>
+      </TableRowHead>
       {money(v.amountCents)}
       {v.was.map((w, i) => (
         <Fragment key={comparisons[i].id}>
@@ -223,15 +206,15 @@ function Compared({ period, report }: { period: Period; report: ComparedProfitAn
           <Change now={v.amountCents} was={w} upIsGood={upIsGood} />
         </Fragment>
       ))}
-    </tr>
+    </TableRow>
   );
   const section = (title: string, rows: ComparedProfitAndLoss["income"], total: ComparedProfitAndLoss["totalIncome"], upIsGood: boolean) => (
     <>
-      <tr className="bg-muted/50">
-        <th colSpan={columns} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+      <TableRow className={SECTION_ROW}>
+        <TableHead colSpan={columns} scope="colgroup" className={SECTION_HEAD}>
           {title}
-        </th>
-      </tr>
+        </TableHead>
+      </TableRow>
       {rows.map((r) =>
         row(
           r.id,
@@ -247,50 +230,42 @@ function Compared({ period, report }: { period: Period; report: ComparedProfitAn
       {row(`total-${title}`, `Total ${title.toLowerCase()}`, total, upIsGood, "border-t font-medium")}
     </>
   );
-  const head = "px-2 py-2 text-right text-xs font-medium whitespace-nowrap text-muted-foreground";
+  const head = cn(COLUMN_HEAD, "px-2 text-right align-bottom");
   return (
     <Card className="gap-0 overflow-hidden py-0">
-      {/* relative: holds the sr-only text in, which would widen the page otherwise. */}
-      <div
-        className="relative overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        tabIndex={0}
-        role="region"
-        aria-label="Profit and loss compared, scrolls sideways"
-      >
-        <table className="w-full text-sm">
-          <caption className="sr-only">Profit and loss compared with {comparisons.map((c) => c.label.toLowerCase()).join(" and ")}</caption>
-          <thead>
-            <tr className="border-b align-bottom">
-              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium text-muted-foreground">
-                Account
-              </th>
-              <th scope="col" className={head}>
-                <span className="block text-foreground">This period</span>
-                <SpanLines span={period} />
-              </th>
-              {comparisons.map((c) => (
-                <Fragment key={c.id}>
-                  <th scope="col" className={cn(head, "border-l")}>
-                    <span className="block text-foreground">{c.label}</span>
-                    <SpanLines span={c.span} />
-                  </th>
-                  <th scope="col" className={head}>
-                    Change<span className="sr-only"> from {c.label.toLowerCase()}</span>
-                  </th>
-                  <th scope="col" className={head}>
-                    %<span className="sr-only"> change from {c.label.toLowerCase()}</span>
-                  </th>
-                </Fragment>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {section("Income", income, totalIncome, true)}
-            {section("Expense", expense, totalExpense, false)}
-            {row("net", "Net income", netIncome, true, "border-t-2 font-medium")}
-          </tbody>
-        </table>
-      </div>
+      {/* Named, so the table scrolls sideways by keyboard (components/ui/table.tsx). */}
+      <Table aria-label={`Profit and loss compared with ${comparisons.map((c) => c.label.toLowerCase()).join(" and ")}`}>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead scope="col" className={cn(COLUMN_HEAD, "sticky left-0 bg-card px-4 align-bottom")}>
+              Account
+            </TableHead>
+            <TableHead scope="col" className={head}>
+              <span className="block text-foreground">This period</span>
+              <SpanLines span={period} />
+            </TableHead>
+            {comparisons.map((c) => (
+              <Fragment key={c.id}>
+                <TableHead scope="col" className={cn(head, "border-l")}>
+                  <span className="block text-foreground">{c.label}</span>
+                  <SpanLines span={c.span} />
+                </TableHead>
+                <TableHead scope="col" className={head}>
+                  Change<span className="sr-only"> from {c.label.toLowerCase()}</span>
+                </TableHead>
+                <TableHead scope="col" className={head}>
+                  %<span className="sr-only"> change from {c.label.toLowerCase()}</span>
+                </TableHead>
+              </Fragment>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody className={LAST_ROW_RULED_HEAVY}>
+          {section("Income", income, totalIncome, true)}
+          {section("Expense", expense, totalExpense, false)}
+          {row("net", "Net income", netIncome, true, "border-t-2 font-medium")}
+        </TableBody>
+      </Table>
     </Card>
   );
 }
@@ -355,39 +330,39 @@ type Columns = { income: ColumnRow[]; expense: ColumnRow[]; totals: { income: nu
 /** Accounts down, months or classes across, a total at the end. */
 function ColumnsTable({ caption, report, columns }: { caption: string; report: Columns; columns: Array<{ key: string; label: string; href?: string; title?: string }> }) {
   const { income, expense, totals } = report;
-  const cellCls = "px-3 py-1.5 text-right font-mono tabular-nums whitespace-nowrap";
+  const cellCls = "px-3 py-1.5 text-right font-mono tabular-nums";
   const section = (title: string, rows: ColumnRow[], columnTotals: number[], label: string) => (
     <>
-      <tr className="bg-muted/50">
-        <th colSpan={columns.length + 2} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+      <TableRow className={SECTION_ROW}>
+        <TableHead colSpan={columns.length + 2} scope="colgroup" className={SECTION_HEAD}>
           {title}
-        </th>
-      </tr>
+        </TableHead>
+      </TableRow>
       {rows.map((r) => (
-        <tr key={r.id} className="border-t">
-          <th scope="row" className="sticky left-0 bg-card px-4 py-1.5 text-left font-normal whitespace-nowrap">
+        <TableRow key={r.id} className={ROW}>
+          <TableRowHead className="sticky left-0 bg-card px-4 py-1.5">
             <span className="mr-2 text-muted-foreground">{r.code}</span>
             {r.name}
-          </th>
+          </TableRowHead>
           {r.amounts.map((v, i) => (
-            <td key={i} className={cn(cellCls, v === 0 && "text-muted-foreground")}>
+            <TableCell key={i} className={cn(cellCls, v === 0 && "text-muted-foreground")}>
               {v === 0 ? "—" : <Money cents={v} />}
-            </td>
+            </TableCell>
           ))}
-          <td className={cn(cellCls, "font-medium")}><Money cents={r.total} /></td>
-        </tr>
+          <TableCell className={cn(cellCls, "font-medium")}><Money cents={r.total} /></TableCell>
+        </TableRow>
       ))}
-      <tr className="border-t font-medium">
-        <th scope="row" className="sticky left-0 bg-card px-4 py-1.5 text-left whitespace-nowrap">
+      <TableRow className={cn(ROW, "font-medium")}>
+        <TableRowHead className="sticky left-0 bg-card px-4 py-1.5 font-[weight:inherit]">
           {label}
-        </th>
+        </TableRowHead>
         {columnTotals.map((v, i) => (
-          <td key={i} className={cellCls}>
+          <TableCell key={i} className={cellCls}>
             <Money cents={v} />
-          </td>
+          </TableCell>
         ))}
-        <td className={cellCls}><Money cents={sum(columnTotals)} /></td>
-      </tr>
+        <TableCell className={cellCls}><Money cents={sum(columnTotals)} /></TableCell>
+      </TableRow>
     </>
   );
 
@@ -396,56 +371,47 @@ function ColumnsTable({ caption, report, columns }: { caption: string; report: C
   }
   return (
     <Card className="gap-0 overflow-hidden py-0">
-      {/* A focusable region, so the columns past the edge scroll by keyboard (R-M57);
-          the outline inset, as components/ui/table.tsx draws it, since the Card clips. Relative, or the hidden caption widens the page. */}
-      <div
-        className="relative overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        tabIndex={0}
-        role="region"
-        aria-label={`${caption}, scrolls sideways`}
-      >
-        <table className="w-full text-sm">
-          <caption className="sr-only">{caption}</caption>
-          <thead>
-            <tr className="border-b">
-              <th scope="col" className="sticky left-0 bg-card px-4 py-2 text-left text-xs font-medium text-muted-foreground">
-                Account
-              </th>
-              {columns.map((c) => (
-                <th key={c.key} scope="col" className="px-3 py-2 text-right text-xs font-medium whitespace-nowrap text-muted-foreground">
-                  {c.href ? (
-                    <Link href={c.href} title={c.title} className="inline-block max-w-40 truncate align-bottom hover:text-foreground hover:underline">
-                      {c.label}
-                    </Link>
-                  ) : (
-                    c.label
-                  )}
-                </th>
-              ))}
-              <th scope="col" className="px-3 py-2 text-right text-xs font-medium text-muted-foreground">
-                Total
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {section("Income", income, totals.income, "Total income")}
-            {section("Expense", expense, totals.expense, "Total expense")}
-            <tr className="border-t-2 font-medium">
-              <th scope="row" className="sticky left-0 bg-card px-4 py-2 text-left whitespace-nowrap">
-                Net income
-              </th>
-              {totals.net.map((v, i) => (
-                <td key={i} className={cn(cellCls, "py-2", v >= 0 ? "text-positive" : "text-negative")}>
-                  <Money cents={v} />
-                </td>
-              ))}
-              <td className={cn(cellCls, "py-2", sum(totals.net) >= 0 ? "text-positive" : "text-negative")}>
-                <Money cents={sum(totals.net)} />
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      {/* Named, so the columns past the edge scroll by keyboard (components/ui/table.tsx). */}
+      <Table aria-label={caption}>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead scope="col" className={cn(COLUMN_HEAD, "sticky left-0 bg-card px-4")}>
+              Account
+            </TableHead>
+            {columns.map((c) => (
+              <TableHead key={c.key} scope="col" className={cn(COLUMN_HEAD, "px-3 text-right")}>
+                {c.href ? (
+                  <Link href={c.href} title={c.title} className="inline-block max-w-40 truncate align-bottom hover:text-foreground hover:underline">
+                    {c.label}
+                  </Link>
+                ) : (
+                  c.label
+                )}
+              </TableHead>
+            ))}
+            <TableHead scope="col" className={cn(COLUMN_HEAD, "px-3 text-right")}>
+              Total
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody className={LAST_ROW_RULED_HEAVY}>
+          {section("Income", income, totals.income, "Total income")}
+          {section("Expense", expense, totals.expense, "Total expense")}
+          <TableRow className={cn(ROW, "border-t-2 font-medium")}>
+            <TableRowHead className="sticky left-0 bg-card px-4 py-2 font-[weight:inherit]">
+              Net income
+            </TableRowHead>
+            {totals.net.map((v, i) => (
+              <TableCell key={i} className={cn(cellCls, "py-2", v >= 0 ? "text-positive" : "text-negative")}>
+                <Money cents={v} />
+              </TableCell>
+            ))}
+            <TableCell className={cn(cellCls, "py-2", sum(totals.net) >= 0 ? "text-positive" : "text-negative")}>
+              <Money cents={sum(totals.net)} />
+            </TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
     </Card>
   );
 }

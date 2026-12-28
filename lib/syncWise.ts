@@ -16,12 +16,13 @@ import {
   NORMAL_BALANCE,
   isWiseAccountCode,
 } from "@/lib/accounts";
-import { plainMoney, toMinorUnits, toUsdCents } from "@/lib/currency";
+import { formatMoney, plainMoney, toMinorUnits, toUsdCents } from "@/lib/currency";
 import { stripFeeSuffix } from "@/lib/categorize/normalize";
 import { bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
-import { loadAccountsAndCategorizer, type AccountRow, type ReportedBalance, type SyncOptions } from "@/lib/sync";
+import { credentialChanged, loadAccountsAndCategorizer, type AccountRow, type ReportedBalance, type SyncOptions } from "@/lib/sync";
+import { publicMessage, Refused } from "@/lib/result";
 import { paysBrexCard } from "@/lib/feedSigns";
-import { bankDay } from "@/lib/period";
+import { bankDay, DAY_MS, toInputDate } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
 
 // Wise Business sync. Read the decisions and traps in docs/wise.md before
@@ -48,6 +49,12 @@ export type WiseSyncResult = {
   fetchedThrough: Date | null;
   /** What Wise says each currency's account holds now (lib/reconcile.ts). */
   reported?: ReportedBalance[];
+  /**
+   * Ledger accounts whose balance Wise no longer shows while the books still
+   * hold money there (closedBalances): the figure reported for them earlier
+   * is no longer the bank's, and the caller takes it out.
+   */
+  unreported?: string[];
 };
 
 export type WiseCtx = {
@@ -134,7 +141,7 @@ async function accountForCurrency(
           }
         }
         if (!code) {
-          throw new Error(
+          throw new Refused(
             `No free account code in the Wise band ${WISE_CODE_MIN}-${WISE_CODE_MAX} for ${cur}.`
           );
         }
@@ -162,7 +169,32 @@ async function accountForCurrency(
       if (!isCollision || attempt === 1) throw e;
     }
   }
-  throw new Error(`Could not allocate an account for ${cur}.`);
+  throw new Refused(`Could not allocate an account for ${cur}.`);
+}
+
+/**
+ * The currencies the books keep a Wise account for that no balance answered
+ * for. Wise answers the same for a currency never opened and, as far as is
+ * known, for a balance closed since the last sync (docs/wise.md), so this
+ * alone proves nothing: the sync says so only where the books still hold money.
+ */
+export function closedBalances(held: string[], found: string[]): string[] {
+  const open = new Set(found.map((c) => c.toUpperCase()));
+  return [...new Set(held.map((c) => c.toUpperCase()))].filter((c) => !open.has(c));
+}
+
+/** What an account holds in the books, in its own currency's minor units (as lib/reconcile.ts reads it). */
+async function booksHold(db: WorkspaceDb, accountId: string, currency: string): Promise<number> {
+  const cur = currency.toUpperCase();
+  if (cur === "USD") {
+    const sum = await db.journalLine.aggregate({ where: { accountId }, _sum: { debitCents: true, creditCents: true } });
+    return Number(sum._sum.debitCents ?? 0) - Number(sum._sum.creditCents ?? 0);
+  }
+  const sum = await db.journalLine.aggregate({
+    where: { accountId, nativeCurrency: { equals: cur, mode: "insensitive" } },
+    _sum: { nativeDebitCents: true, nativeCreditCents: true },
+  });
+  return Number(sum._sum.nativeDebitCents ?? 0) - Number(sum._sum.nativeCreditCents ?? 0);
 }
 
 // Numeric coercion at the boundary. The live probe (2026-09-03) saw JSON
@@ -261,7 +293,7 @@ const KNOWN_DETAIL_TYPES = new Set([
   "CARD_ORDER_CHECKOUT",
 ]);
 
-export type WiseLineResult =
+type WiseLineResult =
   | { ok: true; lines: JournalLineInput[] }
   | { ok: false; skip: true }
   | { ok: false; error: string };
@@ -542,7 +574,23 @@ export async function syncWise(
   }
 
   const [ctx, timeZone] = await Promise.all([loadContext(db), companyTimeZone(db)]);
-  const start = opts.since ?? new Date(now.getTime() - HISTORY_DAYS * 24 * 60 * 60 * 1000);
+  // A currency the books hold money in that Wise shows no balance for: most
+  // likely the balance was emptied and closed since the last sync, and the
+  // rows that emptied it can't be pulled any more. Said every sync until the
+  // account is squared by hand; the cursor isn't held for it, since no later
+  // pull would read differently.
+  for (const cur of closedBalances(held, balances.map((b) => b.currency))) {
+    const accountId = ctx.byCurrency.get(cur);
+    if (!accountId) continue;
+    const units = await booksHold(db, accountId, cur);
+    if (units === 0) continue;
+    res.errors.push(
+      `Wise shows no ${cur} balance any more, but the ${cur} account here still holds ${formatMoney(units, cur)}. ` +
+        `If the balance was closed, its last transactions weren't synced: add them by hand from Wise's ${cur} statement.`
+    );
+    (res.unreported ??= []).push(accountId);
+  }
+  const start = opts.since ?? new Date(now.getTime() - HISTORY_DAYS * DAY_MS);
   const windows = statementWindows(start, now);
 
   // One historical rate lookup per (currency, day), reused across every
@@ -584,11 +632,11 @@ export async function syncWise(
           errors.push(...statement.rejected.map((r) => `statement ${currency} ${r}`));
           // Said, not held for: the same window would read the same way again.
           const gap = statementGap(statement, currency);
-          if (gap) errors.push(`statement ${currency} ${w.from.toISOString().slice(0, 10)}: ${gap}`);
+          if (gap) errors.push(`statement ${currency} ${toInputDate(w.from)}: ${gap}`);
         } catch (e) {
           fetchFailed = true;
           errors.push(
-            `statement ${currency} ${w.from.toISOString().slice(0, 10)}: ` +
+            `statement ${currency} ${toInputDate(w.from)}: ` +
               `${e instanceof Error ? e.message : String(e)}`
           );
         }
@@ -597,6 +645,8 @@ export async function syncWise(
     })
   );
   if (fetched.some((f) => f.failed)) res.fetchedThrough = null;
+  // Before the first account is made or row booked.
+  if (await credentialChanged(opts, res, "Wise token or profile")) return res;
 
   // Report unrecognized detail types once per sync rather than per transaction.
   // The booking rules map the documented enum; anything outside it falls into a
@@ -626,7 +676,9 @@ export async function syncWise(
     } catch (e) {
       // None of this balance's rows can book without its account: pull the
       // window again next time rather than move the cursor past them (S11).
-      res.errors.push(`account ${currency}: ${e instanceof Error ? e.message : String(e)}`);
+      // A full band in its own words; a database error is logged and said
+      // plainly, since this is saved as the connection's last error.
+      res.errors.push(`account ${currency}: ${publicMessage(e, `[sync] wise account ${currency}`)}`);
       res.fetchedThrough = null;
       continue;
     }

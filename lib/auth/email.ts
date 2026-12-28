@@ -1,7 +1,7 @@
 import { BRAND } from "@/lib/brand";
 import { systemDb } from "@/lib/db";
 import { slidingWindow } from "@/lib/slidingWindow";
-import { clientIp } from "@/lib/oauthHttp";
+import { addressBucket, clientIp } from "@/lib/oauthHttp";
 import { LINK_MINUTES } from "./constants";
 
 // The emails Frac sends, through Resend's HTTP API (no SDK: one POST): a link
@@ -45,9 +45,25 @@ const ALL = "all";
 const PER_ASKER_PER_HOUR = 10;
 const perAsker = slidingWindow(PER_ASKER_PER_HOUR, 3_600_000);
 
-/** Who asked for an email, as the load balancer saw them, or null when nothing says. */
+/**
+ * Who asked for an email, as the load balancer saw them, or null when nothing
+ * says. An IPv6 asker is their /64 (addressBucket), or each address of a host's
+ * own block had ten more.
+ */
 export function askerOf(request: Pick<Request, "headers"> | undefined): string | null {
-  return request ? clientIp(request) : null;
+  const ip = request ? clientIp(request) : null;
+  return ip ? addressBucket(ip) : null;
+}
+
+/**
+ * Counts one request for a set-password link against whoever asked, account
+ * or no account behind the address: false when their hour is spent. Better
+ * Auth calls sendResetPassword only for an address that has an account, so
+ * counted there the asker's allowance fell only when the account existed, and
+ * how many create-account links they could still ask for said which it was.
+ */
+export function mayAskForReset(asker: string | null): boolean {
+  return !asker || perAsker.take(asker);
 }
 
 /** The inbox an address delivers to, as far as counting goes. */
@@ -188,11 +204,10 @@ export function sendAlreadyHaveAccountEmail(to: string, providerIds: string[], l
  * password on the old holder's account, and a suspended Workspace user who had
  * set one would keep getting in.
  */
-export function sendSetPasswordEmail(user: { id: string; email: string }, url: string, asker: string | null): void {
-  if (!mayEmail(user.email, asker)) {
-    console.error(
-      `[auth] email not sent: ${PER_ADDRESS_PER_HOUR} an hour already sent to this inbox, ${PER_ASKER_PER_HOUR} asked for from here, or ${ALL_PER_HOUR} to all.`
-    );
+export function sendSetPasswordEmail(user: { id: string; email: string }, url: string): void {
+  // The asker was counted when they asked (mayAskForReset), not again here.
+  if (!mayEmail(user.email, null)) {
+    console.error(`[auth] email not sent: ${PER_ADDRESS_PER_HOUR} an hour already sent to this inbox, or ${ALL_PER_HOUR} to all.`);
     return;
   }
   send(user.email, setPasswordEmail(user, url));

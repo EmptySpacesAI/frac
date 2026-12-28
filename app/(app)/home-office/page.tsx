@@ -3,7 +3,7 @@ import Money from "@/components/Money";
 import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
 import StatCard from "@/components/StatCard";
-import YearPicker from "@/components/YearPicker";
+import YearNav from "@/components/YearNav";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -13,6 +13,7 @@ import { carriedInto, homeOfficeBasis, homeOfficeDeduction, homeOfficeYears, typ
 import { COSTS, homeOfficeFigure, SIMPLIFIED_MAX_SQFT, type CostKey } from "@/lib/homeOfficeMath";
 import { formatUSD } from "@/lib/money";
 import { formatDate, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { single } from "@/lib/searchParams";
 import HomeOfficeDialog from "./HomeOfficeDialog";
 import { OpenSettingsButton, RemoveHomeOfficeButton } from "./HomeOfficeButtons";
@@ -22,12 +23,16 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Home office" };
 
 export default async function HomeOfficePage({ searchParams }: { searchParams: Promise<{ year?: string }> }) {
-  const { db, workspace } = await requireWorkspace();
-  const today = await companyToday(db);
+  const { db, workspace, role } = await requireWorkspace();
+  const canEdit = mayEdit(role);
+  // The business type is read once here, for the year shown and each earlier one carriedInto works out.
+  const [today, basis] = await Promise.all([companyToday(db), homeOfficeBasis(db)]);
   const years = await homeOfficeYears(db, today);
   const asked = Number(single(await searchParams).year);
   const year = years.includes(asked) ? asked : years[0];
-  const [h, carriedIn] = await Promise.all([homeOfficeDeduction(db, year), carriedInto(db, year)]);
+  const h = await homeOfficeDeduction(db, year, { basis });
+  // Only a form asks for it, and after the year itself: its earlier years are each a profit and loss too.
+  const carriedIn = canEdit && h.basis !== null && h.basis !== "REIMBURSE" ? await carriedInto(db, year, basis) : {};
   if (h.basis === null || h.basis === "REIMBURSE") {
     return (
       <div>
@@ -37,9 +42,9 @@ export default async function HomeOfficePage({ searchParams }: { searchParams: P
     );
   }
   const partner = h.basis === "PARTNER";
-  const changed = h.offices.length > 0 && (await homeOfficeBasis(db)) !== h.basis;
+  const changed = h.offices.length > 0 && basis !== h.basis;
   const dialog = { workspaceId: workspace.id, year, partner, carriedIn };
-  const add = (
+  const add = canEdit && (
     <HomeOfficeDialog {...dialog}>
       <Button>
         <Plus />
@@ -55,7 +60,7 @@ export default async function HomeOfficePage({ searchParams }: { searchParams: P
         subtitle={h.offices.length ? `${formatUSD(h.deductionCents)} for ${year}` : undefined}
         actions={
           <>
-            <YearPicker years={years.slice(0, 6)} year={year} path="/home-office" />
+            <YearNav years={years.slice(0, 6)} year={year} href={(y) => `/home-office?year=${y}`} />
             {partner && h.offices.length > 0 && !changed && add}
           </>
         }
@@ -78,13 +83,13 @@ export default async function HomeOfficePage({ searchParams }: { searchParams: P
                 Either $5 a square foot, up to {SIMPLIFIED_MAX_SQFT} square feet, or the office&apos;s share of what the home cost. You can change the method each year.
               </EmptyDescription>
             </EmptyHeader>
-            <EmptyContent>{add}</EmptyContent>
+            {add && <EmptyContent>{add}</EmptyContent>}
           </Empty>
         </Card>
       ) : (
         <div className="flex flex-col gap-8">
           {h.offices.map((o) => (
-            <Office key={o.office.id} {...o} year={h} soFar={year === today.getUTCFullYear()} dialog={dialog} />
+            <Office key={o.office.id} {...o} year={h} soFar={year === today.getUTCFullYear()} dialog={dialog} canEdit={canEdit} />
           ))}
         </div>
       )}
@@ -98,7 +103,8 @@ function Office({
   year: h,
   soFar,
   dialog,
-}: HomeOfficeYear["offices"][number] & { year: HomeOfficeYear; soFar: boolean; dialog: { workspaceId: string; year: number; partner: boolean; carriedIn: Record<string, number> } }) {
+  canEdit,
+}: HomeOfficeYear["offices"][number] & { year: HomeOfficeYear; soFar: boolean; canEdit: boolean; dialog: { workspaceId: string; year: number; partner: boolean; carriedIn: Record<string, number> } }) {
   const name = o.person ? `${o.person}'s home office` : "The home office";
   const loss = !dialog.partner && (h.profitCents ?? 0) < 0;
   const limited = f.deductionCents < f.beforeLimitCents;
@@ -108,6 +114,7 @@ function Office({
     <section aria-label={name}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-medium">{o.person ? name : o.method === "SIMPLIFIED" ? "Simplified method" : "Actual costs"}</h2>
+        {canEdit && (
         <div className="flex gap-2">
           <HomeOfficeDialog
             {...dialog}
@@ -132,6 +139,7 @@ function Office({
           </HomeOfficeDialog>
           <RemoveHomeOfficeButton id={o.id} name={name} />
         </div>
+        )}
       </div>
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Deduction" value={<Money cents={f.deductionCents} />} emphasized>

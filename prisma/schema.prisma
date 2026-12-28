@@ -148,6 +148,11 @@ model JournalLine {
   // Units of USD per 1 unit of nativeCurrency, as applied at booking time.
   fxRateToUsd       Float?
 
+  // A person moved this line back to an Uncategorized bucket (6900 or 4990),
+  // to wait there for a decision: the post-sync pass leaves it alone
+  // (lib/categorize/recategorize.ts). Means nothing on any other account.
+  keptUncategorized Boolean @default(false)
+
   // Both composite, so a line can never sit in a different workspace from its
   // entry or its account. accountId arrives from the browser in several server
   // actions, and a foreign-key check bypasses RLS — without the workspaceId in
@@ -226,6 +231,8 @@ model Transaction {
   documents Document[]
   tags      TransactionTag[]
   notes     TransactionNote[]
+  rejectedTransfersLow  TransferRejection[] @relation("TransferRejectionLow")
+  rejectedTransfersHigh TransferRejection[] @relation("TransferRejectionHigh")
   invoicePayments InvoicePayment[]
   billPayments    BillPayment[]
   loanPayment LoanPayment?
@@ -377,6 +384,26 @@ model TransactionNote {
   transaction Transaction @relation(fields: [workspaceId, transactionId], references: [workspaceId, id], onDelete: Cascade)
 
   @@index([workspaceId, transactionId, createdAt])
+}
+
+// Two transactions a person unmatched as a transfer (lib/transfers.ts →
+// unpairTransfer): the matchers that run after every sync leave the pair alone
+// from then on; a person may still match the two by hand, which clears it.
+// `lowId` and `highId` are the two transaction ids in order, so a pair has
+// one row whichever half was unmatched from.
+model TransferRejection {
+  id          String   @id @default(cuid())
+  workspaceId String   @default(dbgenerated("current_workspace_id()"))
+  lowId       String
+  highId      String
+  createdAt   DateTime @default(now())
+
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  low       Transaction @relation("TransferRejectionLow", fields: [workspaceId, lowId], references: [workspaceId, id], onDelete: Cascade)
+  high      Transaction @relation("TransferRejectionHigh", fields: [workspaceId, highId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([workspaceId, lowId, highId])
+  @@index([workspaceId, highId])
 }
 
 // A Document's file. One row per document, read only to serve it.
@@ -627,6 +654,9 @@ model MileageTrip {
   toPlace     String
   milesTenths Int
   journalEntryId String?
+  // The form's own id for the trip it adds, so a save sent again finds the
+  // first and adds no second (lib/mileage.ts).
+  clientReference String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -634,6 +664,7 @@ model MileageTrip {
   // The migration writes ON DELETE SET NULL ("journalEntryId").
   journalEntry JournalEntry? @relation(fields: [workspaceId, journalEntryId], references: [workspaceId, id], onDelete: SetNull, onUpdate: NoAction)
 
+  @@unique([workspaceId, clientReference])
   @@index([workspaceId, date])
   @@index([workspaceId, journalEntryId])
 }
@@ -771,6 +802,7 @@ model Workspace {
   statementReconciliations StatementReconciliation[]
   statementLines   StatementLine[]
   transactionNotes TransactionNote[]
+  transferRejections TransferRejection[]
   customers        Customer[]
   invoices         Invoice[]
   invoiceLines     InvoiceLine[]
@@ -829,6 +861,8 @@ model Invitation {
 
   @@unique([workspaceId, email])
   @@index([email])
+  // Deleting the inviter sets this to NULL, and their invitations are withdrawn by it.
+  @@index([invitedByUserId])
 }
 
 // A person, across every workspace they belong to. Created by Better Auth on
@@ -857,6 +891,19 @@ model User {
   apiTokens   ApiToken[]
   oauthCodes  OAuthCode[]
   invitationsSent Invitation[] @relation("InvitationsSent")
+  companyCreations CompanyCreation[]
+}
+
+// One row each time a person makes a company, kept for a day: the limit on how
+// many they may make in 24 hours (lib/workspaces.ts). Not counted from
+// Workspace, whose row goes when the company is deleted.
+model CompanyCreation {
+  userId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, createdAt])
 }
 
 // What an AI assistant presents instead of a browser session: a bearer token
@@ -1097,11 +1144,9 @@ model WorkspaceSettings {
   simplefinLastAttemptAt DateTime?
   simplefinLastError     String?
   // Which ledger account each SimpleFIN account feeds, by the account's
-  // connection and id: { name, bank, currency, accountId, decided }
-  // (lib/syncSimplefin.ts → SimplefinLinks).
+  // connection and id: { name, bank, currency, accountId, decided, owedFrom? }
+  // (lib/simplefinLinks.ts → SimplefinLinks).
   simplefinAccounts      Json?
-  // A sync of this workspace is running, since then: the lease that keeps
-  // two from overlapping across tasks and scripts; stale after 15 minutes.
   // What the company is: a key of lib/companyProfile.ts → ENTITY_TYPES
   // ("S_CORP") and of INDUSTRIES ("RESTAURANT"). They pick its chart, where an
   // owner's money books and which form its tax lines name. Null on a company
@@ -1114,7 +1159,13 @@ model WorkspaceSettings {
   // company's goes to Anthropic (lib/ai/config.ts → aiOn).
   aiEnabled Boolean @default(false)
 
+  // A sync of this workspace is running, since then: the lease that keeps
+  // two from overlapping across tasks and scripts; stale after 15 minutes.
   syncingSince       DateTime?
+  // When the last sync of this workspace let go of its lease, whichever banks
+  // it ran and whatever it found: how Integrations knows a sync it is waiting
+  // on has finished (lib/syncWorkspace.ts → withSyncLock).
+  syncFinishedAt     DateTime?
   // What each bank last reported as its balance, by ledger account id:
   // { cents, currency, asOf }. lib/reconcile.ts compares the books with it.
   reportedBalances   Json?
@@ -1194,6 +1245,8 @@ model Customer {
   email       String?
   address     String?
   isArchived  Boolean  @default(false)
+  // The form's own name for a new customer, so a lost response isn't a second one.
+  clientReference String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -1201,6 +1254,7 @@ model Customer {
   invoices  Invoice[]
 
   @@unique([workspaceId, id])
+  @@unique([workspaceId, clientReference])
 }
 
 // What every new invoice starts from, one row per company, made on first use.
@@ -1270,6 +1324,7 @@ model Invoice {
   @@unique([workspaceId, clientReference])
   @@index([workspaceId, customerId])
   @@index([workspaceId, date])
+  @@index([workspaceId, taxAccountId])
 }
 
 model InvoiceLine {
@@ -1466,6 +1521,25 @@ model AiUsage {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@id([workspaceId, day])
+}
+
+// The same count for one person across every company they are in, and for the
+// whole server. Global, and tied to nothing that can be deleted: a company's
+// AiUsage goes with the company, and its day would begin again with the next
+// one made (lib/ai/usage.ts).
+model AiUserUsage {
+  userId String
+  day    DateTime @db.Date
+  calls  Int      @default(0)
+  tokens Int      @default(0)
+
+  @@id([userId, day])
+}
+
+model AiServerUsage {
+  day    DateTime @id @db.Date
+  calls  Int      @default(0)
+  tokens Int      @default(0)
 }
 
 // Something the company buys to sell: docs/inventory.md. What is in stock and

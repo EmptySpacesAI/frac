@@ -21,7 +21,7 @@ import {
   type NameType,
   type TinType,
 } from "@/lib/form1099Fields";
-import { endOfDay } from "@/lib/period";
+import { DAY_MS, endOfDay } from "@/lib/period";
 import { NO_PAYEE, payeeAccountCodes, paymentsByPayee, type PayeeTotal } from "@/lib/reports";
 import { Refused } from "@/lib/result";
 
@@ -104,21 +104,16 @@ const view = (row: Record<keyof typeof VIEW, unknown>) => row as TaxParty;
 /** Where a number is sealed to: a ciphertext copied to another company or another person doesn't open. */
 const sealedAt = (workspaceId: string, id: string) => `${workspaceId}:TaxParty:${id}:tin`;
 
-export async function taxPayer(db: TenantDb): Promise<TaxParty | null> {
-  const row = await db.taxParty.findFirst({ where: { kind: "PAYER" }, select: VIEW });
-  return row && view(row);
-}
-
 // "That number is Jane Doe's" answers a guess. An editor sees everyone's last
 // four and may not see the rest, and five digits are few enough for a script to
 // try them all. So a company's saves compare against a number on file only this
 // often; two people whose numbers end alike by chance come nowhere near it. The
 // app is one process, so a count here is enough (as lib/exports.ts → claimExport).
 const COMPARES_A_DAY = 20;
-const DAY_MS = 24 * 60 * 60_000;
 const compares = new Map<string, number[]>();
 
-function claimCompare(workspaceId: string, now = Date.now()): boolean {
+function claimCompare(workspaceId: string): boolean {
+  const now = Date.now();
   const recent = (compares.get(workspaceId) ?? []).filter((t) => now - t < DAY_MS);
   const ok = recent.length < COMPARES_A_DAY;
   if (ok) recent.push(now);
@@ -254,7 +249,7 @@ export type Contractor = {
   missing: string[];
 };
 
-export type Year1099 = {
+type Year1099 = {
   year: number;
   thresholdCents: number;
   payer: TaxParty | null;

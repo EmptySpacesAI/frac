@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const ctx = await requireWorkspace();
-  const { db, workspace, role, demo } = ctx;
+  const { db, workspace, userId, role, demo } = ctx;
   if (demo) return new NextResponse(DEMO_ONLY, { status: 403 });
   if (sp.get("ws") !== workspace.id) {
     return new NextResponse(`You've switched to ${workspace.name} in another tab. Reload the page, then download again.`, { status: 409 });
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
   if (role !== "OWNER") return new NextResponse("Only an owner can download the 1099 file: it has everyone's taxpayer numbers.", { status: 403 });
   const year = Number(sp.get("year"));
   if (!Number.isInteger(year) || year < 2000 || year > (await companyNow(db)).getFullYear()) return new NextResponse("Pick a year.", { status: 400 });
-  const slot = claimExport(workspace.id);
+  const slot = claimExport({ workspaceId: workspace.id, userId });
   if (!slot.ok) return new NextResponse(slot.error, { status: 429 });
   try {
     const file = await necFile(db, workspace.slug, year);

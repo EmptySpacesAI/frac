@@ -10,9 +10,10 @@
 // public, so the reader is also held to the variants it must tolerate. Reading
 // and planning are pure and run in CI's `check`; the import needs a local
 // database (CI's db-check has one). Workspaces are deleted afterwards.
+import { local } from "./kit";
 import { xlsx, zip } from "./xlsxFile";
-import { accountKey, planQboImport, readQboAccountList, readQboJournal, type ExistingAccount } from "@/lib/quickbooks";
-import { excelSerialDay, looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
+import { accountKey, changedSince, planQboImport, readQboAccountList, readQboJournal, type ExistingAccount } from "@/lib/quickbooks";
+import { Dates1904, excelSerialDay, looksLikeXlsx, NotASpreadsheet, readXlsx } from "@/lib/xlsx";
 import { parseCsv } from "@/lib/csvImport";
 import { isCardCode, isLongTermLiability, isRevenueCode } from "@/lib/accounts";
 
@@ -198,7 +199,7 @@ function pure() {
   const earned = [{ date: new Date("2024-01-01"), type: "Deposit", num: "", name: "", row: 6, lines: [{ account: "Checking", memo: "", debitCents: 300, creditCents: 0 }, { account: "Interest Earned", memo: "", debitCents: 0, creditCents: 100 }, { account: "Consulting", memo: "", debitCents: 0, creditCents: 200 }] }];
   const incomeKind = (type: string) => { const r = readQboAccountList([["Account", "Type"], ["x", type]]); return r.ok ? r.accounts[0].kind : undefined; };
   const earnedCodes = (interest: string, consulting: string) => {
-    const p = planQboImport(earned, [...list.accounts, { name: "Interest Earned", qboType: "Other Income", kind: incomeKind("Other Income")!, description: "", number: interest }, { name: "Consulting", qboType: "Income", kind: incomeKind("Income")!, description: "", number: consulting }], CHART);
+    const p = planQboImport(earned, [...list.accounts, { name: "Interest Earned", kind: incomeKind("Other Income")!, description: "", number: interest }, { name: "Consulting", kind: incomeKind("Income")!, description: "", number: consulting }], CHART);
     return p.ok ? p.accounts.filter((a) => a.qboName !== "Checking").map((a) => a.code).join() : "refused";
   };
   check("other income stays out of the sales range the revenue figure reads, and sales stay in it", earnedCodes("", "") === "4200,4001" && earnedCodes("4050", "4500") === "4200,4001" && earnedCodes("4300", "4060") === "4300,4060" && !isRevenueCode("4200") && isRevenueCode("4001"), `${earnedCodes("", "")} ${earnedCodes("4050", "4500")} ${earnedCodes("4300", "4060")}`);
@@ -229,9 +230,64 @@ function pure() {
   const again = planQboImport(j.entries, list.accounts, CHART);
   check("an entry's reference is the same on every read, and two identical entries get two", plan.ok && again.ok && twice.ok && plan.entries.map((e) => e.reference).join() === again.entries.map((e) => e.reference).join() && new Set(twice.entries.map((e) => e.reference)).size === 5 && twice.entries[4].reference === `${twice.entries[3].reference}:1` && /^qbo:[0-9a-f]{32}$/.test(plan.entries[0].reference));
   check("long-term liabilities land where the balance sheet reads them as long-term", isLongTermLiability("2500") && isLongTermLiability("2501") && isLongTermLiability("2599") && !isLongTermLiability("2600") && !isLongTermLiability("2499"));
+
+  console.log("\n— a ledger changed in the old books since it was imported —");
+  const entry = (day: string, type: string, num: string, cents: number, row: number) => ({ date: new Date(day), type, num, name: "", row, lines: [{ account: "Checking", memo: "", debitCents: cents, creditCents: 0 }, { account: "Sales", memo: "", debitCents: 0, creditCents: cents }] });
+  const was = [
+    { reference: "qbo:a", date: new Date("2024-07-02"), memo: "Invoice #1021 Amy's Bird Sanctuary" },
+    { reference: "qbo:b", date: new Date("2024-07-03"), memo: "Expense Hicks Hardware" },
+    { reference: "qbo:c", date: new Date("2024-07-04"), memo: "Invoice #10" },
+  ];
+  const same = changedSince([entry("2024-07-09", "Invoice", "1030", 500, 9)], new Set(["qbo:a", "qbo:b", "qbo:c", "qbo:new"]), was);
+  check("a longer ledger whose earlier entries are as they were has nothing gone", same.gone.length === 0 && same.changed.length === 0);
+  const corrected = changedSince([entry("2024-07-02", "Invoice", "1021", 9900, 4), entry("2024-07-04", "Invoice", "101", 100, 8)], new Set(["qbo:b", "qbo:a2", "qbo:c2"]), was);
+  check(
+    "an entry corrected at the source is gone as it was, and paired with what it is now by its day, type and number",
+    corrected.gone.map((g) => g.reference).join() === "qbo:a,qbo:c" && corrected.changed.length === 1 && corrected.changed[0].was.reference === "qbo:a" && corrected.changed[0].now.row === 4,
+    JSON.stringify(corrected)
+  );
+  const deleted = changedSince([entry("2024-07-09", "Invoice", "1030", 500, 9)], new Set(["qbo:a", "qbo:c", "qbo:new"]), was);
+  check("one deleted at the source is gone, with nothing to pair it with", deleted.gone.length === 1 && deleted.gone[0].reference === "qbo:b" && deleted.changed.length === 0);
+  const twoOfANumber = changedSince([entry("2024-07-02", "Invoice", "1021", 1, 4), entry("2024-07-02", "Invoice", "1021", 2, 6)], new Set<string>(), [was[0], { ...was[0], reference: "qbo:a-again" }]);
+  check("two of the same day and number pair one to one", twoOfANumber.changed.length === 2 && twoOfANumber.changed[0].now !== twoOfANumber.changed[1].now);
+
+  console.log("\n— accounts that can't be told apart —");
+  const tail = "Subcontractors and Outside Services:Landscaping Subcontractors for Commercial Properties in the Northern District";
+  const odd = readQboAccountList([["Account", "Type"], ["Checking", "Bank"], [`Alpha:${tail}`, "Expenses"], [`Beta:${tail}`, "Expenses"], ["Liabilities:Taxes", "Other Current Liabilities"]]);
+  const spend = (account: string, row: number) => ({ date: new Date("2024-01-01"), type: "Bill", num: "3", name: "", row, lines: [{ account, memo: "", debitCents: 100, creditCents: 0 }, { account: "Checking", memo: "", debitCents: 0, creditCents: 100 }] });
+  const merged = odd.ok ? planQboImport([spend(`Alpha:${tail}`, 2), spend(`Beta:${tail}`, 5)], odd.accounts, []) : null;
+  check("two long names that would shorten to one account are refused by name, not merged", !!merged && !merged.ok && /shorten to the same name/.test(merged.error) && (merged.problems ?? []).length === 2, JSON.stringify(merged));
+  const lent = odd.ok ? planQboImport([spend("Payroll:Taxes", 2)], odd.accounts, []) : null;
+  check("an account off the list isn't lent the kind of one listed under another parent", !!lent && !lent.ok && (lent.problems ?? []).includes("Payroll:Taxes"), JSON.stringify(lent));
+  const types = readQboAccountList([["Account", "Type"], ["Odd", "constructor"], ["Checking", "Bank"]]);
+  check("a type spelled like something every object has is an unknown type, not a crash", types.ok && types.accounts.length === 1 && types.unknownTypes.join() === "constructor", JSON.stringify(types));
+
+  console.log("\n— workbooks —");
+  const sheetOf = (cells: string[][]) => `<worksheet><sheetData>${cells.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => `<c r="${String.fromCharCode(65 + ci)}${ri + 1}" t="inlineStr"><is><t>${v}</t></is></c>`).join("")}</row>`).join("")}</sheetData></worksheet>`;
+  const workbook = (pr: string) =>
+    zip(
+      {
+        "xl/workbook.xml": `<workbook>${pr}<sheets><sheet name="Cover" sheetId="1" r:id="rId1"/><sheet name="Journal" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+        "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`,
+        "xl/worksheets/sheet1.xml": sheetOf([["Exported for the accountant"]]),
+        "xl/worksheets/sheet2.xml": sheetOf([["Date", "Transaction Type", "Num"], ["07/02/2024", "Invoice", "1021"]]),
+      },
+      true
+    );
+  const isJournal = (rows: string[][]) => rows.some((r) => r.includes("Transaction Type"));
+  check("the sheet that is asked for is read, not only the first", readXlsx(workbook(""), 100, 20, isJournal)[1]?.join("|") === "07/02/2024|Invoice|1021" && readXlsx(workbook(""), 100, 20)[0]?.[0] === "Exported for the accountant");
+  check("…and the first, when no sheet is it", readXlsx(workbook(""), 100, 20, () => false)[0]?.[0] === "Exported for the accountant");
+  const refused1904 = (pr: string) => {
+    try {
+      readXlsx(workbook(pr), 100, 20);
+      return false;
+    } catch (e) {
+      return e instanceof Dates1904;
+    }
+  };
+  check("a workbook kept in the 1904 date system is refused, as its dates would be four years out", refused1904(`<workbookPr date1904="1"/>`) && refused1904(`<workbookPr date1904="true"/>`) && !refused1904(`<workbookPr date1904="0"/>`));
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-quickbooks-verify";
 const OWNER = "zz-quickbooks-verify@example.invalid";
 
@@ -300,10 +356,18 @@ async function withDatabase() {
     console.log("\n— database: refusals —");
     const beside = await withSyncLock(db, () => importQuickbooks(db, files, true));
     check("an import beside a sync or another import is refused, not run a second time", !beside.busy && !beside.value.ok && /another import/.test(beside.value.error), JSON.stringify(beside));
-    const untyped = await importQuickbooks(db, { journal: { name: "Journal.csv", bytes: bytes(longer.replace("Hicks Hardware,Paint,Automobile:Fuel", "Hicks Hardware,Paint,Shop Supplies").replace("07/20/2024", "07/21/2024")) }, accounts: null }, true);
+    // One more transaction on the end of `longer`: its earlier ones stay as they were imported.
+    const andOne = (day: string, account: string) => longer.replace(`TOTAL,,,,,,"$2,646.14","$2,646.14"`, [`${day},Expense,,Hicks Hardware,Paint,${account},$10.00,`, `,,,,,Checking,,$10.00`, `,,,,,,$10.00,$10.00`, ``, `TOTAL,,,,,,"$2,656.14","$2,656.14"`].join("\r\n"));
+    const corrected = await importQuickbooks(db, { journal: { name: "Journal.csv", bytes: bytes(longer.replace(/\$10\.00/g, () => "$12.00").replace(/2,646\.14/g, "2,648.14")) }, accounts: null }, true);
+    check(
+      "a Journal with an entry corrected in QuickBooks since is refused naming it, not booked beside the first",
+      !corrected.ok && /isn't in this file as it was/.test(corrected.error) && /reverse that entry/.test(corrected.error) && (corrected.problems ?? []).some((p) => /^2024-07-20 Expense Hicks Hardware/.test(p)) && (await db.journalEntry.count()) === 5,
+      JSON.stringify(corrected)
+    );
+    const untyped = await importQuickbooks(db, { journal: { name: "Journal.csv", bytes: bytes(andOne("07/21/2024", "Shop Supplies")) }, accounts: null }, true);
     check("an account nobody typed is refused, and nothing of that file lands", !untyped.ok && (untyped.problems ?? []).includes("Shop Supplies") && (await db.journalEntry.count()) === 5, JSON.stringify(untyped));
     const closed = await closeBooks(db, new Date("2024-07-31"));
-    const intoClosed = await importQuickbooks(db, { journal: { name: "Journal.csv", bytes: bytes(longer.replace("07/20/2024", "07/22/2024")) }, accounts: null }, true);
+    const intoClosed = await importQuickbooks(db, { journal: { name: "Journal.csv", bytes: bytes(andOne("07/22/2024", "Automobile:Fuel")) }, accounts: null }, true);
     check("a Journal that reaches into closed books is refused", closed.ok && !intoClosed.ok && /closed/i.test(intoClosed.error) && (await db.journalEntry.count()) === 5, JSON.stringify(intoClosed));
     const later = longer.replace(`TOTAL,,,,,,"$2,646.14","$2,646.14"`, [`08/02/2024,Expense,,Hicks Hardware,Paint,Automobile:Fuel,$5.00,`, `,,,,,Checking,,$5.00`, `,,,,,,$5.00,$5.00`, ``, `TOTAL,,,,,,"$2,651.14","$2,651.14"`].join("\r\n"));
     const pastClose = await importQuickbooks(db, { journal: { name: "Journal.csv", bytes: bytes(later) }, accounts: null }, true);

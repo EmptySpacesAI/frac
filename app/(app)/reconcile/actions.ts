@@ -35,8 +35,16 @@ export async function startStatement(workspaceId: unknown, accountId: unknown, r
   return r;
 }
 
-/** One thing done to one statement. */
-async function change(rawId: unknown, note: string | null, run: (db: Parameters<typeof st.finishStatement>[0], id: string) => Promise<Result>): Promise<Result> {
+/**
+ * One thing done to one statement. `redraw: false` for a save the page that
+ * made it already shows, so nothing is rendered again for it.
+ */
+async function change(
+  rawId: unknown,
+  note: string | null,
+  run: (db: Parameters<typeof st.finishStatement>[0], id: string) => Promise<Result>,
+  { redraw = true }: { redraw?: boolean } = {}
+): Promise<Result> {
   const ws = await requireEditor();
   if (!ws.ok) return ws;
   const id = Id.safeParse(rawId);
@@ -46,7 +54,7 @@ async function change(rawId: unknown, note: string | null, run: (db: Parameters<
   const r = await run(ws.ctx.db, id.data);
   if (!r.ok) return r;
   if (note) await noteWeb(ws.ctx, note, label);
-  revalidateBooks();
+  if (redraw) revalidateBooks();
   return r;
 }
 
@@ -56,11 +64,16 @@ export async function editStatement(id: unknown, raw: unknown): Promise<Result> 
   return change(id, "Changed a statement's date or balance", (db, i) => st.editStatement(db, i, parsed.data));
 }
 
-// Not in Activity: a tick is a pencil mark, and finishing is what counts.
+// Not in Activity: a tick is a pencil mark, and finishing is what counts. Nor
+// a reason to render every page again: the worksheet shows its ticks as they
+// are made and saves them every half second, no figure anywhere else moves
+// until the statement is finished, and the next page opened reads them fresh.
+// The browser's Back is the exception, since it shows the router's own copy
+// of the worksheet: the worksheet reads itself again then (savedSinceDrawn).
 export async function saveTicks(id: unknown, raw: unknown): Promise<Result> {
   const parsed = Ticks.safeParse(raw);
   if (!parsed.success) return BAD;
-  return change(id, null, (db, i) => st.tickItems(db, i, parsed.data));
+  return change(id, null, (db, i) => st.tickItems(db, i, parsed.data), { redraw: false });
 }
 
 export async function tickThrough(id: unknown, day: unknown): Promise<Result> {

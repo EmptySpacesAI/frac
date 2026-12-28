@@ -19,7 +19,7 @@ import { BRAND } from "@/lib/brand";
 
 export type WorkspaceSettingsRow = Prisma.WorkspaceSettingsGetPayload<Record<string, never>>;
 
-const SECRET_FIELDS = ["brexUserToken", "meowApiKey", "wiseApiToken", "rampClientSecret", "mercuryApiToken", "simplefinAccessUrl"] as const;
+export const SECRET_FIELDS = ["brexUserToken", "meowApiKey", "wiseApiToken", "rampClientSecret", "mercuryApiToken", "simplefinAccessUrl"] as const;
 export type SecretField = (typeof SECRET_FIELDS)[number];
 
 /** What a token's ciphertext is bound to: its company and its field (lib/crypto.ts). */
@@ -105,28 +105,38 @@ export async function ensureWorkspaceSettings(db: TenantDb): Promise<void> {
 }
 
 /**
- * The company's time zone (S36) — one column, so no token is decrypted for it.
- * A value the runtime doesn't know falls back to the default.
+ * What a page asks of the company's settings, none of it secret, in one read
+ * of the row: its time zone, its fiscal year, what kind of business it is and
+ * whether AI is on. No token is selected, so none is decrypted and the row
+ * may go to the browser.
  *
  * Read once per page render: the layout, the page and the report it draws
- * each asked for it (requireWorkspace hands them all the same `db`, which is
- * the key). Outside a render — a server action, a sync, a script — React's
- * cache() keeps nothing, and every call reads.
+ * each ask for one column or another (requireWorkspace hands them all the
+ * same `db`, which is the key), and a column at a time that was a query each.
+ * Outside a render — a server action, a sync, a script — React's cache()
+ * keeps nothing, and every call reads.
  */
-export const companyTimeZone = cache(async (db: TenantDb): Promise<string> => {
-  const row = await db.workspaceSettings.findFirst({ select: { timeZone: true } });
+export const companyBasics = cache((db: TenantDb) =>
+  db.workspaceSettings.findFirst({
+    select: { timeZone: true, fiscalYearStartMonth: true, entityType: true, industry: true, aiEnabled: true },
+  })
+);
+
+/** The company's time zone (S36). A value the runtime doesn't know falls back to the default. */
+export async function companyTimeZone(db: TenantDb): Promise<string> {
+  const row = await companyBasics(db);
   return row && isTimeZone(row.timeZone) ? row.timeZone : DEFAULT_TIME_ZONE;
-});
+}
 
-/** The month the company's fiscal year starts in, 1 to 12 (Settings; lib/fiscalYear.ts). Read once per render, as the zone is. */
-export const fiscalStartMonth = cache(async (db: TenantDb): Promise<number> => {
-  return fiscalMonth((await db.workspaceSettings.findFirst({ select: { fiscalYearStartMonth: true } }))?.fiscalYearStartMonth);
-});
+/** The month the company's fiscal year starts in, 1 to 12 (Settings; lib/fiscalYear.ts). */
+export async function fiscalStartMonth(db: TenantDb): Promise<number> {
+  return fiscalMonth((await companyBasics(db))?.fiscalYearStartMonth);
+}
 
-/** Whether an owner has turned the AI features on (Settings). lib/ai/config.ts asks for the server's key too. Read once per render. */
-export const aiTurnedOn = cache(async (db: TenantDb): Promise<boolean> => {
-  return (await db.workspaceSettings.findFirst({ select: { aiEnabled: true } }))?.aiEnabled ?? false;
-});
+/** Whether an owner has turned the AI features on (Settings). lib/ai/config.ts asks for the server's key too. */
+export async function aiTurnedOn(db: TenantDb): Promise<boolean> {
+  return (await companyBasics(db))?.aiEnabled ?? false;
+}
 
 type SettingsPatch = Omit<Prisma.WorkspaceSettingsUncheckedCreateInput, "workspaceId">;
 

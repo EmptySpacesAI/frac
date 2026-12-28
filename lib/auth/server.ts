@@ -11,7 +11,7 @@ import {
   RESET_PAGE,
   SESSION_COOKIE_PREFIX,
 } from "./constants";
-import { askerOf, sendSetPasswordEmail } from "./email";
+import { askerOf, mayAskForReset, sendSetPasswordEmail } from "./email";
 import { recordSignup } from "./referral";
 import { cleanPersonName, emailFirstSignUp, HASHED_LINK, hashedLinkIdentifier, SIGN_UP_PREFIX } from "./signUp";
 
@@ -67,10 +67,10 @@ export const auth = betterAuth({
     // its owner, and a `next` of theirs would pick where a genuine Frac email
     // sends the owner once signed in — an OAuth consent page for their own
     // client, say (R-M5).
-    sendResetPassword: async ({ user, url }, request) => {
+    sendResetPassword: async ({ user, url }) => {
       const link = new URL(url);
       link.searchParams.set("callbackURL", RESET_PAGE);
-      sendSetPasswordEmail(user, link.href, askerOf(request));
+      sendSetPasswordEmail(user, link.href);
     },
     // Whoever might have had the old password is out: every session, and every
     // API and OAuth token, which would otherwise outlive it — one minted with a
@@ -119,9 +119,19 @@ export const auth = betterAuth({
       if (ctx.path === "/sign-in/email" && !wrongPasswords.take(signInEmail(ctx.body))) {
         throw APIError.from("TOO_MANY_REQUESTS", { code: "TOO_MANY_ATTEMPTS", message: "Too many wrong passwords. Try again later." });
       }
+      // Every request for a set-password link is the asker's, whether or not
+      // the address has an account (lib/auth/email.ts → mayAskForReset).
+      if (
+        ctx.path === "/request-password-reset" &&
+        !mayAskForReset(askerOf(ctx.request ?? (ctx.headers ? { headers: ctx.headers } : undefined)))
+      ) {
+        throw APIError.from("TOO_MANY_REQUESTS", { code: "TOO_MANY_LINK_REQUESTS", message: "Too many requests for a link from here. Try again in an hour." });
+      }
       if (ctx.path === "/reset-password") {
         const body = ctx.body as { token?: unknown; newPassword?: unknown } | undefined;
-        const token = body?.token ?? (ctx.query as { token?: unknown } | undefined)?.token;
+        // `||`, as Better Auth reads it: an empty token in the body beside a
+        // real one in the query must find the same link here as there.
+        const token = body?.token || (ctx.query as { token?: unknown } | undefined)?.token;
         const password = body?.newPassword;
         const link =
           typeof token === "string" ? await ctx.context.internalAdapter.findVerificationValue(RESET_PREFIX + token) : null;

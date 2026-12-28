@@ -5,11 +5,11 @@ import { toast } from "sonner";
 import FormDialog, { CheckField, DateField, FormField, TextField } from "@/components/FormDialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { COSTS, homeOfficeFigure, homeOfficeProblem, NO_COSTS, SIMPLIFIED_MAX_SQFT, type CostKey, type Costs, type HomeOfficeMethod, type HomeOfficeTerms } from "@/lib/homeOfficeMath";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { dollarsInput, formatUSD, parseMoneyInput } from "@/lib/money";
 import { ledgerDay } from "@/lib/period";
 import { saveHomeOffice } from "./actions";
 
-export type HomeOfficeDraft = {
+type HomeOfficeDraft = {
   id: string;
   person: string;
   method: HomeOfficeMethod;
@@ -24,7 +24,8 @@ export type HomeOfficeDraft = {
 };
 
 const KEYS = Object.keys(COSTS) as CostKey[];
-const dollars = (cents: number | null | undefined) => (cents ? (cents / 100).toFixed(2) : "");
+/** An amount field's first text: nothing for none, as an empty field reads back as nothing paid. */
+const dollars = (cents: number | null | undefined) => (cents ? dollarsInput(cents) : "");
 /** As lib/homeOffice.ts → personKey, which can't come to the browser. */
 const key = (person: string) => person.trim().toLowerCase();
 /** An amount, with nothing typed as nothing paid; null when it can't be read. */
@@ -62,7 +63,7 @@ export default function HomeOfficeDialog({
     // whoever is named, as a new year has none and the simplified method keeps none.
     carried: office?.method === "ACTUAL" ? dollars(office.carriedInCents) : (null as string | null),
     // 0 is an income, and a limit; only null is one nobody has given.
-    income: office?.incomeCents == null ? "" : (office.incomeCents / 100).toFixed(2),
+    income: office?.incomeCents == null ? "" : dollarsInput(office.incomeCents),
     costs: Object.fromEntries(KEYS.map((k) => [k, dollars(office?.costs[k])])) as Record<CostKey, string>,
   });
   const [f, setF] = useState(seed);
@@ -134,6 +135,7 @@ export default function HomeOfficeDialog({
             label="Whose home"
             value={f.person}
             onChange={set("person")}
+            required
             maxLength={80}
             error={bad(!f.person.trim(), "Say which partner's home it is.")}
           />
@@ -158,17 +160,18 @@ export default function HomeOfficeDialog({
           label="Office, square feet"
           value={f.office}
           onChange={set("office")}
+          required
           numeric
           error={bad(officeSqft === null, "Type its floor area, like 150.")}
           hint={actual ? undefined : `Up to ${SIMPLIFIED_MAX_SQFT} count`}
         />
-        {actual && <TextField label="Whole home, square feet" value={f.home} onChange={set("home")} numeric error={bad(homeSqft === null, "Type its floor area, like 1,500.")} />}
+        {actual && <TextField label="Whole home, square feet" value={f.home} onChange={set("home")} required numeric error={bad(homeSqft === null, "Type its floor area, like 1,500.")} />}
       </div>
       <CheckField label={`It was the office for only part of ${year}`} checked={f.part} onChange={set("part")} />
       {f.part && (
         <div className="grid gap-4 sm:grid-cols-2">
-          <DateField label="First day" value={f.from} onChange={set("from")} />
-          <DateField label="Last day" value={f.to} onChange={set("to")} />
+          <DateField label="First day" value={f.from} onChange={set("from")} required />
+          <DateField label="Last day" value={f.to} onChange={set("to")} required />
         </div>
       )}
       {actual && (

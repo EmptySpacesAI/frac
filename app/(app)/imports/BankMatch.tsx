@@ -1,8 +1,9 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { TriangleAlert } from "lucide-react";
+import { announce } from "@/components/Announcer";
 import Money from "@/components/Money";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import { formatUSD } from "@/lib/money";
 import { formatInputDate } from "@/lib/period";
 import { runAction } from "@/lib/runAction";
@@ -40,7 +42,8 @@ export default function BankMatch({ workspaceId, tool, name, kind, bank, canEdit
 
   return (
     <section aria-labelledby={`${id}-title`}>
-      <h3 id={`${id}-title`} className="font-heading font-medium">
+      {/* Focusable from script only: where focus goes when a move takes the table, and its button, away. */}
+      <h3 id={`${id}-title`} tabIndex={-1} className="font-heading font-medium outline-none">
         {name}
       </h3>
       <p className="mt-1 mb-3 max-w-3xl text-sm text-muted-foreground">
@@ -71,7 +74,18 @@ export default function BankMatch({ workspaceId, tool, name, kind, bank, canEdit
       )}
       {/* Remounted when the rows change, so the ticks are theirs. */}
       {rows.length > 0 && (
-        <Rows key={rows.map((r) => r.lineId).join()} workspaceId={workspaceId} tool={tool} name={name} rows={rows} all={shown.rows.length} what={what} search={searched?.words} canEdit={canEdit} />
+        <Rows
+          key={rows.map((r) => r.lineId).join()}
+          workspaceId={workspaceId}
+          tool={tool}
+          name={name}
+          rows={rows}
+          all={shown.rows.length}
+          what={what}
+          search={searched?.words}
+          canEdit={canEdit}
+          fallbackId={`${id}-title`}
+        />
       )}
       {searched && rows.length === 0 && <p className="text-sm">No {what} filed as {sales ? "income" : "an expense"} says “{searched.words}” around the imported days.</p>}
       {canEdit && (
@@ -83,7 +97,11 @@ export default function BankMatch({ workspaceId, tool, name, kind, bank, canEdit
             if (searching) return;
             startSearch(async () => {
               const r = await runAction(() => findDeposits({ ws: workspaceId, tool, search: words }));
-              if (r.ok && r.bank) setFound({ words, bank: r.bank, over: bank });
+              if (!r.ok) return;
+              if (r.bank) setFound({ words, bank: r.bank, over: bank });
+              // The list changes without a word otherwise.
+              const n = r.bank?.rows.length ?? 0;
+              announce(n === 0 ? `No ${what} says “${words}”.` : `${n.toLocaleString("en-US")} ${n === 1 ? what : `${what}s`} found.`);
             });
           }}
         >
@@ -93,7 +111,7 @@ export default function BankMatch({ workspaceId, tool, name, kind, bank, canEdit
           <Input id={`${id}-search`} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="BANKCARD DEP" className="h-8 w-48" maxLength={80} />
           <Button type="submit" variant="outline" size="sm" aria-disabled={searching}>
             {searching && <Spinner />}
-            Find
+            {searching ? "Finding…" : "Find"}
           </Button>
         </form>
       )}
@@ -110,6 +128,7 @@ function Rows({
   what,
   search,
   canEdit,
+  fallbackId,
 }: {
   workspaceId: string;
   tool: string;
@@ -120,7 +139,12 @@ function Rows({
   /** Set when these came from a search: the person ticks them, since anything could say that. */
   search?: string;
   canEdit: boolean;
+  /** Where focus goes when moving these rows takes this table away. */
+  fallbackId: string;
 }) {
+  const moveRef = useFocusFallback(() => document.getElementById(fallbackId));
+  const pickAll = useRef<HTMLInputElement>(null);
+  const [unpicked, setUnpicked] = useState(false);
   const free = rows.filter((r) => !r.stuck);
   const [picked, setPicked] = useState(() => new Set(search ? [] : free.filter((r) => !r.outside).map((r) => r.lineId)));
   const [pending, start] = useTransition();
@@ -139,6 +163,7 @@ function Rows({
             <TableHead className="w-10 pl-4">
               {canEdit && free.length > 0 && (
                 <input
+                  ref={pickAll}
                   type="checkbox"
                   aria-label={`Pick every ${what}`}
                   className="size-4 align-middle accent-foreground"
@@ -186,16 +211,32 @@ function Rows({
       </Table>
       {(canEdit || all > rows.length) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
-          <span className="text-sm text-muted-foreground">{all > rows.length ? `The first ${rows.length} of ${all.toLocaleString("en-US")}. Move these to see the rest.` : ""}</span>
+          <span className="text-sm text-muted-foreground">
+            {all > rows.length ? `The first ${rows.length} of ${all.toLocaleString("en-US")}. Move these to see the rest.` : ""}
+            {unpicked && picked.size === 0 && (
+              <span role="alert" className="text-destructive">
+                {" "}
+                Tick the {what}s to move first.
+              </span>
+            )}
+          </span>
           {canEdit && (
             <Button
+              ref={moveRef}
               size="sm"
-              aria-disabled={pending || picked.size === 0}
+              aria-disabled={pending}
               onClick={() => {
-                if (pending || picked.size === 0) return;
+                if (pending) return;
+                // Pressable with nothing ticked, so a press says what is missing and goes to it.
+                if (picked.size === 0) {
+                  setUnpicked(true);
+                  pickAll.current?.focus();
+                  return;
+                }
                 start(async () => {
                   const r = await runAction(() => moveDeposits({ ws: workspaceId, tool, lineIds: [...picked], ...(search ? { search } : {}) }));
-                  if (!r.ok || !("moved" in r)) return;
+                  if (!r.ok) return;
+                  if ("background" in r) return void toast.message(`Still moving ${name}'s ${what}s. Reload in a minute to see them moved.`, { duration: Infinity });
                   toast.success(`Moved ${r.moved} ${r.moved === 1 ? what : `${what}s`}.`, {
                     description: r.taught
                       ? `${name}'s next ones will go there on their own.`
@@ -205,7 +246,7 @@ function Rows({
               }}
             >
               {pending && <Spinner />}
-              Move {picked.size || ""} {picked.size === 1 ? what : `${what}s`}
+              {pending ? "Moving…" : `Move ${picked.size || ""} ${picked.size === 1 ? what : `${what}s`}`}
             </Button>
           )}
         </div>

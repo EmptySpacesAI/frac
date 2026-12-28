@@ -42,9 +42,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
       // to read it (M48, WCAG 2.2.1).
       closeButton
       duration={6000}
+      // A modal dialog sets pointer-events: none on <body>, and the toasts
+      // inherit it: one raised over an open dialog couldn't be dismissed.
+      // The dialog and the sheet in turn don't take a press on a toast for a
+      // press outside them (components/ui/dialog.tsx, sheet.tsx).
       toastOptions={{
         classNames: {
-          toast: "cn-toast",
+          toast: "pointer-events-auto",
         },
       }}
       {...props}

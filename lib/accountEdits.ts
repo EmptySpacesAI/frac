@@ -17,7 +17,8 @@ import {
 import { ACCOUNT_TYPES, asAccountType, type AccountType } from "@/lib/types";
 import { mercuryIsLive } from "@/lib/settings";
 import { RAMP_SOURCES } from "@/lib/feedSigns";
-import type { Result } from "@/lib/result";
+import { fail, type Result } from "@/lib/result";
+import { simplefinFeeds } from "@/lib/simplefinLinks";
 import { BRAND } from "@/lib/brand";
 import { TAX_CATEGORIES, TAX_CATEGORY_KEYS, type TaxCategory } from "@/lib/taxForms";
 
@@ -117,6 +118,16 @@ async function feedHolds(db: WorkspaceDb, code: string): Promise<string | null> 
   return booked > 0 ? `${code} is where the ${feed.name} feed books, so it can't be re-coded or removed.` : null;
 }
 
+/**
+ * A bank account a SimpleFIN link feeds stays a bank account on the chart
+ * while it does. Archived or unmarked, its link stops booking while the
+ * connection's other accounts move the shared cursor on, and the rows of the
+ * days in between never arrive once it is restored (lib/syncSimplefin.ts).
+ */
+function simplefinHolds(code: string): string {
+  return `${code} is fed by SimpleFIN. Stop importing it on Integrations first, then change it here.`;
+}
+
 /** An account a loan, an asset or something recurring books to can't go while it does. */
 async function registerHolds(db: WorkspaceDb, id: string, code: string): Promise<string | null> {
   const item = await db.item.findFirst({ where: { OR: [{ inventoryAccountId: id }, { cogsAccountId: id }] }, select: { name: true } });
@@ -157,8 +168,9 @@ export async function createAccount(db: WorkspaceDb, input: z.infer<typeof Creat
       },
     });
   } catch (e) {
-    if (isUniqueViolation(e)) return { ok: false, error: await codeTaken(db, code) };
-    throw e;
+    // Anything else is the database's trouble, said as that (lib/result.ts):
+    // thrown, a busy database read as "check your connection".
+    return isUniqueViolation(e) ? { ok: false, error: await codeTaken(db, code) } : fail(e);
   }
   return { ok: true };
 }
@@ -212,6 +224,7 @@ export async function updateAccount(db: WorkspaceDb, input: z.infer<typeof Updat
     if (!input.bank_account && isFeedBank(existing, existing.code === MERCURY_CHECKING_CODE ? await mercuryIsLive(db) : true)) {
       return { ok: false, error: `${existing.code} is where a bank feed books, so it stays a bank account.` };
     }
+    if (!input.bank_account && (await simplefinFeeds(db, input.id))) return { ok: false, error: simplefinHolds(existing.code) };
   }
 
   const taxProblem = taxLineProblem(existing.type, input.tax_line);
@@ -230,8 +243,7 @@ export async function updateAccount(db: WorkspaceDb, input: z.infer<typeof Updat
       },
     });
   } catch (e) {
-    if (isUniqueViolation(e)) return { ok: false, error: await codeTaken(db, input.code) };
-    throw e;
+    return isUniqueViolation(e) ? { ok: false, error: await codeTaken(db, input.code) } : fail(e);
   }
   return { ok: true };
 }
@@ -251,7 +263,10 @@ export async function removeAccount(
   const existing = await db.account.findUnique({ where: { id }, select: { code: true } });
   if (!existing) return { ok: false, error: "Account not found." };
   if (isReservedCode(existing.code)) return { ok: false, error: reservedMessage(existing.code) };
-  const held = (await feedHolds(db, existing.code)) ?? (await registerHolds(db, id, existing.code));
+  const held =
+    (await feedHolds(db, existing.code)) ??
+    ((await simplefinFeeds(db, id)) ? simplefinHolds(existing.code) : null) ??
+    (await registerHolds(db, id, existing.code));
   if (held) return { ok: false, error: held };
 
   const archive = (tx: TenantDb) =>
@@ -272,9 +287,13 @@ export async function removeAccount(
     });
     return { ok: true, mode };
   } catch (e) {
-    if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2003")) throw e;
-    await db.$tx((tx) => archive(tx));
-    return { ok: true, mode: "archived" };
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2003")) return fail(e);
+    try {
+      await db.$tx((tx) => archive(tx));
+      return { ok: true, mode: "archived" };
+    } catch (again) {
+      return fail(again);
+    }
   }
 }
 
@@ -287,6 +306,10 @@ export async function restoreAccount(db: WorkspaceDb, id: string): Promise<Resul
   const existing = await db.account.findUnique({ where: { id }, select: { isArchived: true } });
   if (!existing) return { ok: false, error: "Account not found." };
   if (!existing.isArchived) return { ok: false, error: "That account isn't archived." };
-  await db.account.update({ where: { id }, data: { isArchived: false } });
+  try {
+    await db.account.update({ where: { id }, data: { isArchived: false } });
+  } catch (e) {
+    return fail(e);
+  }
   return { ok: true };
 }

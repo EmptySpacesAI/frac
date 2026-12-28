@@ -8,7 +8,7 @@ import { SettingsDialogProvider } from "@/components/SettingsDialog";
 import InvitationList from "@/components/InvitationList";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { pendingInvitations, profileOf } from "@/lib/workspaces";
-import { aiTurnedOn, companyTimeZone, fiscalStartMonth } from "@/lib/settings";
+import { companyBasics, companyTimeZone, fiscalStartMonth } from "@/lib/settings";
 import { aiConfigured } from "@/lib/ai/config";
 import OpeningBooks from "@/components/OpeningBooks";
 import Announcer from "@/components/Announcer";
@@ -30,16 +30,19 @@ async function AppShell({ children }: { children: React.ReactNode }) {
   // Redirects to /login or /welcome itself when there's nothing to show.
   const { session, workspace, workspaces, role, db, demo } = await requireWorkspace();
   // The sidebar remembers collapsed/expanded in this cookie (components/ui/sidebar.tsx).
-  const [cookieStore, invitations, timeZone, fiscalStart, kind, ai] = await Promise.all([
+  const [cookieStore, invitations, settings, timeZone, fiscalStart] = await Promise.all([
     cookies(),
     // Not for a demo visitor: the address they are shown under is nobody's.
     demo ? [] : pendingInvitations(session.email),
+    // What the shell shows of the company's settings, in the one read of
+    // the row the page below shares (lib/settings.ts). None of its secrets:
+    // this goes to the browser.
+    companyBasics(db),
     companyTimeZone(db),
     fiscalStartMonth(db),
-    db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }),
-    // Null where the server has no key: nothing then mentions AI.
-    aiConfigured() ? aiTurnedOn(db) : null,
   ]);
+  // Null where the server has no key: nothing then mentions AI.
+  const ai = aiConfigured() ? (settings?.aiEnabled ?? false) : null;
   // A demo visitor can't ask: every question is paid for.
   const asks = ai === true && !demo;
   const sidebarOpen = cookieStore.get("sidebar_state")?.value !== "false";
@@ -48,7 +51,7 @@ async function AppShell({ children }: { children: React.ReactNode }) {
     <SidebarProvider defaultOpen={sidebarOpen}>
       {/* Settings → General and the ⌘K palette: dialogs the sidebar and the
           header both open, mounted above them (the palette can open General). */}
-      <SettingsDialogProvider workspace={workspace} isOwner={role === "OWNER"} timeZone={timeZone} fiscalStart={fiscalStart} profile={profileOf(kind)} ai={ai}>
+      <SettingsDialogProvider workspace={workspace} isOwner={role === "OWNER"} timeZone={timeZone} fiscalStart={fiscalStart} profile={profileOf(settings)} ai={ai}>
         <CommandPaletteProvider workspace={workspace} workspaces={workspaces} asks={asks}>
           {/* First in the tab order, before the sidebar's ~18 stops it skips
               (D2-3); fixed, so it shows over the sidebar when focused. */}

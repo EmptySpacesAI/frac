@@ -1,4 +1,4 @@
-import type { Runway } from "@/lib/runway";
+import { formatRunway, type Runway } from "@/lib/runway";
 import { cn } from "@/lib/utils";
 
 // The next two years, one cell a month, lit for as long as the cash lasts:
@@ -21,7 +21,10 @@ export default function RunwayFuse({ runway }: { runway: Runway }) {
           ? runway.noBank
             ? "Runway: no bank in the books yet"
             : "Runway: not enough history yet"
-        : `Runway: ${months.toFixed(1)} of the next ${SPAN} months${months > SPAN ? " and beyond" : ""}`;
+          : // Past the longest runway there is a figure for, the figure's own words ("120+ mo").
+            runway.outDate === null
+            ? `Runway: ${formatRunway(runway)}, past the next ${SPAN} months`
+            : `Runway: ${months.toFixed(1)} of the next ${SPAN} months${months > SPAN ? " and beyond" : ""}`;
 
   return (
     <div role="img" aria-label={label}>

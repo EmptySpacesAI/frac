@@ -16,7 +16,7 @@
   warm-grey rail for the sidebar, hairline rules, 4–8 px corners, Geist for
   words and Geist Mono for ledger figures. Ink is the light theme's action
   colour (the site's buttons are Ink with white type); Flame is the dark
-  theme's, with Ink type (6.5:1). Flame is never text on white (3.3:1); the
+  theme's, with Ink type (7.0:1). Flame is never text on white (3.3:1); the
   deeper "em" orange (--warning, --sidebar-primary) is, at 6:1. Focus is the
   site's blue. Fonts are self-hosted through next/font in app/layout.tsx,
   which sets --font-geist and --font-geist-mono; the stacks in @theme inline
@@ -46,23 +46,17 @@
   --accent-foreground: #1a1b1c;
   /* Destructive is only ever text (alerts, Delete buttons on a /10 tint): 6.1:1 on white (sweep S14). */
   --destructive: oklch(0.514 0.222 16.935);
-  --destructive-foreground: #ffffff;
   /* The hairline between rows and sections. */
   --border: #e5e5e2;
   /* A text input's only visible edge, 3.1:1 against white (M47): darker than the rules. */
   --input: #919390;
   --ring: #468dff;
   --chart-1: #f45a16;
-  --chart-2: #adadae;
-  --chart-3: #187657;
-  --chart-4: #616467;
-  --chart-5: #d6d7d4;
   --radius: 0.375rem;
   --sidebar: #f8f8f6;
   --sidebar-foreground: #1a1b1c;
   /* The current page's icon in the sidebar: the site's "em". */
   --sidebar-primary: #b33706;
-  --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #eeeeeb;
   --sidebar-accent-foreground: #1a1b1c;
   --sidebar-border: #e5e5e2;
@@ -73,17 +67,13 @@
   /* The site's "em", its "47 to review" counter: 6.1:1 on white, 5.4:1 on its own wash. */
   --warning: #b33706;
   --scrim: rgb(6 6 9 / 0.4);
-  --shadow-color: #000000;
-  --letter-spacing: -0.013em;
   --spacing: 0.22rem;
-  --shadow-2xs: 0 0 0 0 transparent;
   --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.04);
   --shadow-sm: 0 1px 3px rgb(0 0 0 / 0.08);
   --shadow: 0 1px 3px rgb(0 0 0 / 0.08);
   --shadow-md: 0 4px 14px rgb(0 0 0 / 0.08);
   --shadow-lg: 0 18px 40px rgb(0 0 0 / 0.12);
   --shadow-xl: 0 22px 50px rgb(0 0 0 / 0.16);
-  --shadow-2xl: 0 32px 64px rgb(0 0 0 / 0.25);
   --tracking-normal: -0.013em;
 }
 
@@ -105,20 +95,14 @@
   --accent-foreground: #fafafa;
   /* A light red on the dark surface, as --negative (sweep S14). */
   --destructive: oklch(0.712 0.194 13.428);
-  --destructive-foreground: #ffffff;
   --border: #303236;
   /* A text input's only visible edge: 4:1 against the surface (M47). */
   --input: #75787f;
   --ring: #559eff;
   --chart-1: #ff762b;
-  --chart-2: #6c6f76;
-  --chart-3: #7cd4ad;
-  --chart-4: #b4b7be;
-  --chart-5: #303236;
   --sidebar: #101217;
   --sidebar-foreground: #fafafa;
   --sidebar-primary: #ff965c;
-  --sidebar-primary-foreground: #121316;
   --sidebar-accent: #292c31;
   --sidebar-accent-foreground: #fafafa;
   --sidebar-border: #303236;
@@ -134,7 +118,6 @@
   --shadow-md: 0 4px 14px rgb(0 0 0 / 0.4);
   --shadow-lg: 0 18px 40px rgb(0 0 0 / 0.5);
   --shadow-xl: 0 22px 50px rgb(0 0 0 / 0.55);
-  --shadow-2xl: 0 32px 64px rgb(0 0 0 / 0.6);
 }
 
 @theme inline {
@@ -147,20 +130,13 @@
   --font-heading: var(--font-geist, ui-sans-serif), ui-sans-serif, system-ui, sans-serif;
   --font-sans: var(--font-geist, ui-sans-serif), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono, ui-monospace), ui-monospace, 'SF Mono', Menlo, monospace;
-  /* Nothing uses font-serif. */
-  --font-serif: Georgia, serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
   --color-ring: var(--ring);
   --color-input: var(--input);
@@ -188,27 +164,16 @@
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
-  --tracking-tighter: calc(var(--tracking-normal) - 0.05em);
   --tracking-tight: calc(var(--tracking-normal) - 0.025em);
-  --tracking-wide: calc(var(--tracking-normal) + 0.025em);
-  --tracking-wider: calc(var(--tracking-normal) + 0.05em);
   --tracking-widest: calc(var(--tracking-normal) + 0.1em);
   --tracking-normal: var(--tracking-normal);
-  --shadow-2xl: var(--shadow-2xl);
   --shadow-xl: var(--shadow-xl);
   --shadow-lg: var(--shadow-lg);
   --shadow-md: var(--shadow-md);
   --shadow: var(--shadow);
   --shadow-sm: var(--shadow-sm);
   --shadow-xs: var(--shadow-xs);
-  --shadow-2xs: var(--shadow-2xs);
   --spacing: var(--spacing);
-  --letter-spacing: var(--letter-spacing);
-  --color-shadow-color: var(--shadow-color);
-  --color-destructive-foreground: var(--destructive-foreground);
 }
 
 @layer base {

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # The database-backed checks, for CI (S75): a throwaway Postgres in Docker,
 # every migration applied from empty, the result diffed against schema.prisma,
-# then the suites that pin tenant isolation and the authorization surfaces —
-# verify:rls, ledger, mcp, api, oauth, team and notes — verify:mercury's and verify:ramp's
-# database halves, and last verify:auth, which runs `next dev` against a
+# then every suite with a database half (the SUITES list below is the one place
+# they are named), and last verify:auth, which runs `next dev` against a
 # database of its own beside this one. Runs on a laptop too:
 # `bash scripts/ciDbCheck.sh`, with Docker up and verify:auth's tools on the
 # host (docs/development.md → "Local dev").
@@ -40,6 +39,10 @@ docker exec "$NAME" psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U books -d rebase_b
 
 export DATABASE_URL="postgresql://books:books@127.0.0.1:$PORT/rebase_books"
 export APP_DATABASE_URL="postgresql://books_app:books_app@127.0.0.1:$PORT/rebase_books"
+# A suite skips its database half when it sees no local database, which is
+# right on a laptop without one and here would be a green run that checked
+# nothing: with this set, a half that would be skipped fails (scripts/kit.ts).
+export REQUIRE_DB=1
 export BETTER_AUTH_SECRET="ci-$(node -e "process.stdout.write(require('crypto').randomBytes(24).toString('hex'))")"
 
 echo "— new migrations wait for a lock only so long"
@@ -50,7 +53,10 @@ echo "— new migrations wait for a lock only so long"
 missing=""
 for f in prisma/migrations/*/migration.sql; do
   d=$(basename "$(dirname "$f")")
-  if [[ "$d" > "20261014150000_ramp" ]] && ! grep -q "lock_timeout" "$f"; then missing="$missing $d"; fi
+  # The statement itself, at the start of a line: a comment that mentions the
+  # setting doesn't set it. A CREATE INDEX CONCURRENTLY is the one exception:
+  # it must be its file's only statement, so it can't follow a SET.
+  if [[ "$d" > "20261014150000_ramp" ]] && ! grep -Eq "^[[:space:]]*(SET lock_timeout|CREATE( UNIQUE)? INDEX CONCURRENTLY)" "$f"; then missing="$missing $d"; fi
 done
 if [ -n "$missing" ]; then
   echo "These migrations don't SET lock_timeout:$missing"
@@ -68,10 +74,11 @@ pnpm -s run db:seed
 # runs, with no network in the way.
 export RAMP_SANDBOX="" MERCURY_SANDBOX=""
 # A free port for verify:auth's server: 3461, its default, may be another
-# checkout's, and its cleanup stops whatever listens there.
+# checkout's, and verify:auth refuses to start on a port in use.
 VERIFY_AUTH_PORT=$(node -e "const s=require('net').createServer().listen(0,()=>{process.stdout.write(String(s.address().port));s.close()})")
 export VERIFY_AUTH_PORT
-for suite in rls ledger mcp oauth api receipts team notes mercury ramp simplefin company fiscal quickbooks movein classes statements tools invoices bills accrual inventory loans assets mileage recurring homeoffice demo reports ai auth; do
+SUITES="rls ledger mcp oauth api receipts team notes mercury ramp simplefin company fiscal quickbooks movein classes statements tools invoices bills accrual inventory loans assets mileage recurring homeoffice demo reports ai auth"
+for suite in $SUITES; do
   # The whole log on failure; just the tally when it passes.
   if out=$(pnpm -s run "verify:$suite" 2>&1); then
     echo "— verify:$suite: $(printf '%s\n' "$out" | grep -E '^[0-9]+ passed' | tail -1)"

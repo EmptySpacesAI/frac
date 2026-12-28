@@ -6,6 +6,7 @@
 //
 // The filter and the migration are pure and run in CI's `check`; the rest needs
 // a local database (CI's db-check has one). The workspace is deleted afterwards.
+import { local } from "./kit";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NO_LABEL } from "@/lib/labelKinds";
@@ -31,7 +32,6 @@ async function pure() {
   check("both tables have their policy, and the lock wait is bounded", (sql.match(/ENABLE ROW LEVEL SECURITY/g) ?? []).length === 2 && (sql.match(/CREATE POLICY/g) ?? []).length === 2 && /SET lock_timeout/.test(sql));
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-classes-verify";
 const OWNER = "zz-classes-verify@example.invalid";
 
@@ -108,6 +108,8 @@ async function withDatabase() {
     check("…but another list may use it", (await createLabel(db, { kind: "TAG", name: "Catering" })).ok);
     check("an empty name and one past 60 characters are refused", !(await createLabel(db, { kind: "TAG", name: "  " })).ok && !(await createLabel(db, { kind: "TAG", name: "x".repeat(61) })).ok);
     const clash = await renameLabel(db, catering, "retail shop");
+    const clashInTx = await db.$tx((tx) => renameLabel(tx, catering, "retail shop"));
+    check("…in the same words inside a transaction, which is still usable after", !clash.ok && !clashInTx.ok && clashInTx.error === clash.error && /already a class called Retail shop/.test(clash.error), clashInTx);
     check("a rename onto another's name is refused, and its own in new capitals is not", !clash.ok && (await renameLabel(db, retail, "Retail Shop")).ok && (await renameLabel(db, retail, "Retail")).ok, clash);
     const old = await add("CLASS", "Old line");
     must(await archiveLabel(db, old, true));

@@ -9,7 +9,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, withNext } from "@/lib/auth/constants";
-import { authClient, authErrorMessage } from "../authClient";
+import { answered, authClient, authErrorMessage } from "../authClient";
 import { BRAND } from "@/lib/brand";
 
 // /sign-up/finish words its own errors (lib/auth/signUp.ts); none need replacing.
@@ -26,10 +26,12 @@ export default function CreateForm({ token, email, next }: { token: string; emai
     const form = new FormData(e.currentTarget);
     setPending(true);
     setError(null);
-    const { error } = await authClient.$fetch("/sign-up/finish", {
-      method: "POST",
-      body: { token, name: String(form.get("name") ?? ""), password: String(form.get("password") ?? "") },
-    });
+    const { error } = await answered(() =>
+      authClient.$fetch("/sign-up/finish", {
+        method: "POST",
+        body: { token, name: String(form.get("name") ?? ""), password: String(form.get("password") ?? "") },
+      })
+    );
     if (error) {
       setPending(false);
       // Better Auth's error body ({code, message}) is spread onto it, untyped by $fetch.
@@ -87,7 +89,7 @@ export default function CreateForm({ token, email, next }: { token: string; emai
         )}
         <Button type="submit" size="lg" className="w-full" aria-disabled={pending}>
           {pending && <Spinner />}
-          Create account
+          {pending ? "Creating your account…" : "Create account"}
         </Button>
       </FieldGroup>
     </form>

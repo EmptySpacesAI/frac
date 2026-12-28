@@ -21,11 +21,17 @@ export type ClientCompany = {
    */
   syncedAt: Date | null;
   closedThrough: Date | null;
+  /**
+   * Its figures couldn't be read just now (its database queries failed): the
+   * row says so, the figures above are empty, and the other companies still show.
+   */
+  unavailable: boolean;
 };
 
-// Each company takes four queries, and the pool is ten connections shared with
-// every other request (docs/database.md).
-const AT_ONCE = 3;
+// Each company's reads share one connection (a read-only transaction), and the
+// pool is ten connections shared with every other request (docs/database.md):
+// two companies at a time is two of them, however many the accountant keeps.
+const AT_ONCE = 2;
 
 /**
  * Every company this person belongs to and what each is waiting for, the ones
@@ -44,26 +50,37 @@ export async function clientCompanies(userId: string): Promise<ClientCompany[]> 
   for (let i = 0; i < memberships.length; i += AT_ONCE) {
     companies.push(...(await Promise.all(memberships.slice(i, i + AT_ONCE).map((m) => company(m.workspace, m.role as Role)))));
   }
-  const waiting = (c: ClientCompany) => c.toReview > 0 || c.failing.length > 0;
-  return companies.sort((a, b) => Number(waiting(b)) - Number(waiting(a)) || a.name.localeCompare(b.name, "en"));
+  return companies.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)) || a.name.localeCompare(b.name, "en"));
 }
 
+/** Whether a company is waiting on its bookkeeper: something to review, or a bank feed that failed. */
+export const needsAttention = (c: ClientCompany) => c.toReview > 0 || c.failing.length > 0;
+
 async function company({ id, name }: { id: string; name: string }, role: Role): Promise<ClientCompany> {
-  const db = workspaceDb(id);
-  const [toReview, { banks }, closedThrough] = await Promise.all([
-    companyNow(db).then((now) => transactionsToReview(db, now)),
-    bankSyncState(db),
-    booksLockedThrough(db, { view: true }),
-  ]);
-  const synced = banks.map((b) => b.lastSyncAt);
-  return {
-    id,
-    name,
-    role,
-    toReview,
-    banks: banks.length,
-    failing: banks.filter((b) => b.lastError).map((b) => b.target),
-    syncedAt: synced.every((d) => d !== null) ? (synced.sort((a, b) => a!.getTime() - b!.getTime())[0] ?? null) : null,
-    closedThrough,
-  };
+  try {
+    // One after another on the transaction's connection: at once, on the
+    // company's own client, they were three connections each.
+    const { toReview, banks, closedThrough } = await workspaceDb(id).$tx(async (tx) => {
+      const toReview = await transactionsToReview(tx, await companyNow(tx));
+      const { banks } = await bankSyncState(tx);
+      return { toReview, banks, closedThrough: await booksLockedThrough(tx, { view: true }) };
+    });
+    const synced = banks.flatMap((b) => (b.lastSyncAt ? [b.lastSyncAt] : []));
+    return {
+      id,
+      name,
+      role,
+      toReview,
+      banks: banks.length,
+      failing: banks.filter((b) => b.lastError).map((b) => b.target),
+      // Every bank must have synced once for there to be a day they are all good to.
+      syncedAt: synced.length === banks.length ? (synced.sort((a, b) => a.getTime() - b.getTime())[0] ?? null) : null,
+      closedThrough,
+      unavailable: false,
+    };
+  } catch (e) {
+    // One company's trouble is that row's, not the page's.
+    console.error(`[clients] ${id}:`, e);
+    return { id, name, role, toReview: 0, banks: 0, failing: [], syncedAt: null, closedThrough: null, unavailable: true };
+  }
 }

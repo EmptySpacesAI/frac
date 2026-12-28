@@ -7,12 +7,12 @@ import StatCard from "@/components/StatCard";
 import ExportButton, { PdfButton } from "@/components/ExportButton";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatUSD } from "@/lib/money";
-import { cashFlow, type CashFlowRow, type CashFlowSection } from "@/lib/reports";
+import { cashFlow, CASH_FLOW_LABEL, CASH_FLOW_SECTIONS, type CashFlowSection, type ReportRow } from "@/lib/reports";
 import { resolvePeriod } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
 import { cn } from "@/lib/utils";
 import { Card, CardFooter } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { single } from "@/lib/searchParams";
 
 export const dynamic = "force-dynamic";
@@ -20,14 +20,6 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Cash flow" };
 
 type SP = Promise<{ from?: string; to?: string; period?: string }>;
-
-const SECTIONS: CashFlowSection[] = ["operating", "investing", "financing"];
-
-const SECTION_LABEL: Record<CashFlowSection, string> = {
-  operating: "Operating activities",
-  investing: "Investing activities",
-  financing: "Financing activities",
-};
 
 // Which account files where: lib/reports.ts → sectionFor (by code band).
 const SECTION_BLURB: Record<CashFlowSection, string> = {
@@ -75,10 +67,10 @@ export default async function CashFlowPage({ searchParams }: { searchParams: SP 
       </div>
 
       <Card className="gap-0 overflow-hidden py-0">
-        {SECTIONS.map((s, i) => (
+        {CASH_FLOW_SECTIONS.map((s, i) => (
           <SectionBlock
             key={s}
-            label={SECTION_LABEL[s]}
+            label={CASH_FLOW_LABEL[s]}
             blurb={SECTION_BLURB[s]}
             rows={sectionRows[s]}
             total={sectionTotals[s]}
@@ -117,7 +109,7 @@ function SectionBlock({
 }: {
   label: string;
   blurb: string;
-  rows: CashFlowRow[];
+  rows: ReportRow[];
   total: number;
   divider: boolean;
 }) {
@@ -152,7 +144,7 @@ function SectionBlock({
               return (
                 <TableRow key={r.id}>
                   <TableCell className="w-20 pl-4 text-muted-foreground">{r.code}</TableCell>
-                  <TableCell>{r.name}</TableCell>
+                  <TableRowHead>{r.name}</TableRowHead>
                   {/* One notation down the column: + and − on rows and totals alike (A6-25). */}
                   <TableCell className={cn("w-36 pr-4 text-right font-mono", positive && "text-positive")}>
                     {formatUSD(r.amountCents, { signed: "always" })}
@@ -162,9 +154,9 @@ function SectionBlock({
             })}
             <TableRow className="border-t hover:bg-transparent">
               <TableCell className="pl-4" />
-              <TableCell className="font-medium text-muted-foreground">
+              <TableRowHead className="font-medium text-muted-foreground">
                 Net {label.split(" ")[0].toLowerCase()}
-              </TableCell>
+              </TableRowHead>
               <TableCell className="w-36 pr-4 text-right font-mono font-medium">{formatUSD(total, { signed: "always" })}</TableCell>
             </TableRow>
           </TableBody>

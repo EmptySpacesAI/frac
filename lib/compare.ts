@@ -1,13 +1,13 @@
 import type { Basis } from "@/lib/accrual";
 import type { TenantDb } from "@/lib/db";
 import { windowedBalances } from "@/lib/balances";
-import { endOfDay, FAR_PAST, PRESET_IDS, startOfDay, type Period, type PresetId } from "@/lib/period";
+import { DAY_MS, endOfDay, FAR_PAST, PRESET_IDS, startOfDay, type Period, type PresetId } from "@/lib/period";
 
 // The P&L beside itself: a period next to the one before it and next to the
 // same days a year earlier. Which days those are is decided here, for the
 // page, the CSV and the assistant's tool alike.
 
-export type Span = { from: Date; to: Date };
+type Span = { from: Date; to: Date };
 
 const daysInMonth = (year: number, month: number) => new Date(year, month + 1, 0).getDate();
 
@@ -43,7 +43,7 @@ function spanBefore(p: Span, preset: PresetId | null): Span {
     const touched = (p.to.getFullYear() - p.from.getFullYear()) * 12 + p.to.getMonth() - p.from.getMonth() + 1;
     return shiftSpan(p, -touched);
   }
-  const days = Math.round((startOfDay(p.to).getTime() - startOfDay(p.from).getTime()) / 86_400_000) + 1;
+  const days = Math.round((startOfDay(p.to).getTime() - startOfDay(p.from).getTime()) / DAY_MS) + 1;
   return {
     from: startOfDay(new Date(p.from.getFullYear(), p.from.getMonth(), p.from.getDate() - days)),
     to: endOfDay(new Date(p.from.getFullYear(), p.from.getMonth(), p.from.getDate() - 1)),
@@ -52,7 +52,7 @@ function spanBefore(p: Span, preset: PresetId | null): Span {
 
 const sameSpan = (a: Span, b: Span) => a.from.getTime() === b.from.getTime() && a.to.getTime() === b.to.getTime();
 
-export type Comparison = { id: "previous" | "last-year"; label: string; span: Span };
+type Comparison = { id: "previous" | "last-year"; label: string; span: Span };
 
 /**
  * What to set `period` beside: the period before and the same days last year,
@@ -84,7 +84,7 @@ export function changeRatio(now: number, was: number): number | null {
   return was > 0 ? (now - was) / was : null;
 }
 
-export type ComparedRow = { id: string; code: string; name: string; amountCents: number; was: number[] };
+type ComparedRow = { id: string; code: string; name: string; amountCents: number; was: number[] };
 export type ComparedProfitAndLoss = {
   comparisons: Comparison[];
   income: ComparedRow[];

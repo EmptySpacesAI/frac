@@ -42,7 +42,10 @@ export async function POST(req: Request, { params }: Params) {
   const r = await attachBillFile(ctx.db, { billId: id, filename: file.name, bytes: new Uint8Array(await file.arrayBuffer()), uploadedByUserId: ctx.userId });
   if (!r.ok) return NextResponse.json(r, { status: 400 });
   revalidateBooks();
-  const bill = await ctx.db.bill.findUnique({ where: { id }, select: { vendorName: true } });
-  await noteWeb(ctx, "Attached a file", `${r.filename} to a bill from ${bill?.vendorName ?? "a vendor"}`);
+  // Read inside noteWeb: the file is attached, and a lookup that fails now mustn't say it isn't.
+  await noteWeb(ctx, "Attached a file", async () => {
+    const bill = await ctx.db.bill.findUnique({ where: { id }, select: { vendorName: true } });
+    return `${r.filename} to a bill from ${bill?.vendorName ?? "a vendor"}`;
+  });
   return NextResponse.json({ ok: true });
 }

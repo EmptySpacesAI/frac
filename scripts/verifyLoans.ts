@@ -5,6 +5,7 @@
 //
 // The arithmetic is pure and runs in CI's `check`. The rest needs a local
 // database (CI's db-check has one). Workspaces are deleted afterwards.
+import { local } from "./kit";
 import {
   addMonths,
   amortizationSchedule,
@@ -113,7 +114,6 @@ function pure() {
   check("rates", parseRate("6.875") === 6_875 && parseRate("7 %") === 7_000 && parseRate("0") === 0 && parseRate("six") === null && parseRate("6.8755") === null && parseRate("101") === null && formatRate(6_875) === "6.875%" && formatRate(7_000) === "7%" && formatRate(0) === "0%" && formatRate(10_000) === "10%");
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-loans-verify";
 const OWNER = "zz-loans-verify@example.invalid";
 

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { flushSync } from "react-dom";
 import { CircleAlert, CircleCheck } from "lucide-react";
 import { toast } from "sonner";
 import DatePicker from "@/components/DatePicker";
@@ -22,10 +23,19 @@ type Item = { key: string; day: string; description: string; amountCents: number
 const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const SAVE_AFTER_MS = 500;
 
+// Statements with ticks saved since their page was last opened. Saving a tick
+// draws nothing again (reconcile/actions.ts → saveTicks), so the router keeps
+// the page as it was first loaded, and going Back to it showed those ticks
+// unmade, with a difference to match, though the server had them. Kept for
+// the life of the tab, as the router's own copy is.
+const savedSinceDrawn = new Set<string>();
+
 /**
- * The statement under way. A tick shows at once and is saved a moment later, in
- * the order made, so closing the page loses nothing; the sums here are for the
- * eye, and Finish works them out again on the server.
+ * The statement under way. A tick shows at once and is saved half a second
+ * later, in the order made, and at once when the page is left, hidden or
+ * closed. A browser may still drop a request made as its tab closes, so a tick
+ * made in that last half second can be lost; the sums here are for the eye,
+ * and Finish works them out again on the server.
  */
 export default function Worksheet({
   id,
@@ -75,7 +85,10 @@ export default function Worksheet({
       const batch = [...unsent.current];
       unsent.current = new Map();
       const r = await runAction(() => saveTicks(id, { on: batch.filter(([, on]) => on).map(([k]) => k), off: batch.filter(([, on]) => !on).map(([k]) => k) }), { quiet: true });
-      if (r.ok) return true;
+      if (r.ok) {
+        savedSinceDrawn.add(id);
+        return true;
+      }
       // Not lost: sent again with the next one, unless changed since.
       unsent.current = new Map([...batch, ...unsent.current]);
       toastError(`Your last ticks aren't saved. ${r.error}`);
@@ -90,8 +103,26 @@ export default function Worksheet({
   useEffect(() => {
     if (unsent.current.size === 0) setTicked(new Set(savedKey ? savedKey.split(",") : []));
   }, [savedKey]);
-  // Leaving the page sends what is waiting.
-  useEffect(() => () => void flush(), [flush]);
+  // Come back to (the browser's Back) after ticks were saved here: the router
+  // still holds the page as it was drawn before them, so it is read again.
+  useEffect(() => {
+    if (savedSinceDrawn.delete(id)) router.refresh();
+  }, [id, router]);
+  // Leaving the page sends what is waiting: to another page of the app (the
+  // unmount), and to another tab, a reload or a closed window, which unmount
+  // nothing. "hidden" is the last moment a phone reliably gives.
+  useEffect(() => {
+    const send = () => void flush();
+    const whenHidden = () => document.visibilityState === "hidden" && send();
+    window.addEventListener("pagehide", send);
+    document.addEventListener("visibilitychange", whenHidden);
+    return () => {
+      window.removeEventListener("pagehide", send);
+      document.removeEventListener("visibilitychange", whenHidden);
+      send();
+    };
+  }, [flush]);
+  const hideBox = useRef<HTMLInputElement>(null);
 
   function tick(keys: string[], on: boolean) {
     setError(null);
@@ -103,6 +134,19 @@ export default function Worksheet({
     for (const k of keys) unsent.current.set(k, on);
     clearTimeout(timer.current);
     timer.current = setTimeout(flush, SAVE_AFTER_MS);
+  }
+
+  // With "Hide ticked" on, a ticked row leaves the list and takes its box, and
+  // the focus on it, along: the keyboard goes on to the row that takes its
+  // place, the one before it when it was the last, or "Hide ticked" once the
+  // list is empty, not back to the top of the page.
+  function tickRow(box: HTMLInputElement, key: string, checked: boolean) {
+    if (!hideTicked || !checked) return tick([key], checked);
+    const row = box.closest("tr");
+    const boxOf = (r: Element | null | undefined) => r?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    const next = boxOf(row?.nextElementSibling) ?? boxOf(row?.previousElementSibling);
+    flushSync(() => tick([key], checked));
+    (next?.isConnected ? next : hideBox.current)?.focus();
   }
 
   const on = items.filter((i) => ticked.has(i.key));
@@ -119,7 +163,14 @@ export default function Worksheet({
     start(async () => {
       if (!(await flush())) return;
       const r = await runAction(() => finishStatement(id), { quiet: true });
-      if (!r.ok) return setError(r.error);
+      if (!r.ok) {
+        setError(r.error);
+        // Saving a tick doesn't draw the page again, so a row deleted from the
+        // books meanwhile is still listed here, ticked: read what the server
+        // has, which is what it added up.
+        router.refresh();
+        return;
+      }
       toast.success(`Reconciled through ${endDate}.`);
       router.push("/reconcile");
     });
@@ -144,13 +195,12 @@ export default function Worksheet({
           <Figure label={previous ? `Balance on ${previous}` : "Starting from"} value={money(openingCents)} />
           <Figure label={`${on.length + older.ticked} ticked`} value={money(tickedCents)} />
           <Figure label={`Statement, ${endDate}`} value={money(endingCents)} />
-          <div aria-live="polite">
-            <Figure
-              label="Difference"
-              value={money(difference)}
-              className={difference === 0 ? "text-positive" : "text-negative"}
-            />
-          </div>
+          <Figure
+            live
+            label="Difference"
+            value={money(difference)}
+            className={difference === 0 ? "text-positive" : "text-negative"}
+          />
         </dl>
         {edits && (
           <div className="mt-3 flex items-center justify-between gap-3">
@@ -201,7 +251,7 @@ export default function Worksheet({
           </>
         )}
         <label className="ml-auto flex items-center gap-2 text-sm">
-          <input type="checkbox" className="size-4 accent-foreground" checked={hideTicked} onChange={(e) => setHideTicked(e.target.checked)} />
+          <input ref={hideBox} type="checkbox" className="size-4 accent-foreground" checked={hideTicked} onChange={(e) => setHideTicked(e.target.checked)} />
           Hide ticked
         </label>
       </div>
@@ -247,7 +297,7 @@ export default function Worksheet({
                       aria-label={`${i.description}, ${day}`}
                       checked={ticked.has(i.key)}
                       disabled={!edits}
-                      onChange={(e) => tick([i.key], e.target.checked)}
+                      onChange={(e) => tickRow(e.currentTarget, i.key, e.target.checked)}
                     />
                   </TableCell>
                   <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell">{day}</TableCell>
@@ -275,9 +325,11 @@ export default function Worksheet({
   );
 }
 
-function Figure({ label, value, className }: { label: string; value: React.ReactNode; className?: string }) {
+// `live` for the one figure worth hearing change. On the group itself: a <dl>
+// takes a <div> around each term and its value, and nothing between.
+function Figure({ label, value, className, live = false }: { label: string; value: React.ReactNode; className?: string; live?: boolean }) {
   return (
-    <div>
+    <div aria-live={live ? "polite" : undefined}>
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className={cn("font-mono text-base tabular-nums", className)}>{value}</dd>
     </div>

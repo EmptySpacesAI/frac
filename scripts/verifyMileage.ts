@@ -7,7 +7,7 @@
  *
  * Run: pnpm run verify:mileage
  */
-import "dotenv/config";
+import { local } from "./kit";
 import { formatMiles, parseMiles, rateOn, ratesIn, tripCents } from "@/lib/mileageRates";
 
 let pass = 0;
@@ -34,9 +34,9 @@ function pure() {
   check("no amount on a day with no rate", tripCents({ date: on("2027-01-01"), milesTenths: 100 }) === null);
   check("miles are read to a tenth", parseMiles("12.4") === 124 && parseMiles("1,204") === 12_040 && parseMiles(".5") === 5 && formatMiles(12_045) === "1,204.5");
   check("and nothing else is", ["", "0", "-3", "12.45", "ten", "123456"].every((s) => parseMiles(s) === null));
+  check("a comma only groups thousands: a decimal comma is refused, not read as ten times the miles", ["2,5", "12,4", "1,20", "12,045", ",5", "1,2345"].every((s) => parseMiles(s) === null) && parseMiles("1,204.5") === 12_045);
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-mileage-verify";
 const OWNER = "zz-mileage-verify@example.invalid";
 
@@ -88,6 +88,14 @@ async function withDatabase() {
     check("nor one with no purpose or place", !(await saveTrips(db, [trip("2026-08-01", 10, " ")], undefined, now)).ok && !(await saveTrips(db, [{ ...trip("2026-08-01", 10), toPlace: "" }], undefined, now)).ok);
     const sent = await Promise.all([1, 2].map(() => saveTrips(db, [trip("2024-03-03", 10)], undefined, now, { skipSame: true })));
     check("a call sent twice at once logs its trip once", sent.every((r) => r.ok) && (await db.mileageTrip.deleteMany({ where: { date: on("2024-03-03") } })).count === 1);
+    const reference = crypto.randomUUID();
+    const tries = await Promise.all([1, 2].map(() => saveTrip(db, trip("2024-04-04", 10), undefined, now, { clientReference: reference })));
+    const retried = await saveTrip(db, trip("2024-04-04", 10), undefined, now, { clientReference: reference });
+    const another = await saveTrip(db, trip("2024-04-04", 10), undefined, now, { clientReference: crypto.randomUUID() });
+    check(
+      "a form's save sent again answers with the first trip; the same trip typed afresh is a second",
+      [...tries, retried, another].every((r) => r.ok) && new Set([...tries, retried].map((r) => r.ok && r.id)).size === 1 && (await db.mileageTrip.deleteMany({ where: { date: on("2024-04-04") } })).count === 2
+    );
     const before = await mileageDeduction(db, 2026);
     check("the year is the calendar year's, each trip at its own day's rate", before.trips.length === 3 && before.cents === 7_250 + 732 + 768 && before.notBookedCents === before.cents && before.kind === "DEDUCTION", JSON.stringify(before));
     check("the years with trips are offered", (await mileageYears(db, on("2026-08-10"))).join() === "2026,2025");

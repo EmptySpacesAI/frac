@@ -15,6 +15,9 @@ export type Role = (typeof ROLES)[number];
 
 const answersForTheBooks = (role: Role) => role === "OWNER" || role === "ACCOUNTANT";
 
+/** Changing anything in the books: everyone but a viewer. Pages hide their write controls by it. */
+export const mayEdit = (role: Role) => role !== "VIEWER";
+
 /** Closing and reopening the books. */
 export const mayCloseBooks = answersForTheBooks;
 

@@ -1,8 +1,10 @@
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
-import { mayCloseBooks, type Role } from "@/lib/roles";
+import { clientIp, addressBucket } from "@/lib/oauthHttp";
+import { mayCloseBooks, mayEdit, type Role } from "@/lib/roles";
+import { slidingWindow } from "@/lib/slidingWindow";
 import { getSession, type SessionClaims } from "./session";
 import { DEMO_COOKIE, devAuthBypassEnabled, DEV_BYPASS_CLAIMS } from "./constants";
 
@@ -11,7 +13,7 @@ import { DEMO_COOKIE, devAuthBypassEnabled, DEV_BYPASS_CLAIMS } from "./constant
 // forged or stale cookie just falls back to the user's first workspace.
 export const WORKSPACE_COOKIE = "rbk_workspace";
 
-export type WorkspaceSummary = { id: string; name: string; slug: string };
+type WorkspaceSummary = { id: string; name: string; slug: string };
 
 export type WorkspaceContext = {
   session: SessionClaims;
@@ -43,6 +45,11 @@ export const DEMO_ONLY = "This is the demo company: look around, nothing here ca
  */
 async function demoVisit(): Promise<WorkspaceContext | null> {
   if ((await cookies()).get(DEMO_COOKIE)?.value !== "1") return null;
+  // Anyone can send the cookie, and every page behind it runs scoped queries
+  // on the pool the customers' pages use. Past the allowance the visit is not
+  // a visit: the request goes where one without the cookie goes, /login.
+  const ip = clientIp({ headers: await headers() });
+  if (ip && !demoRequests.take(addressBucket(ip))) return null;
   const demo = await demoCompany();
   if (!demo?.createdByUserId) return null;
   const workspace = { id: demo.id, name: demo.name, slug: demo.slug };
@@ -56,6 +63,12 @@ async function demoVisit(): Promise<WorkspaceContext | null> {
     demo: true,
   };
 }
+
+// Requests a minute from one address as a demo visitor: a page, the pages its
+// links prefetch, and the search box. Far above someone looking around, and a
+// ceiling on a script. Counted when the load balancer says who asked.
+const DEMO_REQUESTS_PER_MINUTE = 180;
+const demoRequests = slidingWindow(DEMO_REQUESTS_PER_MINUTE, 60_000);
 
 /** The company flagged as the demo, if this database has one (lib/demoCompany.ts builds it). */
 export function demoCompany() {
@@ -89,7 +102,7 @@ export async function demoOffered(fromBrowser: boolean): Promise<boolean> {
 }
 
 /** How the demo visitor is shown in the sidebar. Not an address anyone has. */
-export const DEMO_VISITOR = { email: "demo@frac.invalid", name: "Demo visitor" };
+const DEMO_VISITOR = { email: "demo@frac.invalid", name: "Demo visitor" };
 
 /**
  * Call first in every server page and every exported server action that
@@ -176,7 +189,7 @@ export async function requireRenderedWorkspace(
         : `You no longer have access to the company this page shows. Reload to carry on in ${ctx.workspace.name}.`,
     };
   }
-  if (ctx.role === "VIEWER" && !opts.allowViewer) return { ok: false, error: VIEW_ONLY };
+  if (!mayEdit(ctx.role) && !opts.allowViewer) return { ok: false, error: VIEW_ONLY };
   return { ok: true, ctx };
 }
 
@@ -191,7 +204,7 @@ export const VIEW_ONLY = "You can view these books but not change them. An owner
 export async function requireEditor(): Promise<{ ok: true; ctx: WorkspaceContext } | { ok: false; error: string }> {
   const ctx = await requireWorkspace();
   if (ctx.demo) return { ok: false, error: DEMO_ONLY };
-  return ctx.role === "VIEWER" ? { ok: false, error: VIEW_ONLY } : { ok: true, ctx };
+  return mayEdit(ctx.role) ? { ok: true, ctx } : { ok: false, error: VIEW_ONLY };
 }
 
 /**

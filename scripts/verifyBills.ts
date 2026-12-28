@@ -5,6 +5,8 @@
 //
 // What a payment can pay is pure and runs in CI's `check`. The rest needs a
 // local database (CI's db-check has one); companies are deleted afterwards.
+import { local } from "./kit";
+import { refiledLines } from "@/lib/documentPayments";
 import { payableLines, settle, type PayingTransaction } from "@/lib/settlements";
 import { account, ago, bankRow, cashBooks, checker, filedTo, on } from "./documentsKit";
 
@@ -28,11 +30,20 @@ function pure() {
     "paying off a card or an owner pays no bill: what they were owed for did",
     ["2000", "2010", "2020", "2600"].every((code) => worth(pay({}, [line("bank", "1015", "ASSET", 0, 10_300, true), line("x", code, "LIABILITY", 10_300, 0)])) === 0)
   );
+  // $500 from the bank: $200 back to an owner, $300 nobody had sorted, matched to a $300 bill for equipment.
+  const mixed = pay({ amountCents: -50_000 }, [line("bank", "1015", "ASSET", 0, 50_000, true), line("owner", "2600", "LIABILITY", 20_000, 0), line("unsorted", "6900", "EXPENSE", 30_000, 0)]);
+  const whole = refiledLines(mixed, "OUT", [{ lineId: "unsorted", accountId: "unsorted", amountCents: 30_000 }], [{ accountId: "gear", amountCents: 30_000 }]);
+  const part = refiledLines(mixed, "OUT", [{ lineId: "unsorted", accountId: "unsorted", amountCents: 10_000 }], [{ accountId: "gear", amountCents: 10_000 }]);
+  const filed = (ls: typeof whole) => ls.map((l) => `${l.accountId}:${l.amountCents}`).sort().join(" ");
+  check(
+    "filed by a bill's lines, what paid an owner back stays whole, and the parts still come to the payment",
+    filed(whole) === "gear:30000 owner:20000" && filed(part) === "gear:10000 owner:20000 unsorted:20000" && [whole, part].every((ls) => ls.reduce((n, l) => n + l.amountCents, 0) === 50_000),
+    { whole, part }
+  );
   const s = settle([{ id: "p1", documentId: "b1", amountCents: 10_000, transaction: pay() }, { id: "p2", documentId: "b2", amountCents: 500, transaction: pay() }], "OUT", (id) => [{ accountId: id === "b1" ? "rent" : "fee", amountCents: 10_000 }]);
   check("two bills on one payment each take their own lines first, and never the same dollar", s[0].takes.map((t) => t.lineId).join() === "rent" && s[1].amountCents === 300, s);
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUGS = ["zz-bills-a", "zz-bills-b"];
 const OWNER = "zz-bills-verify@example.invalid";
 
@@ -163,6 +174,16 @@ async function withDatabase() {
     const b4 = ok(await B.saveBill(db, { ...base, lines: [line(9_00)] })).id;
     ok(await up(b4, "four.pdf", pdf));
     check("with its day open it is deleted, its file with it", ok(await B.removeBill(db, b4)).mode === "deleted" && (await db.billFile.count({ where: { billId: b4 } })) === 0);
+
+    const elm = ok(await B.saveBill(db, { ...base, vendorName: "Elm", lines: [line(300_00)] })).id;
+    const shared = await bankRow(db, bank.id, ago(6), -500_00, [[founders.id, 200_00], [unsorted.id, 300_00]], "ACH ELM AND AN OWNER");
+    const offered = (await B.paymentsFor(db, elm)).find((o) => o.id === shared);
+    const matched = await B.matchPayment(db, { billId: elm, transactionId: shared, refile: true });
+    check(
+      "a payment that also paid an owner back is filed by the bill's lines, the owner's part left where it was",
+      offered?.exact === true && offered.refile === "suggest" && matched.ok && (await filedTo(db, shared)) === "2600:200.00 5000:300.00" && (await state(elm)).state === "paid",
+      { offered, matched, filed: await filedTo(db, shared) }
+    );
 
     console.log("\n— what is owed —");
     await db.bill.deleteMany({});

@@ -5,6 +5,7 @@
 //
 // The arithmetic is pure and runs in CI's `check`. The rest needs a local
 // database (CI's db-check has one). Workspaces are deleted afterwards.
+import { local } from "./kit";
 import {
   assetProblem,
   depreciationBy,
@@ -73,7 +74,6 @@ function pure() {
   );
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-assets-verify";
 const OWNER = "zz-assets-verify@example.invalid";
 

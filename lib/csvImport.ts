@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { WorkspaceDb } from "@/lib/db";
-import { bankOfAccount, isCashAccount, MERCURY_CHECKING_CODE } from "@/lib/accounts";
+import { bankOfAccount, isCashAccount, MERCURY_CHECKING_CODE, QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 import { mercuryIsLive } from "@/lib/settings";
 import { buildCategorizer } from "@/lib/categorize";
 import { bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
@@ -10,7 +10,7 @@ import { existingExternalIds } from "@/lib/sync";
 import { autoMatchTransfers } from "@/lib/transfers";
 import { bookDepreciation } from "@/lib/assets";
 import { splitLoanPayments } from "@/lib/loans";
-import { FAR_PAST } from "@/lib/period";
+import { DAY_MS, FAR_PAST, toInputDate } from "@/lib/period";
 import { statementLines } from "@/lib/statementLines";
 import { looksLikeOfx, readOfx } from "@/lib/ofx";
 import { simplefinFeedSpan } from "@/lib/syncSimplefin";
@@ -31,9 +31,20 @@ export const MAX_STATEMENT_BYTES = 5 * 1024 * 1024;
 /**
  * A statement file's bytes as text. UTF-8 when they are valid UTF-8;
  * otherwise Windows-1252, which is what an OFX version 1 file and an
- * Excel-saved CSV are written in — read as UTF-8, "Café" lost its é.
+ * Excel-saved CSV are written in — read as UTF-8, "Café" lost its é. A file
+ * that opens with UTF-16's byte-order mark (Excel's "Unicode Text") is read as
+ * that: as Windows-1252 every other character of it was a NUL, and the answer
+ * was that it had no columns.
  */
 export function decodeStatement(bytes: Uint8Array): string {
+  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : null;
+  if (utf16) {
+    try {
+      return new TextDecoder(utf16, { fatal: true }).decode(bytes);
+    } catch {
+      // Not UTF-16 after all: read as below.
+    }
+  }
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -41,12 +52,20 @@ export function decodeStatement(bytes: Uint8Array): string {
   }
 }
 const MAX_ROWS = 20_000;
+/** Far more than any statement has; a row of nothing but commas has millions. */
+const MAX_STATEMENT_COLUMNS = 200;
+/** How far down the header may sit: some banks open the file with a summary of the period. */
+const HEADER_ROWS = 40;
+/** Rows named in an answer, with why each wasn't read. */
+const NAMED_ROWS = 20;
 
 /**
  * RFC 4180-ish: quoted fields, doubled quotes, CRLF or LF, a BOM. A quote
  * opens a quoted field only at the field's start: one inside a field is a
  * character — JOE"S PIZZA, a 27" MONITOR — where it used to swallow the rows
- * after it into one field. Blank rows are dropped as they are read, and
+ * after it into one field. Blank rows are dropped as they are read (or, with
+ * `keepBlank`, kept as empty rows, for a reader that names a row by its place
+ * in the file: dropped, every row after one was named a row early), and
  * reading stops once there are more than `maxRows` rows: a file of nothing
  * but line breaks was an array per line, millions of them, before the row
  * limit was ever checked. Likewise a row's cells past `maxColumns` are dropped:
@@ -54,7 +73,7 @@ const MAX_ROWS = 20_000;
  * taken in runs, not a character at a time: joined one by one, each character
  * of a 20 MB field held some 40 bytes, most of a task's memory.
  */
-export function parseCsv(text: string, maxRows = Infinity, maxColumns = Infinity): string[][] {
+export function parseCsv(text: string, maxRows = Infinity, maxColumns = Infinity, keepBlank = false): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -69,7 +88,10 @@ export function parseCsv(text: string, maxRows = Infinity, maxColumns = Infinity
     if (row.some((f) => f.trim() !== "")) {
       rows.push(row);
       row = [];
-    } else row.length = 0;
+    } else {
+      row.length = 0;
+      if (keepBlank) rows.push([]);
+    }
   };
   for (let i = 0; i < s.length && rows.length <= maxRows; i++) {
     const c = s[i];
@@ -110,13 +132,19 @@ export function parseCsv(text: string, maxRows = Infinity, maxColumns = Infinity
   return rows;
 }
 
-type Columns = { date: number; description: number; amount?: number; debit?: number; credit?: number; status?: number };
+type Columns = { date: number; description: number; amount?: number; debit?: number; credit?: number; status?: number; currency?: number };
 
 const DATE_NAMES = ["date", "posting date", "posted date", "transaction date", "date utc", "booking date", "value date"];
 const DESCRIPTION_NAMES = ["description", "bank description", "payee", "name", "details", "memo", "merchant", "counterparty"];
 const AMOUNT_NAMES = ["amount", "amount usd", "transaction amount", "net amount"];
 const DEBIT_NAMES = ["debit", "withdrawal", "withdrawals", "money out", "paid out", "debit amount"];
 const CREDIT_NAMES = ["credit", "deposit", "deposits", "money in", "paid in", "credit amount"];
+const CURRENCY_NAMES = ["currency", "currency code", "ccy"];
+/** A column that is there to say which way a row went, and one that may (Chase's Details says DEBIT, CREDIT, CHECK and DSLIP). */
+const DIRECTION_NAMES = ["debit credit", "credit debit", "dr cr", "cr dr", "debit or credit", "credit or debit", "direction"];
+const TYPE_NAMES = ["type", "transaction type", "details"];
+const OUT_WORDS = new Set(["debit", "dr", "db", "withdrawal"]);
+const IN_WORDS = new Set(["credit", "cr", "deposit"]);
 
 /** Which column is which, from the header row; null when it can't tell. */
 export function detectColumns(header: string[]): Columns | null {
@@ -134,9 +162,17 @@ export function detectColumns(header: string[]): Columns | null {
   const debit = find(DEBIT_NAMES);
   const credit = find(CREDIT_NAMES);
   const status = find(["status", "state"]);
+  const currency = find(CURRENCY_NAMES);
   if (date === undefined || description === undefined) return null;
   if (amount === undefined && (debit === undefined || credit === undefined)) return null;
-  return { date, description, amount, debit, credit, status };
+  return { date, description, amount, debit, credit, status, currency };
+}
+
+/** The columns that may say debit or credit, the ones named for it first. Never the one read as the description. */
+function directionColumns(header: string[], cols: Columns): Array<{ at: number; named: boolean }> {
+  const names = header.map((h) => normalizeText(h));
+  const of = (candidates: string[], named: boolean) => names.flatMap((n, at) => (candidates.includes(n) && at !== cols.description ? [{ at, named }] : []));
+  return [...of(DIRECTION_NAMES, true), ...of(TYPE_NAMES, false)];
 }
 
 export type DateOrder = "mdy" | "dmy";
@@ -179,9 +215,30 @@ export function parseStatementDate(raw: string, order: DateOrder = "mdy"): Date 
   return date.getUTCMonth() === m - 1 && date.getUTCDate() === d ? date : null;
 }
 
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/**
+ * A day written with its month's name: "July 30, 2026", "Dec 1, 2026 12:03:04
+ * AM PST", "7 Oct 2026", "23-Aug-2026 09:34 PM EDT", with or without the
+ * weekday before it. UTC midnight; null when it names a month and isn't a day
+ * (February 31), and undefined when it isn't written that way at all, for the
+ * caller to read as it reads other dates. The one reader of these, for every
+ * file that has them (lib/xero.ts, lib/tools/read.ts).
+ */
+export function parseNamedDate(raw: string): Date | null | undefined {
+  const v = raw.trim().replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+/i, "");
+  const named = v.match(/^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?:\D.*)?$/i);
+  const dayFirst = v.match(/^(\d{1,2})[\s-]([a-z]{3,9})\.?,?[\s-](\d{4})(?:\D.*)?$/i);
+  const [month, day, year] = named ? [named[1], named[2], named[3]] : dayFirst ? [dayFirst[2], dayFirst[1], dayFirst[3]] : [];
+  if (!month) return undefined;
+  const m = MONTHS.indexOf(month.slice(0, 3).toLowerCase());
+  const date = new Date(Date.UTC(Number(year), m, Number(day)));
+  return m >= 0 && date.getUTCMonth() === m ? date : null;
+}
+
 /**
  * "$1,234.56", "-1,234.56", "(1,234.56)", "1234.5" → cents; null when it isn't
- * money. A comma is read only as a thousands separator, in groups of three:
+ * money, or is signed twice ("(-5.00)"). A comma is read only as a thousands separator, in groups of three:
  * "12,50" is a decimal comma, and stripping it booked 1250 — a hundred times
  * the amount — so it is unreadable, like any other shape.
  */
@@ -189,19 +246,22 @@ export function parseStatementAmount(raw: string): number | null {
   let v = raw.trim().replace(/[$\s]/g, "").replace(/^USD/i, "");
   if (v === "") return null;
   let sign = 1;
-  if (/^\(.*\)$/.test(v)) {
+  const bracketed = /^\(.*\)$/.test(v);
+  if (bracketed) {
     sign = -1;
     v = v.slice(1, -1);
   }
+  // Brackets are the minus: one inside them too, "(-5.00)", read as plus five.
+  if (bracketed && /^[+-]/.test(v)) return null;
   if (v.startsWith("-")) {
-    sign *= -1;
+    sign = -1;
     v = v.slice(1);
   } else if (v.startsWith("+")) v = v.slice(1);
   if (!/^(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(v)) return null;
   return sign * Math.round(Number(v.replace(/,/g, "")) * 100);
 }
 
-export type StatementRow = {
+type StatementRow = {
   date: Date;
   description: string;
   amountCents: number;
@@ -213,48 +273,77 @@ export type StatementRow = {
 
 const SKIPPED_STATUSES = new Set(["failed", "cancelled", "canceled", "declined", "returned", "pending", "reversed"]);
 
+type StatementRead =
+  /** `unreadableRows`: the first few of the rows counted in `unreadable`, each with where it is and why. */
+  | { ok: true; rows: StatementRow[]; unreadable: number; unreadableRows: string[]; skipped: number }
+  | { ok: false; error: string };
+
+const TOO_LONG = `That's over ${MAX_ROWS.toLocaleString("en-US")} rows — import it a year at a time.`;
+
 /**
  * The rows of a statement, oldest first: money in positive, money out
  * negative. Rows that didn't happen (failed, cancelled, pending) are left
- * out; rows whose date or amount can't be read, or whose cells don't line up
- * with the header, are counted, not guessed at.
+ * out; rows whose date or amount can't be read, whose cells don't line up
+ * with the header, or that are in another currency are counted and named,
+ * not guessed at.
  */
-export function readStatement(text: string): { ok: true; rows: StatementRow[]; unreadable: number; skipped: number } | { ok: false; error: string } {
-  // One row past the limit is enough to say the file is too long.
-  const table = parseCsv(text, MAX_ROWS + 1);
-  if (table.length < 2) return { ok: false, error: "That file has no rows." };
-  const cols = detectColumns(table[0]);
-  if (!cols) {
+export function readStatement(text: string): StatementRead {
+  // Blank rows are kept, so a row is named by its place in the file. Room for
+  // one between every two rows (a file saved with doubled line ends), and one
+  // row past that is enough to say the file is too long.
+  const most = 2 * MAX_ROWS + HEADER_ROWS;
+  const table = parseCsv(text, most, MAX_STATEMENT_COLUMNS, true);
+  if (table.filter((r) => r.length > 0).length < 2) return { ok: false, error: "That file has no rows." };
+  // The header is the first row near the top that names the columns: a bank
+  // may put the account and the period's totals over it.
+  let head = -1;
+  let found: Columns | null = null;
+  for (let i = 0; i < Math.min(table.length, HEADER_ROWS) && !found; i++) {
+    found = detectColumns(table[i]);
+    if (found) head = i;
+  }
+  if (!found) {
     return {
       ok: false,
       error:
         "Couldn't find the columns. A statement needs a date, a description, and an amount (or debit and credit) column, with a header row naming them.",
     };
   }
-  if (table.length - 1 > MAX_ROWS) return { ok: false, error: `That's over ${MAX_ROWS.toLocaleString("en-US")} rows — import it a year at a time.` };
-  const order = statementDateOrder(table.slice(1).map((cells) => cells[cols.date] ?? ""));
+  const cols = found;
+  const header = table[head];
+  /** Each row under the header with its place in the file, counted from 1 as a spreadsheet shows it. */
+  const body = table.slice(head + 1).flatMap((cells, i) => (cells.length > 0 ? [{ cells, at: head + 2 + i }] : []));
+  if (body.length === 0) return { ok: false, error: "That file has no rows." };
+  if (table.length > most || body.length > MAX_ROWS) return { ok: false, error: TOO_LONG };
+  const order = statementDateOrder(body.map(({ cells }) => cells[cols.date] ?? ""));
   if (!order) {
     return {
       ok: false,
       error: "The dates read both ways — some day first (25/03), some month first (03/25). Export the statement with one date format, YYYY-MM-DD if the bank offers it.",
     };
   }
-  const rows: StatementRow[] = [];
+  const rows: Array<StatementRow & { at: number }> = [];
   let unreadable = 0;
+  const unreadableRows: string[] = [];
+  const unread = (at: number, why: string, lines = 1) => {
+    unreadable += lines;
+    if (unreadableRows.length < NAMED_ROWS) unreadableRows.push(`Row ${at}: ${why}.`);
+  };
   let skipped = 0;
   // A statement holds nothing before the books can begin, nor after
   // tomorrow (two days: the company's today may be ahead of UTC's). Either is
   // a misread date, counted, not booked a century off.
-  const latest = Date.now() + 2 * 86_400_000;
+  const latest = Date.now() + 2 * DAY_MS;
   // The header's width, less any empty names a trailing comma left on it.
-  let width = table[0].length;
-  while (width > 0 && table[0][width - 1].trim() === "") width--;
+  let width = header.length;
+  while (width > 0 && header[width - 1].trim() === "") width--;
   // The columns read: a row may stop after the last of them, as some
   // exporters write a row whose trailing cells (a balance, a check number)
-  // are empty, with no commas for them.
-  const needed = Math.max(...Object.values(cols).filter((i): i is number => i !== undefined)) + 1;
+  // are empty, with no commas for them. The currency is not one of them: a
+  // row that leaves it out is in the statement's own.
+  const needed = Math.max(...[cols.date, cols.description, cols.amount, cols.debit, cols.credit, cols.status].filter((i): i is number => i !== undefined)) + 1;
   const linesIn = (c: string) => /\r|\n/.test(c);
-  for (const cells of table.slice(1)) {
+  for (const { cells, at } of body) {
     // A row that doesn't line up with the header — short of the columns read,
     // short of the header with a line break swallowed into a cell, or with
     // words past it — was misread: an unclosed quote ran the rows after it
@@ -263,7 +352,7 @@ export function readStatement(text: string): { ok: true; rows: StatementRow[]; u
     // past the header are a trailing comma (Chase writes one per row).
     const short = cells.length < needed || (cells.length < width && cells.some(linesIn));
     if (short || cells.slice(width).some((c) => c.trim() !== "")) {
-      unreadable += 1 + cells.reduce((n, c) => n + c.split(/\r\n|\r|\n/).slice(1).filter((l) => l.trim() !== "").length, 0);
+      unread(at, "its cells don't line up with the header (a quote or a comma inside a value)", 1 + cells.reduce((n, c) => n + c.split(/\r\n|\r|\n/).slice(1).filter((l) => l.trim() !== "").length, 0));
       continue;
     }
     const status = cols.status !== undefined ? normalizeText(cells[cols.status] ?? "") : "";
@@ -271,34 +360,71 @@ export function readStatement(text: string): { ok: true; rows: StatementRow[]; u
       skipped++;
       continue;
     }
-    const date = parseStatementDate(cells[cols.date] ?? "", order);
+    const rawDate = (cells[cols.date] ?? "").trim();
+    const date = parseStatementDate(rawDate, order);
     let amountCents: number | null;
-    if (cols.amount !== undefined) amountCents = parseStatementAmount(cells[cols.amount] ?? "");
-    else {
-      const debit = parseStatementAmount(cells[cols.debit!] ?? "") ?? 0;
-      const credit = parseStatementAmount(cells[cols.credit!] ?? "") ?? 0;
+    let rawAmount: string;
+    if (cols.amount !== undefined) {
+      rawAmount = (cells[cols.amount] ?? "").trim();
+      amountCents = parseStatementAmount(rawAmount);
+    } else {
+      const [rawDebit, rawCredit] = [(cells[cols.debit!] ?? "").trim(), (cells[cols.credit!] ?? "").trim()];
+      const debit = parseStatementAmount(rawDebit) ?? 0;
+      const credit = parseStatementAmount(rawCredit) ?? 0;
+      rawAmount = rawDebit || rawCredit;
       amountCents = credit - Math.abs(debit) === 0 && credit === 0 && debit === 0 ? null : credit - Math.abs(debit);
     }
     const description = (cells[cols.description] ?? "").trim().replace(/\s+/g, " ").slice(0, 300);
     const dateFits = date !== null && date.getTime() >= FAR_PAST.getTime() && date.getTime() <= latest;
-    if (!date || !dateFits || amountCents === null || amountCents === 0 || !description) {
-      unreadable++;
-      continue;
+    // The amount is in the row's own currency, not the account's dollars.
+    const currency = cols.currency !== undefined ? (cells[cols.currency] ?? "").trim() : "";
+    const said = (v: string) => `“${v.slice(0, 30)}”`;
+    if (!date) unread(at, rawDate ? `${said(rawDate)} isn't a date` : "it has no date");
+    else if (!dateFits) unread(at, `${said(rawDate)} is before 2000 or after tomorrow`);
+    else if (amountCents === null) unread(at, rawAmount ? `${said(rawAmount)} isn't an amount` : "it has no amount");
+    else if (amountCents === 0) unread(at, "its amount is zero");
+    else if (!description) unread(at, "it has no description");
+    else if (currency && !/^(usd|us\$|\$|us dollars?)$/i.test(currency)) unread(at, `it is in ${currency.slice(0, 12)}, not US dollars`);
+    else rows.push({ date, description, amountCents, cells, at });
+  }
+  // Some exports write every amount without a sign and say which way it went
+  // in a column beside it: read as signed, each withdrawal was a deposit, and
+  // income. A negative amount anywhere says the amounts are signed, and the
+  // column is left alone. So is a column that never says debit: Chase's
+  // Details on a file of deposits says CREDIT and DSLIP, and nothing turns.
+  if (cols.amount !== undefined && rows.length > 0 && !rows.some((r) => r.amountCents < 0)) {
+    for (const column of directionColumns(header, cols)) {
+      const ways = rows.map((r) => {
+        const word = normalizeText(r.cells[column.at] ?? "");
+        return OUT_WORDS.has(word) || (column.named && word === "d") ? "out" : IN_WORDS.has(word) || (column.named && word === "c") ? "in" : null;
+      });
+      if (!column.named && !ways.includes("out")) continue;
+      const odd = ways.indexOf(null);
+      if (odd >= 0) {
+        const value = (rows[odd].cells[column.at] ?? "").trim().slice(0, 30);
+        return {
+          ok: false,
+          error: `The amounts in this file have no sign, and its ${header[column.at].trim()} column says debit or credit on some rows but ${value ? `“${value}”` : "nothing"} on row ${rows[odd].at}, so there is no telling which way that money went. Nothing was imported. Fix that column, or export the statement with signed amounts.`,
+        };
+      }
+      rows.forEach((r, i) => {
+        if (ways[i] === "out") r.amountCents = -r.amountCents;
+      });
+      break;
     }
-    rows.push({ date, description, amountCents, cells });
   }
   // Date order, as the rebuild replays them: the categoriser draws down what
   // the company owes a founder as it goes, so a newest-first statement filed
   // a repayment before the loan it repays. Stable, so rows with the same day
   // keep the file's order and statementIds gives each the id it always had.
   rows.sort((a, b) => a.date.getTime() - b.date.getTime());
-  return { ok: true, rows, unreadable, skipped };
+  return { ok: true, rows: rows.map(({ date, description, amountCents, cells }) => ({ date, description, amountCents, cells })), unreadable, unreadableRows, skipped };
 }
-
-type StatementRead = { ok: true; rows: StatementRow[]; unreadable: number; skipped: number } | { ok: false; error: string };
 
 /** A statement file's rows, whichever format it is: OFX, QFX and QBO by what they hold, anything else as a CSV. */
 export function readStatementFile(text: string): StatementRead {
+  // A workbook is a ZIP, and read as a CSV it has no columns: say what it is.
+  if (text.startsWith("PK\u0003\u0004")) return { ok: false, error: "That's an Excel workbook. Save it as CSV (File, Save As) and import that." };
   if (!looksLikeOfx(text)) return readStatement(text);
   const read = readOfx(text, MAX_ROWS);
   if (!read.ok) return read;
@@ -309,6 +435,7 @@ export function readStatementFile(text: string): StatementRead {
     ok: true,
     rows: read.rows.map((r) => ({ date: r.date, description: r.description, amountCents: r.amountCents, cells: [], ...(r.fitId ? { fitId: r.fitId } : {}) })),
     unreadable: read.unreadable,
+    unreadableRows: read.unreadableRows,
     skipped: read.skipped,
   };
 }
@@ -408,11 +535,13 @@ async function alreadyThereFromOtherFormat(db: WorkspaceDb, accountId: string, r
   return there;
 }
 
-export type ImportResult = {
+type ImportResult = {
   ok: true;
   created: number;
   /** Already there — from an earlier, overlapping statement of either kind of file. */
   alreadyThere: number;
+  /** Dated on or before the last entry moved in from another ledger onto this account: that history has these days already. */
+  movedIn: number;
   /** Dated where the SimpleFIN feed has the account's rows, or will: left to it (lib/syncSimplefin.ts → simplefinFeedSpan). */
   leftToFeed: number;
   /** Dated in the closed period: left out. */
@@ -421,6 +550,8 @@ export type ImportResult = {
   skipped: number;
   /** A date or amount that couldn't be read, or a date before 2000 or after tomorrow. */
   unreadable: number;
+  /** The first few of those rows, each with where it is in the file and why. */
+  unreadableRows: string[];
   transfersPaired: number;
   errors: string[];
 };
@@ -439,6 +570,23 @@ export async function importStatement(
   return locked.busy
     ? { ok: false, error: "A sync or another import is running for this company — try again in a minute." }
     : locked.value;
+}
+
+/**
+ * The day of the last entry moved in from another ledger (lib/quickbooksImport.ts)
+ * that books to this account, or null. Those entries are the bank's history
+ * as the old books had it, with no bank row behind them, so no row's id can
+ * say a statement's row is one of them: a statement takes over from the day
+ * after, as a bank feed does (lib/syncMercury.ts → statementsThrough). One
+ * reversed since, and its reversal, are nothing.
+ */
+export async function movedInThrough(db: WorkspaceDb, accountId: string): Promise<Date | null> {
+  const last = await db.journalEntry.findFirst({
+    where: { clientReference: { startsWith: QBO_REFERENCE_PREFIX }, reversesId: null, reversedBy: { is: null }, lines: { some: { accountId } } },
+    orderBy: { date: "desc" },
+    select: { date: true },
+  });
+  return last?.date ?? null;
 }
 
 async function importStatementNow(
@@ -477,14 +625,19 @@ async function importStatementNow(
   // feed's first: from then on the feed has the rows, through its last booked
   // day once it is stopped (lib/syncSimplefin.ts → simplefinFeedSpan).
   const fed = await simplefinFeedSpan(db, account.id);
-  const [stored, lockedThrough, categorizer] = await Promise.all([
+  const [stored, lockedThrough, categorizer, movedThrough] = await Promise.all([
     existingExternalIds(db, [...ids, ...idsBefore.filter((id, i) => id !== ids[i])]),
     booksLockedThrough(db),
     buildCategorizer(db),
+    movedInThrough(db, account.id),
   ]);
   const byId = new Set(ids.filter((id, i) => stored.has(id) || stored.has(idsBefore[i])));
-  const feeds = new Set(fed ? ids.filter((id, i) => !byId.has(id) && read.rows[i].date >= fed.from && (fed.live || read.rows[i].date <= fed.to)) : []);
-  const known = new Set([...byId, ...feeds, ...(await alreadyThereFromOtherFormat(db, account.id, read.rows, ids, byId))]);
+  // The days the moved-in history covers are left to it: booked again from the
+  // statement, the overlap was in cash, income and expenses twice.
+  const movedIn = new Set(movedThrough ? ids.filter((id, i) => !byId.has(id) && read.rows[i].date <= movedThrough) : []);
+  const taken = new Set([...byId, ...movedIn]);
+  const feeds = new Set(fed ? ids.filter((id, i) => !taken.has(id) && read.rows[i].date >= fed.from && (fed.live || read.rows[i].date <= fed.to)) : []);
+  const known = new Set([...taken, ...feeds, ...(await alreadyThereFromOtherFormat(db, account.id, read.rows, ids, taken))]);
   let closed = 0;
   const bookings: FeedBooking[] = [];
   read.rows.forEach((r, i) => {
@@ -501,7 +654,7 @@ async function importStatementNow(
       amountCents: r.amountCents,
       rawPayload: {
         accountId: account.id,
-        date: r.date.toISOString().slice(0, 10),
+        date: toInputDate(r.date),
         description: r.description,
         amountCents: r.amountCents,
         ...(r.fitId ? { fitId: r.fitId } : { cells: r.cells }),
@@ -512,20 +665,28 @@ async function importStatementNow(
   // The filter above saves building rows already closed; the write re-reads
   // the close inside each chunk, so a close committing meanwhile is kept (L12).
   const wrote = await bookFeedTransactions(db, bookings, { refuseClosed: true });
-  const { paired } = wrote.created > 0 ? await autoMatchTransfers(db) : { paired: 0 };
   // As after a sync: for a company with no feed, its statements are the sync.
-  // Its failing must not say the import did: the rows are in, and the loan's
-  // page shows what is still whole.
+  // None of it failing may say the import did: the rows are in, the next sync
+  // pairs what this left, and the loan's page shows what is still whole.
+  const { paired } =
+    wrote.created > 0
+      ? await autoMatchTransfers(db).catch((e) => {
+          console.error("[import] matching transfers:", e);
+          return { paired: 0 };
+        })
+      : { paired: 0 };
   await splitLoanPayments(db).catch((e) => console.error("[import] splitting loan payments:", e));
   await bookDepreciation(db).catch((e) => console.error("[import] booking depreciation:", e));
   return {
     ok: true,
     created: wrote.created,
-    alreadyThere: read.rows.filter((_, i) => known.has(ids[i]) && !feeds.has(ids[i])).length,
+    alreadyThere: read.rows.filter((_, i) => known.has(ids[i]) && !feeds.has(ids[i]) && !movedIn.has(ids[i])).length,
+    movedIn: movedIn.size,
     leftToFeed: read.rows.filter((_, i) => feeds.has(ids[i])).length,
     closed: closed + wrote.closed,
     skipped: read.skipped,
     unreadable: read.unreadable,
+    unreadableRows: read.unreadableRows,
     transfersPaired: paired,
     errors: wrote.errors.map((e) => e.error),
   };

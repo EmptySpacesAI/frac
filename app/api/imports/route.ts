@@ -1,11 +1,8 @@
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
-import { DEMO_ONLY, requireWorkspace, VIEW_ONLY } from "@/lib/auth/workspace";
-import { getSession } from "@/lib/auth/session";
-import { appOrigin } from "@/lib/auth/constants";
 import { revalidateBooks } from "@/lib/cache";
 import { noteWeb } from "@/lib/activity";
-import { readFormData } from "@/lib/requestBody";
+import { readUpload, refuseUpload } from "@/lib/uploadRequest";
 import { withinBudget } from "@/lib/syncWorkspace";
 import { ROLE_KEYS, toolOf, TREATMENTS, type Role, type Treatment } from "@/lib/tools/formats";
 import { importToolFile, MAX_TOOL_FILE_BYTES, type ToolImportResult } from "@/lib/tools/write";
@@ -28,26 +25,10 @@ const Choices = z.object({
 // Without `write=1` it only previews. A route, as the statement upload is:
 // the files are past a server action's 1 MB.
 export async function POST(req: Request) {
-  const origin = req.headers.get("origin");
-  if (origin && origin !== appOrigin(req.url)) {
-    return NextResponse.json({ ok: false, error: "Cross-origin upload refused." }, { status: 403 });
-  }
-  const tooBig = () => NextResponse.json({ ok: false, error: "That file is over 10 MB. Export a shorter period at a time and import each." }, { status: 413 });
-  const maxBody = MAX_TOOL_FILE_BYTES + 256 * 1024;
-  if (Number(req.headers.get("content-length") ?? 0) > maxBody) return tooBig();
-  if (!(await getSession())) {
-    return NextResponse.json({ ok: false, error: "You've been signed out — sign in again." }, { status: 401 });
-  }
-  const ctx = await requireWorkspace();
-  if (ctx.demo) return NextResponse.json({ ok: false, error: DEMO_ONLY }, { status: 403 });
-  if (ctx.role === "VIEWER") return NextResponse.json({ ok: false, error: VIEW_ONLY }, { status: 403 });
-  let form: FormData | null;
-  try {
-    form = await readFormData(req, maxBody);
-  } catch {
-    return NextResponse.json({ ok: false, error: "Send the file as a form upload." }, { status: 400 });
-  }
-  if (!form) return tooBig();
+  const tooBig = "That file is over 10 MB. Export a shorter period at a time and import each.";
+  const up = await readUpload(req, { maxBytes: MAX_TOOL_FILE_BYTES + 256 * 1024, tooBig });
+  if (!up.ok) return up.response;
+  const { ctx, form } = up;
   // The page that sent this was showing this company (another tab may have switched).
   if (form.get("ws") !== ctx.workspace.id) {
     return NextResponse.json({ ok: false, error: `You've switched to ${ctx.workspace.name} in another tab. Reload the page, then import again.` }, { status: 409 });
@@ -57,7 +38,7 @@ export async function POST(req: Request) {
   if (!tool || !(file instanceof File) || file.size === 0) {
     return NextResponse.json({ ok: false, error: "Pick a tool and the file it exported." }, { status: 400 });
   }
-  if (file.size > MAX_TOOL_FILE_BYTES) return tooBig();
+  if (file.size > MAX_TOOL_FILE_BYTES) return refuseUpload(tooBig, 413);
   let said: unknown;
   try {
     said = JSON.parse(String(form.get("choices") || "{}"));
@@ -68,20 +49,25 @@ export async function POST(req: Request) {
   if (!choices.success) return NextResponse.json({ ok: false, error: "Those column choices couldn't be read. Reload the page and try again." }, { status: 400 });
   const { intoId, ...chosen } = choices.data;
 
-  const work = importToolFile(ctx.db, tool, { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), choices: chosen, intoId }, form.get("write") === "1");
-  const noted = async (r: ToolImportResult) => {
-    const entries = r.ok ? (r.imported ? r.entries : 0) : (r.partial?.entries ?? 0);
-    if (!entries) return;
+  const write = form.get("write") === "1";
+  const work = importToolFile(ctx.db, tool, { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), choices: chosen, intoId }, write);
+  // `background`: the screen was told "still importing" and has moved on, so
+  // the activity log is the only place left to say how a write ended: a
+  // refusal and a failure are recorded there too.
+  const noted = async (r: ToolImportResult | null, background = false) => {
+    const entries = r?.ok ? (r.imported ? r.entries : 0) : (r?.partial?.entries ?? 0);
+    if (!entries) {
+      if (!background || !write) return;
+      if (r?.ok) return noteWeb(ctx, `Imported from ${tool.name}`, `nothing new: every row of ${file.name} was already here`);
+      return noteWeb(ctx, `An import from ${tool.name} didn't finish`, `${file.name}: ${r ? r.error.slice(0, 500) : "it stopped on an error. Import the file again; rows already in are skipped."}`);
+    }
     revalidateBooks();
-    await noteWeb(ctx, `Imported from ${tool.name}`, r.ok ? `${entries} entries from ${file.name}, ${r.from} to ${r.to}` : `stopped partway: ${entries} entries from ${file.name}`);
+    await noteWeb(ctx, `Imported from ${tool.name}`, r?.ok ? `${entries} entries from ${file.name}, ${r.from} to ${r.to}` : `stopped partway: ${entries} entries from ${file.name}`);
   };
   // Thousands of sales outlast the load balancer's 60 s: past the budget it carries on here (R-M33).
   const done = await withinBudget(work);
   if (!done.done) {
-    after(async () => {
-      const r = await work.catch(() => null);
-      if (r) await noted(r);
-    });
+    after(async () => noted(await work.catch(() => null), true));
     return NextResponse.json({ ok: true, background: true });
   }
   await noted(done.value);

@@ -14,8 +14,9 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { STATE_LABEL } from "@/lib/documentMath";
-import { invoiceDefaults, listInvoices } from "@/lib/invoices";
+import { invoiceDefaults, invoiceSummary, listInvoices } from "@/lib/invoices";
 import { formatDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { pageParam, single } from "@/lib/searchParams";
 import InvoiceSettingsButton from "./InvoiceSettingsButton";
 
@@ -30,18 +31,22 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   const sp = single(await searchParams);
   const page = pageParam(sp.page);
   const customer = sp.customer ? await db.customer.findUnique({ where: { id: sp.customer }, select: { id: true, name: true } }) : null;
-  const [rows, defaults] = await Promise.all([listInvoices(db, customer ? { customerId: customer.id } : {}), invoiceDefaults(db)]);
-  const open = rows.reduce((s, r) => s + r.openCents, 0);
-  const overdue = rows.filter((r) => r.state === "overdue").reduce((s, r) => s + r.openCents, 0);
-  const drafts = rows.filter((r) => r.state === "draft").length;
-  const shown = rows.slice((page - 1) * PER_PAGE, page * PER_PAGE);
-  const canEdit = role !== "VIEWER";
+  const where = customer ? { customerId: customer.id } : {};
+  // One page of them, and one more to know whether there is a next. The
+  // figures above the list cover every invoice, so they are worked out apart.
+  const [listed, summary, defaults] = await Promise.all([
+    listInvoices(db, where, { skip: (page - 1) * PER_PAGE, take: PER_PAGE + 1 }),
+    invoiceSummary(db, where),
+    invoiceDefaults(db),
+  ]);
+  const shown = listed.slice(0, PER_PAGE);
+  const canEdit = mayEdit(role);
 
   return (
     <div>
       <PageHeader
         title={customer ? `Invoices to ${customer.name}` : "Invoices"}
-        subtitle={`${rows.length} ${rows.length === 1 ? "invoice" : "invoices"}`}
+        subtitle={`${summary.count} ${summary.count === 1 ? "invoice" : "invoices"}`}
         actions={
           canEdit && (
             <>
@@ -63,17 +68,18 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
         </p>
       )}
 
-      {rows.length === 0 ? (
+      {summary.count === 0 ? (
         <Card>
           <Empty>
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <FileText />
               </EmptyMedia>
-              <EmptyTitle>No invoices yet</EmptyTitle>
+              <EmptyTitle>{customer ? `No invoices to ${customer.name} yet` : "No invoices yet"}</EmptyTitle>
               <EmptyDescription>
-                Write one, send your customer its link, and match the deposit when they pay. Your cash books don&rsquo;t
-                change until the money moves.
+                {customer
+                  ? "Nothing has been written for this customer. Your other invoices are under Show every customer's."
+                  : "Write one, send your customer its link, and match the deposit when they pay. Your cash books don’t change until the money moves."}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -85,9 +91,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
             is counted twice.
           </ReportIntro>
           <div className="mb-6 grid gap-4 sm:grid-cols-3">
-            <StatCard label="Still owed to you" value={<Money cents={open} />} emphasized />
-            <StatCard label="Overdue" value={<Money cents={overdue} />} />
-            <StatCard label="Drafts" value={drafts} />
+            <StatCard label="Still owed to you" value={<Money cents={summary.openCents} />} emphasized />
+            <StatCard label="Overdue" value={<Money cents={summary.overdueCents} />} />
+            <StatCard label="Drafts" value={summary.drafts} />
           </div>
           <Card className="gap-0 overflow-hidden py-0">
             <Table aria-label="Invoices">
@@ -108,7 +114,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
                     <TableCell className="pl-4 font-medium">
                       <Link href={`/invoices/${r.id}`} className="hover:underline">{r.number ?? "Draft"}</Link>
                     </TableCell>
-                    <TableCell className="max-w-56 truncate">{r.customer}</TableCell>
+                    <TableCell className="max-w-56 truncate" title={r.customer}>{r.customer}</TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground">{formatDate(r.date)}</TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground">{formatDate(r.dueDate)}</TableCell>
                     <TableCell><Badge variant={STATE_VARIANT[r.state]}>{STATE_LABEL[r.state]}</Badge></TableCell>
@@ -121,7 +127,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
           </Card>
           <Pager
             page={page}
-            hasMore={rows.length > page * PER_PAGE}
+            hasMore={listed.length > PER_PAGE}
             href={(p) => `/invoices?${new URLSearchParams({ ...(customer ? { customer: customer.id } : {}), page: String(p) })}`}
           />
         </>

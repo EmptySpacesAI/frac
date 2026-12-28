@@ -1,4 +1,3 @@
-import type { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { DUE_TO_FOUNDERS_CODE } from "@/lib/categorize/decide";
 import type { BrexCardTxn, BrexCashTxn, BrexExpense } from "@/lib/brex";
@@ -13,7 +12,7 @@ import {
   pendingCardLinesFor,
   type BrexCtx,
 } from "@/lib/sync";
-import type { Categorizer } from "@/lib/categorize";
+import { owedByDay, type Categorizer } from "@/lib/categorize";
 import { meowCtxFrom, meowLinesFor, type MeowCtx } from "@/lib/syncMeow";
 import { wiseCtxFrom, wiseLinesFor, type WiseCtx } from "@/lib/syncWise";
 import { rampCtxFrom, rampLinesFor, type RampCtx, type RampPayload } from "@/lib/syncRamp";
@@ -30,7 +29,7 @@ import { formatDate } from "@/lib/period";
 // that does it to a whole workspace. Shared with lib/transfers.ts, which
 // re-books the two halves of a transfer when it is unmatched.
 
-export type FeedCtx = { categorizer: Categorizer; brex: BrexCtx; meow: MeowCtx; wise: WiseCtx; ramp: RampCtx; mercury: MercuryCtx };
+type FeedCtx = { categorizer: Categorizer; brex: BrexCtx; meow: MeowCtx; wise: WiseCtx; ramp: RampCtx; mercury: MercuryCtx };
 
 /**
  * Every provider's booking context from one read of the chart.
@@ -77,7 +76,7 @@ export async function loadFeedContext(db: WorkspaceDb, opts: { owedToFoundersCen
   };
 }
 
-export type StoredFeedTxn = {
+type StoredFeedTxn = {
   id: string;
   source: string;
   rawPayload: string | null;
@@ -158,7 +157,7 @@ export function feedLinesFor(t: StoredFeedTxn, ctx: FeedCtx): JournalLineInput[]
   return lines;
 }
 
-export type RebuildResult = {
+type RebuildResult = {
   rebuilt: number;
   /** Feed transactions dated inside the closed period, left exactly as they were. */
   skippedLocked: number;
@@ -205,7 +204,7 @@ async function rebuildOne(tx: TenantDb, t: RebuildRow, ctx: FeedCtx): Promise<vo
 // since the rebuild read them: a pairing, a delete, a reversal, a close. Then
 // the unit is left as that left it (R-M14), and the close is read here, in the
 // write, not before it (R-M15). Returns how many rows were rebooked.
-async function rebuildUnit(tx: TenantDb, unit: Unit, ctx: FeedCtx): Promise<number> {
+async function rebuildUnit(tx: TenantDb, unit: Unit, ctx: FeedCtx, beforeRow?: (t: RebuildRow) => void): Promise<number> {
   const ids = unit.map((t) => t.id);
   await lockForEdit(tx, { transactionIds: ids });
   const [lockedThrough, current] = await Promise.all([
@@ -233,7 +232,10 @@ async function rebuildUnit(tx: TenantDb, unit: Unit, ctx: FeedCtx): Promise<numb
     );
   });
   if (!unmoved) return 0;
-  for (const t of unit) await rebuildOne(tx, t, ctx);
+  for (const t of unit) {
+    beforeRow?.(t);
+    await rebuildOne(tx, t, ctx);
+  }
   return unit.length;
 }
 
@@ -311,20 +313,22 @@ export async function rebuildJournalEntries(db: WorkspaceDb): Promise<RebuildRes
     (t) => !isLockedRow(t) && !isReversed(t) && !(t.transferPairId && protectedPairs.has(t.transferPairId))
   );
 
-  // What the company owes its founders before any of the replayed entries:
-  // 2600's balance less what those entries put on it. The replay then adds
-  // each founder loan and draws each repayment down in date order, as the
-  // syncs did — rather than repaying again from a balance already repaid.
-  const replayedEntryIds = rows.map((t) => t.journalEntryId).filter((id): id is string => !!id);
-  const onFounders = (where: Prisma.JournalLineWhereInput) =>
-    db.journalLine.aggregate({ where: { account: { code: DUE_TO_FOUNDERS_CODE }, ...where }, _sum: { debitCents: true, creditCents: true } });
-  const owed = (agg: Awaited<ReturnType<typeof onFounders>>) =>
-    Number(agg._sum.creditCents ?? 0) - Number(agg._sum.debitCents ?? 0);
-  let owedBefore = owed(await onFounders({}));
-  for (let i = 0; i < replayedEntryIds.length; i += 5000) {
-    owedBefore -= owed(await onFounders({ journalEntryId: { in: replayedEntryIds.slice(i, i + 5000) } }));
-  }
-  const ctx = await loadFeedContext(db, { owedToFoundersCents: owedBefore });
+  // What the company owes its founders apart from the replayed entries: the
+  // lines on 2600 of everything else (typed by hand, closed, reversed), each
+  // counted from its own day on. The replay then adds each founder loan and
+  // draws each repayment down in date order, as the syncs did — rather than
+  // repaying again from a balance already repaid, or repaying in February a
+  // cost the founder only paid in June.
+  const replayed = new Set(rows.map((t) => t.journalEntryId).filter((id): id is string => !!id));
+  const onFounders = await db.journalLine.findMany({
+    where: { account: { code: DUE_TO_FOUNDERS_CODE } },
+    select: { journalEntryId: true, debitCents: true, creditCents: true, journalEntry: { select: { date: true } } },
+  });
+  const owedOutsideOn = owedByDay(
+    onFounders.filter((l) => !replayed.has(l.journalEntryId)).map((l) => ({ date: l.journalEntry.date, cents: l.creditCents - l.debitCents }))
+  );
+  const ctx = await loadFeedContext(db, { owedToFoundersCents: 0 });
+  const beforeRow = (t: RebuildRow) => ctx.categorizer.owedOutside(owedOutsideOn(t.date));
 
   // Both halves of a replayable pair are in `rows` (a pair with a protected
   // half was excluded whole above); group them into one unit.
@@ -355,7 +359,7 @@ export async function rebuildJournalEntries(db: WorkspaceDb): Promise<RebuildRes
       rebuilt += await db.$tx(
         async (tx) => {
           let n = 0;
-          for (const unit of chunk) n += await rebuildUnit(tx, unit, ctx);
+          for (const unit of chunk) n += await rebuildUnit(tx, unit, ctx, beforeRow);
           return n;
         },
         { timeout: 30_000 }
@@ -365,7 +369,7 @@ export async function rebuildJournalEntries(db: WorkspaceDb): Promise<RebuildRes
       for (const unit of chunk) {
         const beforeUnit = categorizer.checkpoint();
         try {
-          rebuilt += await db.$tx((tx) => rebuildUnit(tx, unit, ctx));
+          rebuilt += await db.$tx((tx) => rebuildUnit(tx, unit, ctx, beforeRow));
         } catch (e) {
           beforeUnit();
           errors.push(`${unit.map((t) => t.id).join(" + ")}: ${e instanceof Error ? e.message : String(e)}`);

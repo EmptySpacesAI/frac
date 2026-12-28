@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
 import { appOrigin, DEMO_COOKIE, safeNextPath, SESSION_COOKIE_NAMES } from "@/lib/auth/constants";
 import { WORKSPACE_COOKIE } from "@/lib/auth/workspace";
+import { crossOrigin } from "@/lib/oauthHttp";
 import { readFormData } from "@/lib/requestBody";
 
 export const runtime = "nodejs";
@@ -13,8 +14,7 @@ export async function POST(req: Request) {
   const origin = appOrigin(req.url);
   // Another site's form can't sign you out (auth.api skips Better Auth's own
   // origin check). Browsers send Origin on every cross-site POST.
-  const from = req.headers.get("origin");
-  if (from && from !== origin) return new NextResponse("Forbidden", { status: 403 });
+  if (crossOrigin(req)) return new NextResponse("Forbidden", { status: 403 });
 
   // Where to go once signed in again — the consent page's "Not you?" sends
   // its own URL, so the connection carries on as the right account (A2-18).

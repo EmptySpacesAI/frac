@@ -9,11 +9,14 @@
 // of its own and deletes them.
 //
 // Run it after touching lib/invite.ts, lib/auth/email.ts, lib/roles.ts,
-// lib/clients.ts or the guards in lib/auth/workspace.ts.
+// lib/clients.ts, the team functions in lib/workspaces.ts or the guards in
+// lib/auth/workspace.ts.
 import { assertLocalDatabase } from "./localOnly";
 import { systemDb, workspaceDb } from "@/lib/db";
-import { acceptInvitation, addMember, createWorkspace, deleteWorkspace, pendingInvitations, removeMember, setMemberRole } from "@/lib/workspaces";
+import { acceptInvitation, addMember, COMPANIES_PER_CREATOR_PER_DAY, createWorkspace, deleteUserAccount, deleteWorkspace, pendingInvitations, removeMember, setMemberRole } from "@/lib/workspaces";
 import { clientCompanies } from "@/lib/clients";
+import { Refused } from "@/lib/result";
+import { DAY_MS } from "@/lib/period";
 import { addTransaction } from "@/lib/manual";
 import { setBooksLock } from "@/lib/lock";
 import { inviteByEmail } from "@/lib/invite";
@@ -75,6 +78,12 @@ async function invitations() {
   const workspace = { id: ws.id, name: "Account locked: see evil.example" };
   const inviter = { userId: owner.id, email: "olive.owner@example.invalid" };
   const invite = (email: string, from = inviter) => inviteByEmail({ workspace, email, role: "MEMBER", inviter: from, origin: ORIGIN });
+  // An invitation is an owner's to send, so each sender here is one.
+  const coOwner = async (who: string) => {
+    const p = await person(who);
+    await systemDb.membership.create({ data: { userId: p.id, workspaceId: ws.id, role: "OWNER" } });
+    return p;
+  };
 
   delete process.env.RESEND_API_KEY;
   const quiet = await invite(at("quiet"));
@@ -94,7 +103,7 @@ async function invitations() {
 
   const odd = await person("odd");
   const from = async (id: string, email: string, to: string) =>
-    (await withResend(200, async () => void (await invite(to, { userId: (await person(id)).id, email }))))[0];
+    (await withResend(200, async () => void (await invite(to, { userId: (await coOwner(id)).id, email }))))[0];
   const wordy = [
     '"your account is locked"@example.invalid',
     "your-account-is-locked-call-1-800-555-0100@example.invalid",
@@ -121,15 +130,15 @@ async function invitations() {
 
   // Each from a different inviter: only the inbox's limit is in play.
   const again = await withResend(200, async () => {
-    for (let i = 0; i < 5; i++) await invite(`${PREFIX}same+${i}@example.invalid`, { userId: (await person(`again-${i}`)).id, email: at("x") });
+    for (let i = 0; i < 5; i++) await invite(`${PREFIX}same+${i}@example.invalid`, { userId: (await coOwner(`again-${i}`)).id, email: at("x") });
   });
   check("three a day to one inbox, however it is tagged", again.length === 3, again.length);
   const afterFailure = await withResend(200, async () => {
-    for (let i = 0; i < 4; i++) await invite(at("bounce"), { userId: (await person(`after-${i}`)).id, email: at("x") });
+    for (let i = 0; i < 4; i++) await invite(at("bounce"), { userId: (await coOwner(`after-${i}`)).id, email: at("x") });
   });
   check("…and a mail that never went isn't counted against it", afterFailure.length === 3, afterFailure.length);
 
-  const [busy, unlucky] = [await person("busy"), await person("unlucky")];
+  const [busy, unlucky] = [await coOwner("busy"), await coOwner("unlucky")];
   const many = await withResend(200, async () => {
     for (let i = 0; i < 14; i++) await invite(at(`many${i}`), { userId: busy.id, email: at("x") });
   });
@@ -140,7 +149,7 @@ async function invitations() {
   check("…refused ones counted, so they can't spend the sign-in links' sender", refusedMany.length === 10, refusedMany.length);
 
   const crowd = await withResend(200, async () => {
-    for (let i = 0; i < 70; i++) await invite(at(`crowd${i}`), { userId: (await person(`crowd-${i}`)).id, email: at("x") });
+    for (let i = 0; i < 70; i++) await invite(at(`crowd${i}`), { userId: (await coOwner(`crowd-${i}`)).id, email: at("x") });
   });
   check("sixty a day from everyone together, so the sign-in links keep theirs", crowd.length > 0 && asked === 60, asked);
 
@@ -217,6 +226,35 @@ async function formerOwners() {
   check("demoted from the command line, the same", (await pending()) === "kept", await pending());
   await invite();
   check("removed, or gone by themselves, the same", (await removeMember(ws.id, goes.email)) === "removed" && (await pending()) === "kept", await pending());
+  check("no longer an owner, an invitation in their name is refused", (await addMember(ws.id, at("late"), "MEMBER", goes.id)) === "not an owner" && (await pending()) === "kept", await pending());
+  await invite();
+  const deleted = await deleteUserAccount(goes.id);
+  check("their account deleted, the same: nothing they sent is left standing unsigned", deleted.ok && (await pending()) === "kept", await pending());
+  check("…so their other address can't join then either", (await acceptInvitation(second, ws.id)) === "not invited");
+}
+
+/** Making and deleting companies all day is not a way round the limit on how many one person has. */
+async function companiesInADay() {
+  console.log("\n— companies made in a day —");
+  const maker = await person("maker");
+  const make = (n: number) => createWorkspace({ name: "Day Test", slug: `${PREFIX}day-${n}`, ownerEmail: maker.email, ownerUserId: maker.id });
+  const first = await make(0);
+  check("making one is written down", (await systemDb.companyCreation.count({ where: { userId: maker.id } })) === 1);
+  await deleteWorkspace(first.id);
+  check("…and deleting it leaves that standing", (await systemDb.companyCreation.count({ where: { userId: maker.id } })) === 1);
+  // The rest of the day's worth, as made and deleted an hour ago.
+  const hourAgo = Date.now() - 3_600_000;
+  await systemDb.companyCreation.createMany({
+    data: Array.from({ length: COMPANIES_PER_CREATOR_PER_DAY - 1 }, (_, i) => ({ userId: maker.id, createdAt: new Date(hourAgo + i) })),
+  });
+  const refused = await make(1).then(() => null, (e: unknown) => e);
+  check("one more than the day allows is refused in a sentence, with no company left", refused instanceof Refused && /24 hours/.test(refused.message) && (await systemDb.workspace.count({ where: { createdByUserId: maker.id } })) === 0, String(refused));
+  check("…and the refusal isn't counted", (await systemDb.companyCreation.count({ where: { userId: maker.id } })) === COMPANIES_PER_CREATOR_PER_DAY);
+  await systemDb.companyCreation.updateMany({ where: { userId: maker.id, createdAt: new Date(hourAgo) }, data: { createdAt: new Date(Date.now() - DAY_MS - 60_000) } });
+  check("once one of them is more than a day old there is room again", (await make(2).then(() => true, () => false)) === true);
+  check("…and what is older than a day is forgotten", (await systemDb.companyCreation.count({ where: { userId: maker.id } })) === COMPANIES_PER_CREATOR_PER_DAY);
+  const invited = await createWorkspace({ name: "Day Test CLI", slug: `${PREFIX}day-cli`, ownerEmail: maker.email });
+  check("a company made for someone from the command line isn't theirs to count", invited.owner === "invited" && (await systemDb.companyCreation.count({ where: { userId: maker.id } })) === COMPANIES_PER_CREATOR_PER_DAY);
 }
 
 async function main() {
@@ -226,6 +264,7 @@ async function main() {
     await invitations();
     await formerOwners();
     await clients();
+    await companiesInADay();
   } finally {
     await cleanup();
   }

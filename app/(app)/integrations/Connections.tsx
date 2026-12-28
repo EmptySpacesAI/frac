@@ -113,6 +113,8 @@ type Props = {
   connect?: SyncTarget;
   /** A sync of this company is running now (its lease), started from anywhere. */
   syncing: boolean;
+  /** When the company's last sync finished, whichever banks it ran. */
+  syncFinishedAt: Date | null;
 };
 
 /** What a pending action is doing, so only its own button says so. */
@@ -144,7 +146,7 @@ function summarize(r: {
   if (r.meow) return { text: `Meow: ${r.meow.created} new`, errors: r.meow.errors };
   if (r.simplefin) {
     // SimpleFIN allows a couple of dozen requests a day; a sync within the hour asks it nothing.
-    if (r.simplefin.rested) return { text: "SimpleFIN: synced within the last hour. Its banks update about once a day.", errors: [] };
+    if (r.simplefin.rested) return { text: "SimpleFIN: asked within the last hour, so not again yet. Its banks update about once a day.", errors: [] };
     return { text: `SimpleFIN: ${r.simplefin.created} new`, errors: r.simplefin.errors };
   }
   if (r.mercury) {
@@ -183,6 +185,7 @@ export default function Connections({
   stats,
   connect,
   syncing,
+  syncFinishedAt,
 }: Props) {
   const [pending, start] = useTransition();
   const router = useRouter();
@@ -192,7 +195,10 @@ export default function Connections({
   // yet when the page first re-renders. Another bank's attempt in the same
   // minute (the cron, a sync just before) is not this one's. `since` is a
   // minute back: the attempt time is the server's clock, which can trail
-  // this one (S21 re-sweep).
+  // this one (S21 re-sweep). Sync all is also done once a sync has finished
+  // since: a bank that had nothing to ask (SimpleFIN within its hour) records
+  // no attempt, and by the time Sync all answers "still importing" its lease
+  // has long been claimed.
   const [watching, setWatching] = useState<{ since: number; target: PendingTarget } | null>(null);
   const watch = (target: PendingTarget) => setWatching({ since: Date.now() - 60_000, target });
   const conns = { brex, ramp, mercury, meow, wise, simplefin };
@@ -203,9 +209,11 @@ export default function Connections({
       : watching.target === "all"
         ? Math.min(...Object.values(conns).filter((c) => c.connected).map(attemptOf))
         : attemptOf(conns[watching.target]);
+  const finishedAt = syncFinishedAt ? new Date(syncFinishedAt).getTime() : 0;
   useEffect(() => {
-    if (watching !== null && !syncing && watchedAttempt >= watching.since) setWatching(null);
-  }, [watching, syncing, watchedAttempt]);
+    if (watching === null || syncing) return;
+    if (watchedAttempt >= watching.since || (watching.target === "all" && finishedAt >= watching.since)) setWatching(null);
+  }, [watching, syncing, watchedAttempt, finishedAt]);
   // Give up watching after the lease's own 15 minutes.
   useEffect(() => {
     if (watching === null) return;
@@ -270,6 +278,8 @@ export default function Connections({
           { quiet: true }
         );
         if (!r.ok) return flash("err", r.error);
+        // Brex's pending charges leave with it; one that couldn't is said.
+        if ("warning" in r && typeof r.warning === "string") return flash("warn", `Disconnected from ${BANK_LABEL[target]}.`, [r.warning]);
         flash("ok", `Disconnected from ${BANK_LABEL[target]}.`);
       } finally {
         setPendingTarget(null);
@@ -436,11 +446,16 @@ export default function Connections({
         title="Integrations"
         subtitle={`Bank feeds for ${companyName}. Synced every 12 hours, or whenever you press Sync.`}
         actions={
-          // aria-disabled while busy: a disabled button drops the focus it has (R-M60).
+          // aria-disabled while busy: a disabled button drops the focus it has
+          // (R-M60). With no bank connected it stays reachable and says so,
+          // where a disabled one is skipped by Tab with no reason given.
           <Button
-            onClick={() => !(pending || importing) && syncEverything()}
-            disabled={!anyConnected}
-            aria-disabled={pending || importing}
+            onClick={() => {
+              if (pending || importing) return;
+              if (!anyConnected) return flash("err", "No bank is connected yet. Connect one below, then sync.");
+              syncEverything();
+            }}
+            aria-disabled={pending || importing || !anyConnected}
           >
             {syncingAll ? <Spinner /> : <RefreshCw />}
             {syncingAll ? "Syncing…" : "Sync all"}
@@ -932,7 +947,6 @@ function CredentialDialog({
   );
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const canSubmit = fields.every((f) => !f.required || (values[f.key] ?? "").trim());
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -979,9 +993,11 @@ function CredentialDialog({
               </DialogTitle>
             </div>
             <DialogDescription>
-              {connected
-                ? "For the same account: the new credential replaces the old one and syncing carries on from the last sync. To switch to another account, disconnect first."
-                : "It is checked with the bank before it is saved, and stored encrypted. Syncs only ever read."}
+              {!connected
+                ? "It is checked with the bank before it is saved, and stored encrypted. Syncs only ever read."
+                : target === "mercury" || target === "ramp"
+                  ? "For the same account: the new credential replaces the old one and syncing carries on from the last sync. To switch to another account, disconnect first."
+                  : "For the same account: the new credential replaces the old one, and the next sync reads the bank's history again from the start. Nothing already booked is booked twice. To switch to another account, disconnect first."}
             </DialogDescription>
           </DialogHeader>
 
@@ -1030,7 +1046,9 @@ function CredentialDialog({
             <Button type="button" variant="outline" onClick={() => !pending && onClose()} aria-disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" disabled={!canSubmit} aria-disabled={pending}>
+            {/* Never disabled: a required field left empty is said by the
+                field itself on submit, where a disabled button says nothing. */}
+            <Button type="submit" aria-disabled={pending}>
               {pending && <Spinner />}
               {pending ? "Verifying…" : connected ? "Save" : "Connect"}
             </Button>

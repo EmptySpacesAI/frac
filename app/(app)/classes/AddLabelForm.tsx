@@ -62,7 +62,7 @@ export default function AddLabelForm({ workspaceId, kind, example }: { workspace
         />
         <Button type="submit" variant="outline">
           {pending && <Spinner />}
-          Add {word}
+          {pending ? "Adding…" : `Add ${word}`}
         </Button>
       </div>
       {error && <FieldError id={id}>{error}</FieldError>}

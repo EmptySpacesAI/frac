@@ -49,7 +49,9 @@ export default function MergeTwinButton({
           size="sm"
           aria-disabled={pending}
           onClick={(e) => pending && e.preventDefault()}
-          aria-label={`Merge ${subject} with the bank's copy`}
+          // Starts with the words on the button, so asking for it by what it
+          // says finds it.
+          aria-label={`Merge with the bank’s copy: ${subject}`}
         >
           {pending ? <Spinner /> : <Merge />}
           Merge with the bank&rsquo;s

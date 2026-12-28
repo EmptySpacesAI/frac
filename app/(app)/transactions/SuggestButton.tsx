@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { toastError } from "@/lib/runAction";
 import { announce } from "@/components/Announcer";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -42,7 +43,8 @@ export default function SuggestButton({ workspaceId, payees }: { workspaceId: st
       .catch((): Result => ({ ok: false, error: "Couldn't ask just now. Check your connection, then try again." }));
     setPending(false);
     if (!r.ok) {
-      toast.error(r.error);
+      // The only sign it failed, so it stays until dismissed.
+      toastError(r.error);
       return;
     }
     const said =

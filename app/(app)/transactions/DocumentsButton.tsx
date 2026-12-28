@@ -56,6 +56,7 @@ export default function DocumentsButton({
   description,
   documents,
   locked,
+  canEdit = true,
   subject = description,
 }: {
   transactionId: string;
@@ -65,6 +66,8 @@ export default function DocumentsButton({
   documents: DocumentItem[];
   /** Closed period: attaching is fine, removing is refused (lib/documents.ts). */
   locked: boolean;
+  /** False for someone who only reads: the files open, and nothing is attached or removed. */
+  canEdit?: boolean;
 }) {
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
@@ -75,9 +78,11 @@ export default function DocumentsButton({
   const [, start] = useTransition();
   const attachRef = useRef<HTMLButtonElement>(null);
   const count = documents.length;
+  // Nothing to read and nothing they could attach: no button, as with notes.
+  if (count === 0 && !canEdit) return null;
 
   async function upload(files: FileList | null) {
-    if (!files?.length || uploading) return;
+    if (!canEdit || !files?.length || uploading) return;
     setUploading(true);
     let attached = 0;
     try {
@@ -147,7 +152,7 @@ export default function DocumentsButton({
         <div
           onDragOver={(e) => {
             e.preventDefault();
-            setDragging(true);
+            if (canEdit) setDragging(true);
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={(e) => {
@@ -187,7 +192,7 @@ export default function DocumentsButton({
                       {formatBytes(d.sizeBytes)} · {formatDate(new Date(d.createdAt))}
                     </div>
                   </div>
-                  {!locked && (
+                  {canEdit && !locked && (
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
                         <Button
@@ -224,6 +229,7 @@ export default function DocumentsButton({
           )}
         </div>
 
+        {canEdit && (
         <DialogFooter>
           <input
             ref={input}
@@ -244,6 +250,7 @@ export default function DocumentsButton({
             {uploading ? "Attaching…" : "Attach file"}
           </Button>
         </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );

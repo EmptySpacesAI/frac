@@ -5,7 +5,8 @@
 //
 // The arithmetic is pure and runs in CI's `check`. The rest needs a local
 // database (CI's db-check has one); companies are deleted afterwards.
-import { averageCents, costOf, stockProblem } from "@/lib/inventory";
+import { local } from "./kit";
+import { averageCents, costOf, isInventoryName, stockProblem } from "@/lib/inventory";
 import { endOfDay } from "@/lib/period";
 import { account, ago, bankRow, cashBooks, checker, on, seeded } from "./documentsKit";
 
@@ -20,6 +21,11 @@ function pure() {
   check("short on any day is short, whatever came in later", /Candle 2 short on Jan 5, 2026/.test(stockProblem("Candle", [m(1, 3, 300), m(5, -5, -500), m(9, 5, 500)]) ?? ""));
   check("a day's goods in and out count together, in either order", stockProblem("Candle", [m(5, -5, -500), m(5, 5, 500)]) === null);
   check("value with no goods, or less than none, isn't left behind", [[m(1, 1, 100), m(2, -1, -50)], [m(1, 2, 100), m(2, -1, -150)]].every((x) => /average cost|worth less than nothing/.test(stockProblem("Candle", x) ?? "")));
+  check("the Inventory account is one named for goods", ["Inventory", "Inventory Asset", "Merchandise inventory", "Stock", "Stock on hand"].every(isInventoryName));
+  check(
+    "…never one named for shares, or money owed",
+    !["Stock Subscription Receivable", "Investment in Common Stock", "Preferred Stock", "Inventory Reserve", "Stock options", "Livestock", "Inventory Receivable"].some(isInventoryName)
+  );
   let off = 0;
   for (let seed = 1; seed <= 200; seed++) {
     const r = seeded(seed);
@@ -44,7 +50,6 @@ function pure() {
   check("over any run of purchases and sales, what was paid is what was sold and what is left, to the cent", off === 0, off);
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUGS = ["zz-stock-a", "zz-stock-b"];
 const OWNER = "zz-stock-verify@example.invalid";
 

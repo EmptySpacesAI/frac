@@ -26,7 +26,7 @@ export const MAX_UPLOAD_BYTES = MAX_DOCUMENT_BYTES + 64 * 1024;
 // (A5-24). Years of receipts for a startup are well under it.
 const MAX_COMPANY_DOCUMENT_BYTES = 2 * 1024 * 1024 * 1024;
 
-export type DocumentType = "application/pdf" | "image/png" | "image/jpeg" | "image/webp";
+type DocumentType = "application/pdf" | "image/png" | "image/jpeg" | "image/webp";
 
 /**
  * What the file is, from its own first bytes — never from the name or the
@@ -80,7 +80,9 @@ function cleanFilename(raw: string, type: DocumentType): string {
   }
   if (ext && own.includes(ext)) stem = stem.slice(0, -ext.length);
   else ext = own[0];
-  return `${stem.trim().slice(0, 150 - ext.length) || "document"}${ext}`;
+  // Cut by character, not by UTF-16 unit: half an emoji left at the cut is a
+  // name encodeURIComponent throws on when the file is served.
+  return `${[...stem.trim()].slice(0, 150 - ext.length).join("").trim() || "document"}${ext}`;
 }
 
 /**

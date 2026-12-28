@@ -3,6 +3,7 @@ import { appOrigin } from "@/lib/auth/constants";
 import { revalidateBooks } from "@/lib/cache";
 import { workspaceDb, systemDb } from "@/lib/db";
 import { attachDocument, MAX_UPLOAD_BYTES } from "@/lib/documents";
+import { crossOrigin } from "@/lib/oauthHttp";
 import { readFormData } from "@/lib/requestBody";
 import { readUploadToken, spendUploadLink, unspendUploadLink } from "@/lib/uploadLinks";
 import { recordActivity, txnLabel } from "@/lib/activity";
@@ -19,8 +20,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
   const { token } = await params;
   const origin = appOrigin(req.url);
   const back = (q: string) => NextResponse.redirect(new URL(`/upload/${token}?${q}`, origin), { status: 303 });
-  const from = req.headers.get("origin");
-  if (from && from !== origin) return new NextResponse("Forbidden", { status: 403 });
+  if (crossOrigin(req)) return new NextResponse("Forbidden", { status: 403 });
   if (Number(req.headers.get("content-length") ?? 0) > MAX_UPLOAD_BYTES) return back("error=size");
   try {
     const claim = await readUploadToken(token);
@@ -53,13 +53,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
       return back("error=attach");
     }
     revalidateBooks();
-    const who = await systemDb.user.findUnique({ where: { id: claim.userId }, select: { name: true, email: true } });
-    await recordActivity(
-      db,
-      { userId: claim.userId, who: who?.name?.trim() || who?.email || "someone", via: "web", client: null },
-      "Attached a file",
-      `${r.document.filename} to ${await txnLabel(db, claim.transactionId)}, by upload link`
-    );
+    // The file is in. From here a failure is the activity line's alone, and
+    // must not send the person back to a page saying the upload failed.
+    try {
+      const who = await systemDb.user.findUnique({ where: { id: claim.userId }, select: { name: true, email: true } });
+      await recordActivity(
+        db,
+        { userId: claim.userId, who: who?.name?.trim() || who?.email || "someone", via: "web", client: null },
+        "Attached a file",
+        `${r.document.filename} to ${await txnLabel(db, claim.transactionId)}, by upload link`
+      );
+    } catch (e) {
+      console.error("[upload link] activity:", e);
+    }
     return back("done=1");
   } catch (e) {
     console.error("[upload link]", e);

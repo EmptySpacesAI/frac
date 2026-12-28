@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import type { DateRange } from "react-day-picker";
 import { CalendarIcon } from "lucide-react";
@@ -33,6 +33,13 @@ export default function PeriodPicker({
   const sp = useSearchParams();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<DateRange | undefined>();
+  const hintId = useId();
+  // The range ends in the right-hand month of the two, so both show days
+  // that have happened: opened on the end month, the second was the future.
+  const end = parseInputDate(toInputDate(to));
+  const firstShown = end ? new Date(end.getFullYear(), end.getMonth() - 1) : undefined;
+  // What Apply is still waiting for, said beside it.
+  const missing = !draft?.from ? "Pick the first day." : !draft.to ? "Now pick the last day." : "";
   // Shown as "All time", not "Through <date>": All time runs through
   // tomorrow (lib/period.ts), and that date read as a mistake.
   const allTime = activePreset === "all";
@@ -93,21 +100,32 @@ export default function PeriodPicker({
           <Calendar
             mode="range"
             numberOfMonths={2}
-            defaultMonth={parseInputDate(toInputDate(to))}
+            defaultMonth={firstShown}
             captionLayout="dropdown"
+            // A press on a complete range starts a new one. Without it a later
+            // day only moved the end, so from "Jan 1 to today" no range could
+            // start in March short of pressing an end day first.
+            resetOnSelect
             // DatePicker's bounds: without them the year dropdown ran from 100 years back.
             startMonth={FAR_PAST}
             endMonth={new Date(new Date().getFullYear() + 5, 11)}
             selected={draft}
             onSelect={setDraft}
           />
-          <div className="flex justify-end gap-2 border-t p-2">
+          <div className="flex items-center justify-end gap-2 border-t p-2">
+            {/* Always here, its words changing, so it is read as well as seen. */}
+            <p id={hintId} role="status" className="mr-auto px-1 text-xs text-muted-foreground">
+              {missing}
+            </p>
             <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
               Cancel
             </Button>
+            {/* aria-disabled, not disabled: Tab still reaches it, and it says
+                what it is waiting for. */}
             <Button
               size="sm"
-              disabled={!draft?.from || !draft?.to}
+              aria-disabled={!draft?.from || !draft?.to}
+              aria-describedby={hintId}
               onClick={() => {
                 if (!draft?.from || !draft?.to) return;
                 setOpen(false);

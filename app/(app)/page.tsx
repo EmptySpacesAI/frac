@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { BRAND } from "@/lib/brand";
 import { formatUSD } from "@/lib/money";
-import { endOfDay, formatAgo, formatDate, formatMonthYear, formatMonthLong, formatMonthThrough, toInputDate, zonedNow } from "@/lib/period";
+import { addDays, DAY_MS, endOfDay, formatAgo, formatDate, formatMonthYear, formatMonthLong, formatMonthThrough, toInputDate, zonedNow } from "@/lib/period";
 import { companyTimeZone } from "@/lib/settings";
 import { bankOfSource, isCategoryType, isBalanceSheetType, pickBankLine } from "@/lib/accounts";
 import { overviewFigures, transactionsToReview } from "@/lib/overview";
@@ -73,8 +73,10 @@ export default async function Overview() {
   // The headline figures come from lib/overview.ts — the MCP tool reads the
   // same ones, so an assistant and this page can't disagree.
   const { banks, syncing } = setup;
-  const [figures, recent, flow, cash, review, recon] = await Promise.all([
-    overviewFigures(db, today),
+  // In three turns, not all at once: together they asked for more connections
+  // than the pool has, and every other company's page waited behind this one.
+  const figures = await overviewFigures(db, today);
+  const [recent, flow, cash, review] = await Promise.all([
     db.transaction.findMany({
       // Nothing dated past today at the top of "recent" (A6-18).
       where: { AND: [VISIBLE_TRANSACTIONS, { date: { lte: endOfDay(today) } }] },
@@ -96,12 +98,12 @@ export default async function Overview() {
         },
       },
     }),
-    monthlyFlow(db, 12, today),
-    cashByMonth(db, 12, today),
+    monthlyFlow(db, today),
+    cashByMonth(db, today),
     // Through the company's today, not UTC's (R-M17).
     transactionsToReview(db, today),
-    reconciliation(db),
   ]);
+  const recon = await reconciliation(db);
   const finish = unfinishedSetup(setup, { cashBanks: figures.banks.length, recon, isOwner: role === "OWNER" });
   // Banks whose own balance the books disagree with (lib/reconcile.ts): cash and
   // runway are only as good as that match (sweep S9).
@@ -155,7 +157,7 @@ export default async function Overview() {
           // The window the figure is, not the P&L's year-to-date default (A6-20).
           // The figure counts from 30 days ago to the moment, and entries sit on
           // midnight: its first whole day is 29 days back.
-          href={`/reports/pnl?from=${toInputDate(new Date(today.getTime() - 29 * 86_400_000))}&to=${toInputDate(today)}`}
+          href={`/reports/pnl?from=${toInputDate(addDays(today, -29))}&to=${toInputDate(today)}`}
         />
         <ReviewTile count={review} />
       </div>
@@ -354,7 +356,7 @@ function FeedStatus({
         {syncing ? "Syncing…" : ""}
       </span>
       {banks.map((b) => {
-        const fresh = b.lastSyncAt !== null && now.getTime() - b.lastSyncAt.getTime() < 24 * 60 * 60 * 1000;
+        const fresh = b.lastSyncAt !== null && now.getTime() - b.lastSyncAt.getTime() < DAY_MS;
         const failing = !!b.lastError;
         return (
           <Link

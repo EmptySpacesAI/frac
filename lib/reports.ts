@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { fiscalYearDays, fiscalYearOf, fiscalYearStart } from "@/lib/fiscalYear";
+import { firstFiscalYear, fiscalYearDays, fiscalYearOf, fiscalYearStart } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import type { Basis } from "@/lib/accrual";
@@ -24,7 +24,7 @@ const row = (b: AccountBalance): ReportRow => ({ id: b.id, code: b.code, name: b
 
 // ── Profit & loss ────────────────────────────────────────────────────────────
 
-export type ProfitAndLoss = {
+type ProfitAndLoss = {
   income: ReportRow[];
   expense: ReportRow[];
   totalIncome: number;
@@ -249,6 +249,7 @@ export async function paymentsByPayee(
       ],
     },
     select: {
+      id: true,
       debitCents: true,
       creditCents: true,
       account: { select: { code: true } },
@@ -276,6 +277,11 @@ export async function paymentsByPayee(
     ).map((l) => [l.id, { date: l.journalEntry.date, memo: l.journalEntry.memo, lines: l.journalEntry.lines, description: l.journalEntry.transaction?.description, source: l.journalEntry.transaction?.source }])
   );
   const byPayee = new Map<string, PayeeTotal>();
+  // A payment is counted once, by the line that first put it on these
+  // accounts. The entry that corrects a line debits one of them again, and so
+  // does each correction after it: counted as well, one payment moved from
+  // 5300 to 5800 read "2 payments" on the 1099 list.
+  const counted = new Set<string>();
   for (const l of lines) {
     const ofLine = lineOf(l.journalEntry);
     const moved = ofLine ? original.get(ofLine) : undefined;
@@ -307,7 +313,11 @@ export async function paymentsByPayee(
     const cents = Number(l.debitCents) - Number(l.creditCents);
     t.totalCents += cents;
     t.billedCents += unpaidPart(paidBy, cents);
-    if (Number(l.debitCents) > 0) t.payments++;
+    const payment = ofLine ?? l.id;
+    if (Number(l.debitCents) > 0 && !counted.has(payment)) {
+      counted.add(payment);
+      t.payments++;
+    }
     if (!t.codes.includes(l.account.code)) t.codes.push(l.account.code);
   }
   return [...byPayee.values()]
@@ -442,7 +452,7 @@ export async function chartBalances(db: TenantDb, asOf: Date): Promise<Array<Acc
 // ── Trial balance ────────────────────────────────────────────────────────────
 
 export type TrialBalanceRow = ReportRow & { type: AccountType; debitBal: number; creditBal: number };
-export type TrialBalance = {
+type TrialBalance = {
   sections: Array<{ type: AccountType; rows: TrialBalanceRow[] }>;
   totalDebit: number;
   totalCredit: number;
@@ -655,7 +665,7 @@ function yearClosedAt(boundary: Date): { date: Date; year: number } {
 }
 
 /** What a year end does to an account's balance. */
-export type YearClose = {
+type YearClose = {
   /** The last day of the year closed. */
   date: Date;
   year: number;
@@ -670,7 +680,7 @@ function yearCloseLabel(type: AccountType, year: number): { description: string;
 
 // ── One account's ledger ─────────────────────────────────────────────────────
 
-export type AccountLedgerRow = {
+type AccountLedgerRow = {
   id: string;
   date: Date;
   entryId: string;
@@ -691,7 +701,7 @@ export type AccountLedgerRow = {
   balanceAfter: number | null;
 };
 
-export type AccountLedgerPage = {
+type AccountLedgerPage = {
   openingCents: number;
   debitTotal: number;
   creditTotal: number;
@@ -850,7 +860,7 @@ async function accountLedgerOn(
 
 // ── General ledger ───────────────────────────────────────────────────────────
 
-export type LedgerLine = {
+type LedgerLine = {
   id: string;
   date: Date;
   description: string;
@@ -863,7 +873,7 @@ export type LedgerLine = {
   /** A year end the ledger closes, not a line in the books (R-H8). */
   yearEnd?: true;
 };
-export type LedgerAccount = {
+type LedgerAccount = {
   account: { id: string; code: string; name: string; type: AccountType };
   openingCents: number;
   /** The period's closing balance — from an aggregate, so right even when `cap` cut the lines short. */
@@ -872,7 +882,7 @@ export type LedgerAccount = {
   /** Lines in the period, year ends included; more than `lines.length` when `cap` cut them short. */
   lineTotal: number;
 };
-export type GeneralLedger = {
+type GeneralLedger = {
   sections: Array<{ type: AccountType; accounts: LedgerAccount[] }>;
   /** Lines returned. */
   lineCount: number;
@@ -906,7 +916,7 @@ export async function generalLedger(
 }
 
 /** What the general ledger sums over every account: what it opens and closes on. */
-export type LedgerTotals = Awaited<ReturnType<typeof ledgerTotals>>;
+type LedgerTotals = Awaited<ReturnType<typeof ledgerTotals>>;
 
 /**
  * Every account, and per account its lines before the period, before the
@@ -1119,9 +1129,15 @@ async function generalLedgerOn(
 // ── Cash flow ────────────────────────────────────────────────────────────────
 
 export type CashFlowSection = "operating" | "investing" | "financing";
-export type CashFlowRow = ReportRow & { section: CashFlowSection };
+/** The sections in the order a statement shows them, and what each is called: on the page, in the CSV and in the PDF alike. */
+export const CASH_FLOW_SECTIONS: CashFlowSection[] = ["operating", "investing", "financing"];
+export const CASH_FLOW_LABEL: Record<CashFlowSection, string> = {
+  operating: "Operating activities",
+  investing: "Investing activities",
+  financing: "Financing activities",
+};
 export type CashFlow = {
-  rows: Record<CashFlowSection, CashFlowRow[]>;
+  rows: Record<CashFlowSection, ReportRow[]>;
   totals: Record<CashFlowSection, number>;
   openingCash: number;
   closingCash: number;
@@ -1190,14 +1206,14 @@ async function cashFlowOn(db: TenantDb, from: Date, to: Date): Promise<CashFlow>
         `;
 
   const closingCash = cashAtClose.reduce((s, b) => s + b.signedCents, 0);
-  const rows: Record<CashFlowSection, CashFlowRow[]> = { operating: [], investing: [], financing: [] };
+  const rows: Record<CashFlowSection, ReportRow[]> = { operating: [], investing: [], financing: [] };
   const totals: Record<CashFlowSection, number> = { operating: 0, investing: 0, financing: 0 };
   let netChange = 0;
   for (const g of grouped) {
     const cents = Number(g.cents);
     if (cents === 0) continue;
     const section = sectionFor({ type: g.type as AccountType, code: g.code });
-    rows[section].push({ id: g.id, code: g.code, name: g.name, amountCents: cents, section });
+    rows[section].push({ id: g.id, code: g.code, name: g.name, amountCents: cents });
     totals[section] += cents;
     netChange += cents;
   }
@@ -1209,7 +1225,7 @@ async function cashFlowOn(db: TenantDb, from: Date, to: Date): Promise<CashFlow>
 
 // ── Year end ─────────────────────────────────────────────────────────────────
 
-export type YearEnd = {
+type YearEnd = {
   year: number;
   from: Date;
   to: Date;
@@ -1235,7 +1251,7 @@ export type YearEnd = {
 export async function yearEndYears(db: TenantDb, now: Date, fiscalStart: number): Promise<{ first: number; current: number }> {
   const entry = await db.journalEntry.findFirst({ orderBy: { date: "asc" }, select: { date: true } });
   const current = fiscalYearOf(now, fiscalStart);
-  return { first: Math.min(Math.max(entry ? fiscalYearOf(entry.date, fiscalStart) : current - 1, 2000), current), current };
+  return { first: firstFiscalYear(entry?.date ?? null, current, fiscalStart), current };
 }
 
 export async function yearEnd(db: TenantDb, year: number): Promise<YearEnd> {

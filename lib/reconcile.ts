@@ -3,10 +3,11 @@ import type { WorkspaceDb, TenantDb } from "@/lib/db";
 import { isCashAccount } from "@/lib/accounts";
 import { createJournalEntry } from "@/lib/journal";
 import { lockError } from "@/lib/lock";
-import { endOfDay, formatDate } from "@/lib/period";
+import { addDays, endOfDay, formatDate } from "@/lib/period";
 import { formatMoney } from "@/lib/currency";
 import { Refused, fail } from "@/lib/result";
 import { manualDateError } from "@/lib/manual";
+import { companyToday } from "@/lib/companyClock";
 
 // Do the books match the bank? The one control a company with no bookkeeper
 // most needs (sweep S9): a truncated pull, a row that never booked, a
@@ -52,26 +53,28 @@ export async function reconciliation(db: TenantDb): Promise<ReconciliationRow[]>
   ]);
   const accounts = assets.filter(isCashAccount);
   if (accounts.length === 0) return [];
-  // The banks' lines only: these three ran over the whole ledger, on every
-  // Overview, Integrations and close checklist (R-M63).
+  // The banks' lines only, not the whole ledger (R-M63), and in one pass over
+  // them: the dollar sum, each currency's own, and the first day were three
+  // scans of the same lines on three connections, on every Overview,
+  // Integrations and close checklist.
   const ids = accounts.map((a) => a.id);
-  const [usd, native, firsts] = await Promise.all([
-    db.journalLine.groupBy({ by: ["accountId"], where: { accountId: { in: ids } }, _sum: { debitCents: true, creditCents: true } }),
-    db.journalLine.groupBy({
-      by: ["accountId", "nativeCurrency"],
-      where: { accountId: { in: ids }, nativeCurrency: { not: null } },
-      _sum: { nativeDebitCents: true, nativeCreditCents: true },
-    }),
-    db.$queryRaw<Array<{ accountId: string; first: Date }>>`
-      SELECT jl."accountId" AS "accountId", MIN(je."date") AS "first"
-      FROM "JournalLine" jl JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-      WHERE jl."accountId" IN (${Prisma.join(ids)})
-      GROUP BY jl."accountId"
-    `,
-  ]);
+  const sums = await db.$queryRaw<Array<{ accountId: string; currency: string | null; usd: bigint; native: bigint; first: Date }>>`
+    SELECT jl."accountId" AS "accountId", upper(jl."nativeCurrency") AS "currency",
+           SUM(jl."debitCents" - jl."creditCents")::bigint AS "usd",
+           SUM(COALESCE(jl."nativeDebitCents", 0) - COALESCE(jl."nativeCreditCents", 0))::bigint AS "native",
+           MIN(je."date") AS "first"
+    FROM "JournalLine" jl JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
+    WHERE jl."accountId" IN (${Prisma.join(ids)})
+    GROUP BY 1, 2
+  `;
   const reported = (settings?.reportedBalances ?? {}) as Reported;
-  const usdById = new Map(usd.map((u) => [u.accountId, Number(u._sum.debitCents ?? 0) - Number(u._sum.creditCents ?? 0)]));
-  const firstById = new Map(firsts.map((f) => [f.accountId, f.first]));
+  const usdById = new Map<string, number>();
+  const firstById = new Map<string, Date>();
+  for (const s of sums) {
+    usdById.set(s.accountId, (usdById.get(s.accountId) ?? 0) + Number(s.usd));
+    const first = firstById.get(s.accountId);
+    if (!first || s.first < first) firstById.set(s.accountId, s.first);
+  }
 
   const rows: ReconciliationRow[] = [];
   for (const a of accounts) {
@@ -81,9 +84,7 @@ export async function reconciliation(db: TenantDb): Promise<ReconciliationRow[]>
     const booksCents =
       currency === "USD"
         ? usdById.get(a.id) ?? 0
-        : native
-            .filter((n) => n.accountId === a.id && n.nativeCurrency?.toUpperCase() === currency)
-            .reduce((s, n) => s + Number(n._sum.nativeDebitCents ?? 0) - Number(n._sum.nativeCreditCents ?? 0), 0);
+        : sums.filter((s) => s.accountId === a.id && s.currency === currency).reduce((t, s) => t + Number(s.native), 0);
     const r = reported[a.id];
     const bankCents = r && typeof r.cents === "number" && String(r.currency ?? "").toUpperCase() === currency ? r.cents : null;
     const bankAsOf = bankCents !== null && typeof r?.asOf === "string" ? new Date(r.asOf) : null;
@@ -115,7 +116,7 @@ export async function bookOpeningBalance(
   db: WorkspaceDb,
   input: { accountId: string; date: Date; statementCents: number }
 ): Promise<{ ok: true; entryId: string; differenceCents: number } | { ok: false; error: string }> {
-  const badDate = manualDateError(input.date);
+  const badDate = manualDateError(input.date, await companyToday(db));
   if (badDate) return { ok: false, error: badDate };
   if (!Number.isInteger(input.statementCents)) return { ok: false, error: "The balance needs to be in cents." };
   try {
@@ -194,8 +195,8 @@ export async function bookOpeningFromReported(
     return { ok: false, error: "A foreign-currency Wise balance arrives with its whole history; it needs no opening balance." };
   }
   if (row.differenceCents === 0) return { ok: false, error: "The books already match the bank." };
-  const base = row.firstLineDate ?? new Date();
-  const dayBefore = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() - 1));
+  // With nothing booked yet, the day before the company's own today, not the server's.
+  const dayBefore = addDays(row.firstLineDate ?? (await companyToday(db)), -1);
   // What the bank held the day before the first row = its balance now less
   // every row since, which is exactly the books' gap plus the books' own
   // opening (zero, before the first row).

@@ -9,10 +9,13 @@
 // SIMPLEFIN_SETUP_TOKEN (the demo one on the bridge's developer page works,
 // once): it claims it, links the first account and syncs, then checks a second
 // sync books nothing. Workspaces are deleted afterwards.
+import { ledgerBalances, local } from "./kit";
 import { simplefin, type SimplefinAccountSet, type SimplefinTxn } from "@/lib/simplefin";
 import {
   linkKey,
   linksWith,
+  owedAfter,
+  owedFloor,
   providerIdOf,
   readLinks,
   simplefinAmountCents,
@@ -182,9 +185,28 @@ async function pure() {
   check("a later listing refreshes its name and keeps the choice", renamed[k1].name === "Business Checking" && renamed[k1].accountId === "acct_1" && renamed[k1].decided);
   check("…and an account the bridge left out this time keeps its link", linksWith(chosen, { ...set, accounts: [] })[k1]?.accountId === "acct_1");
   check("stored links read back, and junk reads as none", readLinks(JSON.parse(JSON.stringify(chosen)))[k1].accountId === "acct_1" && Object.keys(readLinks("x")).length === 0 && Object.keys(readLinks(null)).length === 0);
+
+  console.log("\n— what an account is still owed —");
+  const link = (accountId: string | null, owedFrom?: string) => ({ name: "n", bank: "b", currency: "USD", accountId, decided: true, ...(owedFrom ? { owedFrom } : {}) });
+  const two = { a: link("acct_a"), b: link("acct_b"), skipped: link(null) };
+  const since = "2026-03-01T00:00:00.000Z";
+  const missedB = owedAfter(two, { moved: true, from: since, missed: new Set(["b", "skipped"]), settled: new Set() });
+  check("a bank that didn't answer is owed from where the pull began, and the others aren't held", missedB.b.owedFrom === since && missedB.a.owedFrom === undefined);
+  check("…an account set not to import is owed nothing", missedB.skipped.owedFrom === undefined);
+  const later = owedAfter(missedB, { moved: true, from: "2026-03-09T00:00:00.000Z", missed: new Set(["b"]), settled: new Set() });
+  check("missed again, it stays owed from the first time", later.b.owedFrom === since);
+  check("a pull that leaves the cursor where it was changes nothing", owedAfter(two, { moved: false, from: since, missed: new Set(["b"]), settled: new Set() }) === two);
+  const settled = owedAfter(later, { moved: true, from: "2026-03-10T00:00:00.000Z", missed: new Set(), settled: new Set(["b"]) });
+  check("once its bank answers and the owed days are booked, the mark goes", settled.b.owedFrom === undefined && settled.b.accountId === "acct_b");
+  check("the mark survives a save and a later listing", readLinks(JSON.parse(JSON.stringify(missedB))).b.owedFrom === since && linksWith({ [k1]: { ...first[k1], accountId: "acct_1", decided: true, owedFrom: since } }, set)[k1].owedFrom === since);
+  check("how far back to walk: the earliest mark", owedFloor({ a: link("x", since), b: link("y", "2026-02-01T00:00:00.000Z") }, ["a", "b"])?.toISOString() === "2026-02-01T00:00:00.000Z");
+  check("…the whole history when one was never pulled, and nothing when none is owed", owedFloor({ a: link("x", since), b: link("y", "start") }, ["a", "b"]) === null && owedFloor(two, ["a", "b"]) === undefined && owedFloor(missedB, ["a"]) === undefined);
+
+  console.log("\n— a saved connection that doesn't read —");
+  const malformed = await simplefin.accounts("https://user%:pass@beta-bridge.simplefin.org/simplefin").catch((e: unknown) => e);
+  check("credentials that don't decode are the usual 'connect it again', not a bare URIError", malformed instanceof Error && !(malformed instanceof URIError) && /isn't a SimpleFIN Bridge address/.test(malformed.message), String(malformed));
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-simplefin-verify";
 const OWNER = "zz-simplefin-verify@example.invalid";
 
@@ -219,10 +241,7 @@ async function withDatabase() {
     const ws = await createWorkspace({ slug: SLUG, name: "SimpleFIN Verify Inc", ownerEmail: OWNER });
     return workspaceDb(ws.id);
   };
-  const balanced = async (db: Awaited<ReturnType<typeof fresh>>) => {
-    const s = await db.journalLine.aggregate({ _sum: { debitCents: true, creditCents: true } });
-    return s._sum.debitCents === s._sum.creditCents;
-  };
+  const balanced = ledgerBalances;
 
   // A bridge that answers from here: two banks, three accounts.
   const checking = { conn_id: "c1", id: "chk" };

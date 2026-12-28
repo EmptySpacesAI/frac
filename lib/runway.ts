@@ -7,13 +7,12 @@ import { isCardCode, isCashAccount, isRevenueCode } from "@/lib/accounts";
 import { SPENDS_NOTHING_SQL } from "@/lib/ownEntries";
 import { RECLASS_PREFIX } from "@/lib/reclassify";
 import { BASELINES, type BaselineId } from "@/lib/runwayBaselines";
+import { DAY_MS } from "@/lib/period";
 
 export { BASELINE_LABEL, isBaselineId, type BaselineId } from "@/lib/runwayBaselines";
 
 // Runway: how long the cash lasts at a burn rate. Shared by the dashboard tile
 // and /reports/runway so the two never disagree (M7).
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The window of complete calendar months ending with the most recent complete
@@ -54,7 +53,14 @@ export type Runway =
   | { kind: "infinite" }
   | { kind: "out" }
   | { kind: "unknown"; noBank?: true }
-  | { kind: "months"; months: number; outDate: Date };
+  | { kind: "months"; months: number; outDate: Date | null };
+
+/**
+ * The longest runway given a figure or a date. Past it the answer is "120+":
+ * a burn of a cent a month puts the day cash runs out millions of months
+ * away, further than a Date can hold, and formatting that one throws.
+ */
+export const RUNWAY_CAP_MONTHS = 120;
 
 /** Runway when no bank has had money in the books: nothing to divide. */
 export const NO_BANK: Runway = { kind: "unknown", noBank: true };
@@ -68,15 +74,16 @@ export function runwayFor(cashCents: number, burnPerMonthCents: number | null, n
   if (cashCents === 0) return { kind: "out" };
   const months = cashCents / burnPerMonthCents;
   // Out-of-cash date = today + months × ~30 days. An approximation; the exact
-  // day depends on when in the month burn actually happens.
-  return { kind: "months", months, outDate: new Date(now.getTime() + months * 30 * DAY_MS) };
+  // day depends on when in the month burn actually happens. None past the cap.
+  const outDate = months > RUNWAY_CAP_MONTHS ? null : new Date(now.getTime() + months * 30 * DAY_MS);
+  return { kind: "months", months, outDate };
 }
 
 export function formatRunway(r: Runway): string {
   if (r.kind === "infinite") return "∞";
   if (r.kind === "out") return "Out of cash";
   if (r.kind === "unknown") return "—";
-  if (r.months > 120) return "120+ mo";
+  if (r.months > RUNWAY_CAP_MONTHS) return `${RUNWAY_CAP_MONTHS}+ mo`;
   return `${r.months.toFixed(1)} mo`;
 }
 
@@ -145,6 +152,13 @@ export async function nonCash(
   db: TenantDb,
   windows: Array<{ key: string; from: Date; to: Date }>
 ): Promise<{ expense: Record<string, number>; booksStart: Date | null }> {
+  // Every window is bounded, so the scan is too: only the lines dated inside
+  // the earliest and the latest are read, not the whole ledger (as
+  // lib/balances.ts → windowedBalances).
+  const bounds =
+    windows.length > 0
+      ? Prisma.sql`je."date" >= ${new Date(Math.min(...windows.map((w) => w.from.getTime())))} AND je."date" <= ${new Date(Math.max(...windows.map((w) => w.to.getTime())))} AND`
+      : Prisma.empty;
   const sums = windows.map(
     (w, i) =>
       Prisma.sql`COALESCE(SUM((jl."debitCents" - jl."creditCents") * CASE WHEN a."type" = 'EXPENSE' THEN 1 ELSE -1 END) FILTER (WHERE je."date" >= ${w.from} AND je."date" <= ${w.to}), 0)::float8 AS ${Prisma.raw(`w${i}`)}`
@@ -155,12 +169,13 @@ export async function nonCash(
       FROM "JournalEntry" je
       JOIN "JournalLine" jl ON jl."journalEntryId" = je."id"
       JOIN "Account" a ON a."id" = jl."accountId"
-      WHERE (a."type" = 'EXPENSE' AND ${SPENDS_NOTHING_SQL})
+      WHERE ${bounds} (
+            (a."type" = 'EXPENSE' AND ${SPENDS_NOTHING_SQL})
          OR (a."type" = 'ASSET' AND ${SPENDS_NOTHING_SQL} IS NOT TRUE
              AND a."id" IN (SELECT "inventoryAccountId" FROM "Item")
              AND (je."clientReference" LIKE ${`${RECLASS_PREFIX}%`}
                OR EXISTS (SELECT 1 FROM "Transaction" t WHERE t."journalEntryId" IN (je."id", je."reversesId"))
-               OR EXISTS (SELECT 1 FROM "JournalEntry" c WHERE c."id" = je."reversesId" AND c."clientReference" LIKE ${`${RECLASS_PREFIX}%`})))
+               OR EXISTS (SELECT 1 FROM "JournalEntry" c WHERE c."id" = je."reversesId" AND c."clientReference" LIKE ${`${RECLASS_PREFIX}%`}))))
     `,
     db.$queryRaw<Array<{ date: Date | null }>>`SELECT MIN(je."date") AS "date" FROM "JournalEntry" je WHERE ${SPENDS_NOTHING_SQL} IS NOT TRUE`,
   ]);
@@ -172,7 +187,7 @@ export function revenueCents(balances: AccountBalance[]): number {
   return balances.filter((b) => b.type === "INCOME" && isRevenueCode(b.code)).reduce((s, b) => s + b.signedCents, 0);
 }
 
-export type Scenario = {
+type Scenario = {
   id: BaselineId;
   /**
    * Gross burn: what was spent ÷ the months the books cover. Depreciation
@@ -187,7 +202,7 @@ export type Scenario = {
   netRunway: Runway;
 };
 
-export type RunwayScenarios = {
+type RunwayScenarios = {
   allBalances: AccountBalance[];
   cashOnHand: number;
   cardOwed: number;

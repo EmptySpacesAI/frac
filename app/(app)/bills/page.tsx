@@ -13,9 +13,10 @@ import { Card } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { requireWorkspace } from "@/lib/auth/workspace";
-import { listBills, vendorKey } from "@/lib/bills";
+import { billSummary, fromVendor, listBills } from "@/lib/bills";
 import { STATE_LABEL } from "@/lib/documentMath";
 import { formatDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { pageParam, single } from "@/lib/searchParams";
 
 export const dynamic = "force-dynamic";
@@ -29,22 +30,27 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
   const sp = single(await searchParams);
   const page = pageParam(sp.page);
   const vendor = sp.vendor?.trim().slice(0, 120) || null;
-  const all = await listBills(db);
-  const rows = vendor ? all.filter((r) => vendorKey(r.vendorName) === vendorKey(vendor)) : all;
-  const open = rows.reduce((s, r) => s + r.openCents, 0);
-  const overdue = rows.filter((r) => r.state === "overdue").reduce((s, r) => s + r.openCents, 0);
-  const next = rows.filter((r) => r.openCents > 0).sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime())[0];
-  const shown = rows.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+  const where = vendor ? fromVendor(vendor) : {};
+  // One page of them, and one more to know whether there is a next. The
+  // figures above the list cover every bill, so they are worked out apart.
+  const [listed, summary, named] = await Promise.all([
+    listBills(db, where, { skip: (page - 1) * PER_PAGE, take: PER_PAGE + 1 }),
+    billSummary(db, where),
+    // The vendor as their newest bill spells them, whatever the address bar says.
+    vendor ? db.bill.findFirst({ where, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { vendorName: true } }) : null,
+  ]);
+  const shown = listed.slice(0, PER_PAGE);
+  const vendorName = named?.vendorName ?? vendor;
 
   return (
     <div>
       <PageHeader
-        title={vendor ? `Bills from ${rows[0]?.vendorName ?? vendor}` : "Bills"}
-        subtitle={`${rows.length} ${rows.length === 1 ? "bill" : "bills"}`}
+        title={vendorName ? `Bills from ${vendorName}` : "Bills"}
+        subtitle={`${summary.count} ${summary.count === 1 ? "bill" : "bills"}`}
         actions={
-          role !== "VIEWER" && (
+          mayEdit(role) && (
             <Button asChild>
-              <Link href={vendor ? `/bills/new?vendor=${encodeURIComponent(rows[0]?.vendorName ?? vendor)}` : "/bills/new"}>
+              <Link href={vendorName ? `/bills/new?vendor=${encodeURIComponent(vendorName)}` : "/bills/new"}>
                 <Plus />
                 Add a bill
               </Link>
@@ -59,17 +65,18 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
         </p>
       )}
 
-      {rows.length === 0 ? (
+      {summary.count === 0 ? (
         <Card>
           <Empty>
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <ReceiptText />
               </EmptyMedia>
-              <EmptyTitle>No bills yet</EmptyTitle>
+              <EmptyTitle>{vendorName ? `No bills from ${vendorName}` : "No bills yet"}</EmptyTitle>
               <EmptyDescription>
-                Add what you owe and when it is due, and match the bank payment when you pay it. Your cash books don&rsquo;t
-                change until the money moves.
+                {vendorName
+                  ? "Nothing here is from a vendor by that name. Your other bills are under Show every vendor's."
+                  : "Add what you owe and when it is due, and match the bank payment when you pay it. Your cash books don’t change until the money moves."}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -81,9 +88,9 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
             books, so nothing is counted twice.
           </ReportIntro>
           <div className="mb-6 grid gap-4 sm:grid-cols-3">
-            <StatCard label="You still owe" value={<Money cents={open} />} emphasized />
-            <StatCard label="Overdue" value={<Money cents={overdue} />} />
-            <StatCard label="Next due" value={next ? formatDate(next.dueDate) : "Nothing"} />
+            <StatCard label="You still owe" value={<Money cents={summary.openCents} />} emphasized />
+            <StatCard label="Overdue" value={<Money cents={summary.overdueCents} />} />
+            <StatCard label="Next due" value={summary.nextDue ? formatDate(summary.nextDue) : "Nothing"} />
           </div>
           <Card className="gap-0 overflow-hidden py-0">
             <Table aria-label="Bills">
@@ -101,11 +108,11 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
               <TableBody>
                 {shown.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="max-w-56 truncate pl-4 font-medium">
+                    <TableCell className="max-w-56 truncate pl-4 font-medium" title={r.vendorName}>
                       <Link href={`/bills/${r.id}`} className="hover:underline">{r.vendorName}</Link>
                       {r.hasFile && <Paperclip aria-label="Has a file" className="ml-1.5 inline size-3.5 text-muted-foreground" />}
                     </TableCell>
-                    <TableCell className="max-w-40 truncate text-muted-foreground">{r.number ?? "—"}</TableCell>
+                    <TableCell className="max-w-40 truncate text-muted-foreground" title={r.number ?? undefined}>{r.number ?? "—"}</TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground">{formatDate(r.date)}</TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground">{formatDate(r.dueDate)}</TableCell>
                     <TableCell><Badge variant={STATE_VARIANT[r.state]}>{STATE_LABEL[r.state]}</Badge></TableCell>
@@ -118,7 +125,7 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
           </Card>
           <Pager
             page={page}
-            hasMore={rows.length > page * PER_PAGE}
+            hasMore={listed.length > PER_PAGE}
             href={(p) => `/bills?${new URLSearchParams({ ...(vendor ? { vendor } : {}), page: String(p) })}`}
           />
         </>

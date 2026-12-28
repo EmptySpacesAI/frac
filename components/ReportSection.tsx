@@ -1,12 +1,14 @@
 import Money from "@/components/Money";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 
 import type { ReportRow } from "@/lib/reports";
 
 /**
  * One titled block of a statement (Assets, Income, …): account rows and a total.
  * Stack several inside `<Card className="gap-0 py-0">`; `appendRows` takes extra
- * `<TableRow>`s (e.g. current-period earnings) that go before the total.
+ * `<TableRow>`s (e.g. current-period earnings) that go before the total. The
+ * account's name is each row's header, so a screen reader moving down the
+ * amounts says whose each is; rows passed in name theirs with `TableRowHead` too.
  */
 export default function ReportSection({
   title,
@@ -55,7 +57,7 @@ export default function ReportSection({
             {rows.map((r) => (
               <TableRow key={r.id}>
                 <TableCell className="w-20 pl-4 text-muted-foreground">{r.code}</TableCell>
-                <TableCell>{r.name}</TableCell>
+                <TableRowHead>{r.name}</TableRowHead>
                 <TableCell className="w-36 pr-4 text-right font-mono">
                   <Money cents={r.amountCents} />
                 </TableCell>
@@ -64,7 +66,7 @@ export default function ReportSection({
             {appendRows}
             <TableRow className="border-t hover:bg-transparent">
               <TableCell className="pl-4" />
-              <TableCell className="font-medium text-muted-foreground">Total {title.toLowerCase()}</TableCell>
+              <TableRowHead className="font-medium text-muted-foreground">Total {title.toLowerCase()}</TableRowHead>
               <TableCell className="w-36 pr-4 text-right font-mono font-medium">
                 <Money cents={total} />
               </TableCell>

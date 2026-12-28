@@ -57,8 +57,9 @@ export default function StatementDialog({
         };
       }}
     >
-      <DateField label="Statement ends on" value={f.date} onChange={(date) => setF((s) => ({ ...s, date }))} />
+      <DateField required label="Statement ends on" value={f.date} onChange={(date) => setF((s) => ({ ...s, date }))} />
       <TextField
+        required
         label={account.isCard ? "Balance owed on the statement" : "Ending balance on the statement"}
         value={f.balance}
         onChange={(balance) => setF((s) => ({ ...s, balance }))}

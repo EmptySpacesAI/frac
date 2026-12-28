@@ -23,7 +23,7 @@ export type ChartAccount = {
 };
 
 export const OWNER_CONTRIBUTIONS_CODE = "3000";
-export const OWNER_DRAWS_CODE = "3050";
+const OWNER_DRAWS_CODE = "3050";
 
 type EntityDef = {
   label: string;

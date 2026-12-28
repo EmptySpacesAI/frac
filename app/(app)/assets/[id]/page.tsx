@@ -12,6 +12,7 @@ import { ASSET_KINDS, assetStandings } from "@/lib/assets";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { companyToday } from "@/lib/companyClock";
 import { formatDate, formatMonthYear, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { BookDepreciationButton, DisposeButton, RemoveAssetButton, UndoDisposalButton } from "../AssetButtons";
 import AssetDialog from "../AssetDialog";
 
@@ -29,12 +30,14 @@ const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 const NUM = "text-right font-mono tabular-nums";
 
 export default async function AssetPage({ params }: { params: Params }) {
-  const { db, workspace } = await requireWorkspace();
+  const { db, workspace, role } = await requireWorkspace();
+  const canEdit = mayEdit(role);
   const { id } = await params;
   const today = await companyToday(db);
   const [[standing], accounts] = await Promise.all([
     assetStandings(db, today, id),
-    db.account.findMany({ where: { isArchived: false, type: { in: ["ASSET", "EXPENSE"] } }, orderBy: { code: "asc" } }),
+    // The form's accounts, for someone who can use it.
+    canEdit ? db.account.findMany({ where: { isArchived: false, type: { in: ["ASSET", "EXPENSE"] } }, orderBy: { code: "asc" } }) : [],
   ]);
   if (!standing) notFound();
   const { asset } = standing;
@@ -52,11 +55,11 @@ export default async function AssetPage({ params }: { params: Params }) {
         title={asset.name}
         subtitle={`${ASSET_KINDS[asset.kind]}, in use since ${formatDate(asset.inServiceOn)}${gone ? `, gone ${formatDate(gone)}` : ""}`}
         actions={
-          gone ? (
+          !canEdit ? undefined : gone ? (
             <UndoDisposalButton id={asset.id} name={asset.name} />
           ) : (
             <>
-              {standing.notBooked > 0 && <BookDepreciationButton months={standing.notBooked} />}
+              {standing.notBooked > 0 && <BookDepreciationButton workspaceId={workspace.id} months={standing.notBooked} />}
               <DisposeButton id={asset.id} name={asset.name} bookValueCents={standing.bookValueCents} today={toInputDate(today)} />
               <AssetDialog
                 workspaceId={workspace.id}

@@ -1,10 +1,12 @@
 // Minimal Meow Bank API client.
 // Docs: https://developer.meow.com/api-reference/overview
 // Auth: x-api-key header (created in Meow Dashboard → Developer settings).
-// Rows are checked with zod at this boundary (M25).
+// Rows are checked with zod at this boundary (M25). Some fields are declared
+// though nothing reads them (referenceTransactionId, subCategory, the foreign
+// amount, the investment and wallet accounts): they say what the API sends.
 
 import { z } from "zod";
-import { fetchJson, HttpError, type Pulled } from "@/lib/http";
+import { fetchJson, HttpError, walkPages, type Pulled } from "@/lib/http";
 
 const BASE = "https://api.meow.com/v1";
 
@@ -42,7 +44,7 @@ const DepositAccount = z
   })
   .passthrough();
 
-export type MeowDepositAccount = {
+type MeowDepositAccount = {
   accountId: string;
   accountType?: string;
   accountNumberDisplay?: string | null;
@@ -99,12 +101,6 @@ async function get<T>(apiKey: string, path: string, entityId?: string | null): P
 }
 
 
-// Rows one listing may return before it is stopped: a runaway guard, as
-// lib/brex.ts's, not a page budget — and pages, for a server answering empty
-// pages with a new offset each time, which would never reach the row cap.
-const PULL_CAP = 50_000;
-const PAGE_CAP = PULL_CAP / 50;
-
 export const meow = {
   async ping(
     apiKey: string,
@@ -145,7 +141,8 @@ export const meow = {
     throw new Error("Meow kept returning more account pages; stopped after 20.");
   },
 
-  async listTransactions(
+  // The caps and the repeated-offset guard are the shared walk's (lib/http.ts → walkPages).
+  listTransactions(
     apiKey: string,
     accountId: string,
     opts: {
@@ -154,35 +151,20 @@ export const meow = {
     } = {}
   ): Promise<Pulled<MeowDepositTxn>> {
     const { entityId, startTime } = opts;
-    const items: MeowDepositTxn[] = [];
-    const rejected: string[] = [];
-    let offset: string | null | undefined;
-    let truncated = false;
-    // An offset seen before would walk the same pages again until the cap.
-    const seen = new Set<string>();
-    for (let pages = 1; ; pages++) {
-      const params = new URLSearchParams({ limit: "100" });
-      if (startTime) params.set("startTime", startTime);
-      if (offset) params.set("offset", offset);
-      const url = `/accounts/${encodeURIComponent(accountId)}/transactions?${params}`;
-      const page = await get<{ page?: { nextOffset?: string | null } | null; transactions: Array<{ depositTransaction?: unknown }> }>(apiKey, url, entityId);
-      for (const t of page.transactions ?? []) {
-        if (!t.depositTransaction) continue;
-        const parsed = DepositTxn.safeParse(t.depositTransaction);
-        if (parsed.success) items.push(parsed.data as MeowDepositTxn);
-        else {
-          const id = (t.depositTransaction as { transactionId?: unknown }).transactionId ?? "?";
-          rejected.push(`row ${String(id)}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-        }
-      }
-      offset = page.page?.nextOffset ?? null;
-      if (!offset) break;
-      if (items.length >= PULL_CAP || pages >= PAGE_CAP || seen.has(offset)) {
-        truncated = true;
-        break;
-      }
-      seen.add(offset);
-    }
-    return { items, rejected, truncated };
+    return walkPages<MeowDepositTxn>(
+      async (offset) => {
+        const params = new URLSearchParams({ limit: "100" });
+        if (startTime) params.set("startTime", startTime);
+        if (offset) params.set("offset", offset);
+        const url = `/accounts/${encodeURIComponent(accountId)}/transactions?${params}`;
+        const page = await get<{ page?: { nextOffset?: string | null } | null; transactions: Array<{ depositTransaction?: unknown }> }>(apiKey, url, entityId);
+        return {
+          rows: (page.transactions ?? []).flatMap((t) => (t.depositTransaction ? [t.depositTransaction] : [])),
+          next: page.page?.nextOffset || null,
+        };
+      },
+      DepositTxn,
+      { describe: (raw) => `row ${String((raw as { transactionId?: unknown }).transactionId ?? "?")}` }
+    );
   },
 };

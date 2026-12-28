@@ -3,6 +3,7 @@ import { after, NextResponse } from "next/server";
 import { systemDb, workspaceDb } from "@/lib/db";
 import { anyBankConnected, booksBySchedule, syncAllProviders, withSyncLock } from "@/lib/syncWorkspace";
 import { revalidateBooks } from "@/lib/cache";
+import { DAY_MS } from "@/lib/period";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 // Scheduled-sync endpoint, called twice a day by the EventBridge schedule
 // `factor-sync` (docs/deploying.md → "Scheduled sync"). Protected by a shared bearer
 // token in CRON_SECRET — without it, anyone on the public internet could
-// trigger Brex/Ramp/Mercury/Meow/Wise polling (cheap, idempotent, but still pointless
+// trigger Brex/Ramp/Mercury/Meow/Wise/SimpleFIN polling (cheap, idempotent, but still pointless
 // attack surface).
 //
 // Answers 202 at once and syncs in the background (sweep S21). It used to
@@ -41,7 +42,7 @@ export async function POST(req: Request) {
   }
 
   const startedAt = new Date();
-  const awake = new Date(startedAt.getTime() - DORMANT_DAYS * 86_400_000);
+  const awake = new Date(startedAt.getTime() - DORMANT_DAYS * DAY_MS);
   const workspaces = await systemDb.workspace.findMany({
     where: {
       memberships: { some: { user: { isDisabled: false } } },
@@ -61,7 +62,7 @@ export async function POST(req: Request) {
     // only when its cookie comes back, and an abandoned sign-in leaves its
     // Verification row — each with an IP and a user agent, kept for nothing
     // (A1-21).
-    const dayAgo = new Date(startedAt.getTime() - 86_400_000);
+    const dayAgo = new Date(startedAt.getTime() - DAY_MS);
     await Promise.all([
       systemDb.session.deleteMany({ where: { expiresAt: { lt: dayAgo } } }),
       systemDb.verification.deleteMany({ where: { expiresAt: { lt: dayAgo } } }),

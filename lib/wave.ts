@@ -1,6 +1,6 @@
 import { parseCsv, parseStatementDate, decodeStatement } from "@/lib/csvImport";
 import { balancedEntries, cents, kindOfType, unleveled, type QboAccount, type QboEntry, type QboJournal } from "@/lib/quickbooks";
-import { excelSerialDay, looksLikeXlsx, NotASpreadsheet, readXlsx, zipEntries } from "@/lib/xlsx";
+import { Dates1904, DATES_1904, excelSerialDay, looksLikeXlsx, NotASpreadsheet, readXlsx, zipEntries } from "@/lib/xlsx";
 
 // Moving in from Wave: Settings → Other → Data Export emails a ZIP whose
 // accounting.csv is the whole ledger, one row per line of each transaction,
@@ -87,21 +87,26 @@ const MAX_COLUMNS = 100;
 /** A transaction's 19-digit id as a spreadsheet saves it: "1.9044E+18", the same for many transactions. */
 const ROUNDED_ID = /^\d(\.\d+)?E\+\d+$/i;
 
-export type WaveBooks =
+type WaveBooks =
   | { ok: true; journal: Extract<QboJournal, { ok: true }>; accounts: QboAccount[]; unknownTypes: string[] }
   | { ok: false; error: string; problems?: string[] };
 
-/** The ledger's rows: from the ZIP Wave sends, the accounting.csv in it, or the same sheet as Excel. Null when it is none of them. */
-function rowsOf(bytes: Uint8Array, maxRows: number): string[][] | "too large" | null {
-  if (!looksLikeXlsx(bytes)) return parseCsv(decodeStatement(bytes), maxRows, MAX_COLUMNS);
+/**
+ * The ledger's rows: from the ZIP Wave sends, the accounting.csv in it, or the
+ * same sheet as Excel. Null when it is none of them. A CSV's blank rows are
+ * kept, as a sheet's are, so a row is named by its place in the file.
+ */
+function rowsOf(bytes: Uint8Array, maxRows: number): string[][] | "too large" | "1904" | null {
+  if (!looksLikeXlsx(bytes)) return parseCsv(decodeStatement(bytes), maxRows, MAX_COLUMNS, true);
   try {
     const entries = zipEntries(bytes);
     const ledger = [...entries].find(([name]) => /(^|\/)accounting\.csv$/i.test(name) && !name.startsWith("__MACOSX/"));
-    if (ledger) return parseCsv(decodeStatement(ledger[1](MAX_CSV_BYTES)), maxRows, MAX_COLUMNS);
+    if (ledger) return parseCsv(decodeStatement(ledger[1](MAX_CSV_BYTES)), maxRows, MAX_COLUMNS, true);
     return entries.has("xl/workbook.xml") ? readXlsx(bytes, maxRows) : null;
   } catch (e) {
     const code = (e as { code?: string }).code;
     if (code === "ERR_BUFFER_TOO_LARGE") return "too large";
+    if (e instanceof Dates1904) return "1904";
     // A damaged file.
     if (e instanceof NotASpreadsheet || e instanceof RangeError || code?.startsWith("Z_")) return null;
     throw e;
@@ -111,8 +116,11 @@ function rowsOf(bytes: Uint8Array, maxRows: number): string[][] | "too large" | 
 export function readWave(bytes: Uint8Array, maxRows = Infinity): WaveBooks {
   const rows = rowsOf(bytes, maxRows);
   if (rows === "too large") return { ok: false, error: TOO_LARGE };
-  if (!rows?.length) return { ok: false, error: NOT_WAVE };
-  const head = rows[0].map((h) => h.trim().toLowerCase());
+  if (rows === "1904") return { ok: false, error: `That workbook ${DATES_1904}` };
+  // The headings are the first row with anything in it.
+  const top = rows?.findIndex((r) => r.some((c) => c.trim() !== "")) ?? -1;
+  if (!rows || top < 0) return { ok: false, error: NOT_WAVE };
+  const head = rows[top].map((h) => h.trim().toLowerCase());
   const col = Object.fromEntries((Object.keys(COLUMNS) as Column[]).map((k) => [k, head.indexOf(COLUMNS[k])])) as Record<Column, number>;
   if (REQUIRED.some((k) => col[k] < 0)) return { ok: false, error: NOT_WAVE };
   const cell = (r: string[], k: Column) => (col[k] < 0 ? "" : (r[col[k]] ?? "").trim());
@@ -124,7 +132,7 @@ export function readWave(bytes: Uint8Array, maxRows = Infinity): WaveBooks {
   // type (QboLine.said): an account's namesake, added in Wave after the first
   // import, would otherwise bring that account's whole history in again.
   const typesOf = new Map<string, Set<string>>();
-  for (const r of rows.slice(1)) {
+  for (const r of rows.slice(top + 1)) {
     const name = cell(r, "account").toLowerCase();
     typesOf.set(name, (typesOf.get(name) ?? new Set()).add(`${cell(r, "group")}|${cell(r, "type")}`.toLowerCase()));
   }
@@ -133,7 +141,7 @@ export function readWave(bytes: Uint8Array, maxRows = Infinity): WaveBooks {
   const entries = new Map<string, QboEntry>();
   const problems: string[] = [];
   let debits = 0;
-  for (let i = 1; i < rows.length; i++) {
+  for (let i = top + 1; i < rows.length; i++) {
     const r = rows[i];
     if (r.every((c) => c.trim() === "")) continue;
     const id = cell(r, "id");
@@ -152,11 +160,12 @@ export function readWave(bytes: Uint8Array, maxRows = Infinity): WaveBooks {
     }
     const type = cell(r, "type");
     const group = cell(r, "group").toLowerCase();
-    const said = type.toLowerCase() === "transfers" ? TRANSFERS[group] : ACCOUNT_TYPES[type.toLowerCase()];
+    const own = (table: Record<string, string>, key: string) => (Object.hasOwn(table, key) ? table[key] : undefined);
+    const said = type.toLowerCase() === "transfers" ? own(TRANSFERS, group) : own(ACCOUNT_TYPES, type.toLowerCase());
     const kind = said ? kindOfType(said) : undefined;
     const name = typesOf.get(cell(r, "account").toLowerCase())!.size > 1 ? `${account} (${[cell(r, "group"), type].filter(Boolean).join(", ")})` : account;
-    if (!kind || kind.type !== GROUP[group]) unknown.add([cell(r, "group"), type].filter(Boolean).join(": "));
-    else if (!accounts.has(name)) accounts.set(name, { name, qboType: type, kind, description: "", number: "" });
+    if (!kind || kind.type !== own(GROUP, group)) unknown.add([cell(r, "group"), type].filter(Boolean).join(": "));
+    else if (!accounts.has(name)) accounts.set(name, { name, kind, description: "", number: "" });
 
     let entry = entries.get(id);
     if (!entry) {
@@ -172,7 +181,7 @@ export function readWave(bytes: Uint8Array, maxRows = Infinity): WaveBooks {
     if (net > 0) debits += net;
     entry.lines.push({ account: name, ...(name === account ? {} : { said: account }), memo: cell(r, "line") || entry.name, debitCents: net > 0 ? net : 0, creditCents: net < 0 ? -net : 0 });
   }
-  const { kept, emptySkipped } = balancedEntries([...entries.values()], problems);
+  const kept = balancedEntries([...entries.values()], problems);
   if (problems.length) {
     return {
       ok: false,
@@ -181,5 +190,5 @@ export function readWave(bytes: Uint8Array, maxRows = Infinity): WaveBooks {
     };
   }
   if (kept.length === 0) return { ok: false, error: "That Wave export has no transactions in it." };
-  return { ok: true, journal: { ok: true, entries: kept, totalCents: debits, emptySkipped }, accounts: [...accounts.values()], unknownTypes: [...unknown] };
+  return { ok: true, journal: { ok: true, entries: kept, totalCents: debits }, accounts: [...accounts.values()], unknownTypes: [...unknown] };
 }

@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type { AccountType } from "@/lib/types";
 import { isCardCode, isCurrentAsset, isLongTermLiability, isReservedCode, isRevenueCode, RETAINED_EARNINGS_CODE, UNCATEGORIZED_CODE, UNCATEGORIZED_INCOME_CODE, QBO_REFERENCE_PREFIX, isWiseAccountCode } from "@/lib/accounts";
 import { parseStatementAmount, parseStatementDate } from "@/lib/csvImport";
+import { formatUSD, toCents } from "@/lib/money";
+import { toInputDate } from "@/lib/period";
 import { excelSerialDay } from "@/lib/xlsx";
 
 // Moving in from QuickBooks Online, from two reports it exports to Excel or
@@ -60,7 +62,7 @@ export function findHeader<K extends string>(rows: string[][], columns: Record<K
   return null;
 }
 
-export type QboLine = {
+type QboLine = {
   account: string;
   memo: string;
   debitCents: number;
@@ -79,7 +81,7 @@ export type QboEntry = {
 };
 export type QboJournal =
   /** `totalCents`: the Debit column added up as QuickBooks prints it, the figure on the report's last line. */
-  | { ok: true; entries: QboEntry[]; totalCents: number; emptySkipped: number }
+  | { ok: true; entries: QboEntry[]; totalCents: number }
   | { ok: false; error: string; problems?: string[] };
 
 /**
@@ -109,10 +111,14 @@ export function cents(raw: string | undefined): number | null {
   if (v === "") return 0;
   const read = parseStatementAmount(v);
   if (read !== null) return read;
-  return /^-?\d+(\.\d+)?(e-?\d+)?$/i.test(v) && Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) : null;
+  return /^-?\d+(\.\d+)?(e-?\d+)?$/i.test(v) && Number.isFinite(Number(v)) ? toCents(Number(v)) : null;
 }
 const where = (e: { date: Date; type: string; num: string; row: number }) =>
-  `${e.date.toISOString().slice(0, 10)}${e.type ? ` ${e.type}` : ""}${e.num ? ` ${e.num}` : ""} (row ${e.row})`;
+  `${toInputDate(e.date)}${e.type ? ` ${e.type}` : ""}${e.num ? ` ${e.num}` : ""} (row ${e.row})`;
+
+/** Whether a sheet's rows are the Journal report, or the Account List: for picking the report out of a workbook that has other sheets. */
+export const hasJournalHeader = (rows: string[][]) => findHeader<JournalColumn>(rows, JOURNAL_COLUMNS, ["date", "account", "debit", "credit"]) !== null;
+export const hasAccountListHeader = (rows: string[][]) => findHeader<AccountColumn>(rows, ACCOUNT_COLUMNS, ["name", "type"]) !== null;
 
 /** The Journal report's rows as balanced entries. Refused whole when any entry can't be read: half a ledger is not the books. */
 export function readQboJournal(rows: string[][]): QboJournal {
@@ -172,17 +178,17 @@ export function readQboJournal(rows: string[][]): QboJournal {
     if (net === 0) continue;
     current.lines.push({ account, memo: cell(r, "memo") || current.name, debitCents: net > 0 ? net : 0, creditCents: net < 0 ? -net : 0 });
   }
-  const { kept, emptySkipped } = balancedEntries(entries, problems);
+  const kept = balancedEntries(entries, problems);
   if (problems.length) return { ok: false, error: `${problems.length === 1 ? "One line" : `${problems.length} lines`} of that Journal couldn't be read, so nothing was imported.`, problems: problems.slice(0, 20) };
   if (kept.length === 0) return { ok: false, error: "That Journal has no transactions in it. Set its period to All Dates and export it again." };
   if (reportTotal !== null && reportTotal !== columnDebits) {
-    return { ok: false, error: `The Journal's own total is ${(reportTotal / 100).toFixed(2)} and its lines add up to ${(columnDebits / 100).toFixed(2)}, so the file was cut short or changed. Export it again.` };
+    return { ok: false, error: `The Journal's own total is ${formatUSD(reportTotal)} and its lines add up to ${formatUSD(columnDebits)}, so the file was cut short or changed. Export it again.` };
   }
-  return { ok: true, entries: kept, totalCents: columnDebits, emptySkipped };
+  return { ok: true, entries: kept, totalCents: columnDebits };
 }
 
 /** What kind of account a QuickBooks type is here. */
-export type Kind = { type: AccountType; band: Band; cash?: true };
+type Kind = { type: AccountType; band: Band; cash?: true };
 type Band = "bank" | "currentAsset" | "fixedAsset" | "card" | "liability" | "longTermLiability" | "equity" | "income" | "otherIncome" | "cogs" | "expense";
 /** QuickBooks' account types, letters only and lower case ("Accounts receivable (A/R)" → "accountsreceivablear"). */
 const QBO_TYPES: Record<string, Kind> = {
@@ -213,31 +219,29 @@ const QBO_TYPES: Record<string, Kind> = {
 };
 /** The kind behind a QuickBooks account type's name, however it is spaced or cased; the other ledgers' types are said in these names too (lib/iif.ts, lib/gnucash.ts). */
 export function kindOfType(qboType: string): Kind | undefined {
-  return QBO_TYPES[qboType.toLowerCase().replace(/[^a-z]/g, "")];
+  // One of the table's own: a type named "constructor" is not an account type.
+  const key = qboType.toLowerCase().replace(/[^a-z]/g, "");
+  return Object.hasOwn(QBO_TYPES, key) ? QBO_TYPES[key] : undefined;
 }
 
 /**
  * Checks what a reader made of a ledger, whatever it was read from: entries
- * with no lines are dropped and counted, and one whose debits and credits
- * differ is a problem.
+ * with no lines are dropped, and one whose debits and credits differ is a
+ * problem.
  */
-export function balancedEntries(entries: QboEntry[], problems: string[]): { kept: QboEntry[]; emptySkipped: number } {
+export function balancedEntries(entries: QboEntry[], problems: string[]): QboEntry[] {
   const kept: QboEntry[] = [];
-  let emptySkipped = 0;
   for (const e of entries) {
-    if (e.lines.length === 0) {
-      emptySkipped++;
-      continue;
-    }
+    if (e.lines.length === 0) continue;
     const debits = e.lines.reduce((s, l) => s + l.debitCents, 0);
     const credits = e.lines.reduce((s, l) => s + l.creditCents, 0);
     if (debits !== credits) {
-      problems.push(`${where(e)}: debits ${(debits / 100).toFixed(2)} and credits ${(credits / 100).toFixed(2)} don't match.`);
+      problems.push(`${where(e)}: debits ${formatUSD(debits)} and credits ${formatUSD(credits)} don't match.`);
       continue;
     }
     kept.push(e);
   }
-  return { kept, emptySkipped };
+  return kept;
 }
 
 /**
@@ -290,7 +294,7 @@ function nameHere(qboName: string): string {
   return parts.join(": ").slice(0, 80);
 }
 
-export type QboAccount = { name: string; qboType: string; kind: Kind; description: string; number: string };
+export type QboAccount = { name: string; kind: Kind; description: string; number: string };
 export type QboAccountList = { ok: true; accounts: QboAccount[]; unknownTypes: string[] } | { ok: false; error: string };
 
 /** The Account List report's rows. A type QuickBooks added since is reported, not guessed at. */
@@ -312,7 +316,7 @@ export function readQboAccountList(rows: string[][]): QboAccountList {
       unknown.add(qboType);
       continue;
     }
-    accounts.push({ name, qboType, kind, description: cell(r, "description"), number: cell(r, "number") });
+    accounts.push({ name, kind, description: cell(r, "description"), number: cell(r, "number") });
   }
   if (accounts.length === 0 && unknown.size === 0) return { ok: false, error: "That Account List has no accounts in it." };
   return { ok: true, accounts, unknownTypes: [...unknown] };
@@ -322,7 +326,7 @@ export type ExistingAccount = { id: string; code: string; name: string; type: st
 export type PlannedAccount =
   | { qboName: string; use: string; code: string; name: string }
   | { qboName: string; use: null; code: string; name: string; type: AccountType; isCash: boolean; description: string | null };
-export type QboPlan =
+type QboPlan =
   | { ok: true; accounts: PlannedAccount[]; entries: Array<QboEntry & { reference: string }> }
   | { ok: false; error: string; problems?: string[] };
 
@@ -356,6 +360,51 @@ export function qboReferences(journal: QboEntry[]): string[] {
   });
 }
 
+/** What an entry is called in the books: the memo its journal entry is written with (lib/quickbooksImport.ts). */
+export const entryMemo = (e: Pick<QboEntry, "type" | "num" | "name">) => [e.type, e.num ? `#${e.num}` : "", e.name].filter(Boolean).join(" ").slice(0, 200) || "Imported";
+
+/** An entry a move-in wrote before and that still stands, as the books have it. */
+export type MovedIn = { reference: string; date: Date; memo: string | null };
+
+/**
+ * What has changed at the source since it was last imported, told from a file
+ * that covers days already in the books. An entry's reference is made from
+ * everything it says, so one corrected in the old books since (an amount, an
+ * account or a customer renamed, a column left out of the export) has a new
+ * reference, and reads as new: imported, it stood beside the entry it replaced
+ * and every figure it touched counted twice.
+ *
+ * `gone` are the entries the books have for the file's days that the file no
+ * longer has as they were. `changed` pairs the ones that can be: the same day,
+ * type and number (a journal's own number, from Xero) as an entry of the file
+ * that is not in the books, whatever else differs. `fresh` are the file's
+ * entries not in the books yet, and `inFile` every reference the file makes.
+ */
+export function changedSince(fresh: QboEntry[], inFile: Set<string>, standing: MovedIn[]): { gone: MovedIn[]; changed: Array<{ was: MovedIn; now: QboEntry }> } {
+  const gone = standing.filter((b) => !inFile.has(b.reference));
+  if (gone.length === 0) return { gone, changed: [] };
+  const numbered = new Map<string, QboEntry[]>();
+  for (const e of fresh) {
+    if (!e.num) continue;
+    const day = toInputDate(e.date);
+    numbered.set(day, [...(numbered.get(day) ?? []), e]);
+  }
+  const paired = new Set<QboEntry>();
+  const changed: Array<{ was: MovedIn; now: QboEntry }> = [];
+  for (const was of gone) {
+    const memo = was.memo ?? "";
+    // The memo opens with the type and number, then the name: "Invoice #1021 Amy's Bird Sanctuary".
+    const now = (numbered.get(toInputDate(was.date)) ?? []).find((e) => {
+      const head = entryMemo({ type: e.type, num: e.num, name: "" });
+      return !paired.has(e) && (memo === head || memo.startsWith(`${head} `));
+    });
+    if (!now) continue;
+    paired.add(now);
+    changed.push({ was, now });
+  }
+  return { gone, changed };
+}
+
 /**
  * Which account each of the Journal's accounts books to — one the company
  * has, by name and type, or a new one with a free code in its kind's range —
@@ -365,10 +414,15 @@ export function qboReferences(journal: QboEntry[]): string[] {
  */
 export function planQboImport(journal: QboEntry[], list: QboAccount[], existing: ExistingAccount[], references: string[] = qboReferences(journal), untypedHelp?: string): QboPlan {
   const listed = new Map(list.map((a) => [accountKey(a.name), a]));
-  // An Account List that names sub-accounts without their parents: by last segment, when only one has it.
+  // An Account List that names sub-accounts without their parents: by last
+  // segment, when only one has it. Only entries named that way: one listed
+  // under its full path is another account, and lent its kind to any missing
+  // account that ended the same — "Payroll:Taxes", off the list, came in as
+  // the liability "Liabilities:Taxes" is.
   const byLeaf = new Map<string, QboAccount | null>();
   for (const a of list) {
-    const leaf = accountKey(a.name).split(":").pop()!;
+    const leaf = accountKey(a.name);
+    if (leaf.includes(":")) continue;
     byLeaf.set(leaf, byLeaf.has(leaf) ? null : a);
   }
   // Never an account a bank feed books to (Brex, Meow, Wise, Ramp, the Mercury
@@ -431,6 +485,20 @@ export function planQboImport(journal: QboEntry[], list: QboAccount[], existing:
         untypedHelp ??
         `${untyped.length === 1 ? "One account" : `${untyped.length} accounts`} in the Journal ${untyped.length === 1 ? "isn't" : "aren't"} in the Account List, so there is no telling what kind ${untyped.length === 1 ? "it is" : "they are"}. Export the Account List from the same QuickBooks company and add it. One QuickBooks has deleted or made inactive is left off that list: add it on the Chart of accounts under the same name first.`,
       problems: untyped.slice(0, 20),
+    };
+  }
+  // Two names past 80 characters can lose their parents down to the same
+  // name: made as one account, the two were merged with no word of it.
+  const shortened = new Map<string, string[]>();
+  for (const a of planned.values()) {
+    if (a.use === null) shortened.set(accountKey(a.name), [...(shortened.get(accountKey(a.name)) ?? []), a.qboName]);
+  }
+  const alike = [...shortened.values()].filter((names) => names.length > 1).flat();
+  if (alike.length) {
+    return {
+      ok: false,
+      error: "These accounts have names longer than 80 characters that shorten to the same name here, so they would become one account. Give each a shorter name in the old books, then export and import again.",
+      problems: alike.slice(0, 20),
     };
   }
   if (full.length) {

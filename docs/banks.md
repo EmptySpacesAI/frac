@@ -237,14 +237,17 @@ against the live bridge; [`simplefin/DECISIONS.md`](simplefin/DECISIONS.md) says
   44-day windows until two in a row are empty (twelve at most); later syncs are one
   request reaching ten days behind the last. The bridge allows about 24 requests a day
   and disables a connection that goes well past it, so a sync within an hour of the last
-  clean one asks it nothing and says so.
+  one, clean or not, asks it nothing and says so.
 - **Older years come from statement files** imported onto the same account. The feed
   skips rows dated on or before the last statement row, and an import leaves out rows
   dated from the feed's first booked day on (only through its last once the feed is
   stopped), so no day is booked twice.
 - **Errors.** A bank that needs signing in again at the bridge says so on the
-  connection's row, and holds the cursor when one of its accounts imports; a revoked
-  connection reads as refused credentials; an unpaid SimpleFIN subscription says so.
+  connection's row. Its accounts are marked as owed from where the sync stood
+  (`owedFrom` on the link, as is an account whose ledger account was archived), so the
+  other banks' cursor moves on at one request a sync, and the owed stretch is walked
+  when the bank answers again. A revoked connection reads as refused credentials; an
+  unpaid SimpleFIN subscription says so.
 - **Verify** with `pnpm run verify:simplefin`: the client with fetch stubbed, linking and
   syncing on a local database, and, with `SIMPLEFIN_SETUP_TOKEN` set to the demo token
   from the bridge's developer page, a whole connect and sync against the bridge.
@@ -263,7 +266,9 @@ difference is booked to `4950 Realized FX Gain / (Loss)` (across currencies) or
 than 25 %, or a same-currency pair that would *gain* value, is refused as a mis-pick.
 Each half's bank is read from the transaction's `source` (Brex checking, Meow, the
 card, the Wise currency account), never from "the first asset line". **Unmatch
-transfer** puts both halves back. A card charge is never one half of a transfer: the
+transfer** puts both halves back, and the pair is remembered (`TransferRejection`) so
+the matching after the next sync doesn't join them again; matching the two by hand
+still works. A card charge is never one half of a transfer: the
 card's paydown is booked from the bank that paid it — or, for Ramp, from Ramp's side as
 a `RAMP_PAYMENT`, which the paying bank's outflow pairs with. Two accounts at the same bank —
 two Brex cash accounts, Meow checking and savings — book to one ledger account; a move
@@ -282,7 +287,8 @@ the card owes money and none has been booked for 45 days. Card refunds — Brex
 `REFUND`/`CHARGEBACK`, a Wise `CARD` credit — reverse the purchase's category rather
 than counting as income.
 
-A rebuild — `pnpm tsx scripts/rebuild.ts <slug>`, an operator tool, not a
+A rebuild — `pnpm tsx scripts/rebuild.ts <slug>` (it names the database it is pointed
+at, and wants `--yes` after the slug anywhere but a local one), an operator tool, not a
 button — replays the bank feeds only, leaves the closed period and any reversed
 feed entry alone (its reversal mirrors the lines as they were), and exits
 non-zero if any row could not be re-booked. It **resets transfer pairings between

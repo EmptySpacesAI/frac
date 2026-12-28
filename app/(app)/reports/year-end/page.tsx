@@ -63,13 +63,15 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
   // 1099s go by calendar year whatever the fiscal year (lib/fiscalYear.ts → form1099Year).
   const payeeYear = form1099Year(year, fiscalStart);
   const yearName = fiscalYearLabel(year, fiscalStart);
-  const [lock, ye, buckets, list1099, checks] = await Promise.all([
+  // The checklist after the rest, not beside it: it is ten reads of its own,
+  // and all together they asked for more connections than the pool has.
+  const [lock, ye, buckets, list1099] = await Promise.all([
     booksLock(db),
     yearEnd(db, year),
     db.account.findMany({ where: { code: { in: ["6900", "4990"] } }, select: { id: true, code: true } }),
     year1099(db, payeeYear),
-    closeChecks(db, days.first, closeThrough),
   ]);
+  const checks = await closeChecks(db, days.first, closeThrough);
   // The 1099s page's own list: one person under two spellings is one line.
   const atLeast = `$${(list1099.thresholdCents / 100).toLocaleString("en-US")} or more`;
   const over1099 = list1099.contractors.filter((c) => c.status !== "under" && c.status !== "not-needed" && (c.status === "by-hand" || c.totalCents >= list1099.thresholdCents));
@@ -267,8 +269,9 @@ export default async function YearEndPage({ searchParams }: { searchParams: SP }
                 {over1099.map((p) => (
                   <li key={p.party?.id ?? p.name} className="flex items-center justify-between gap-4 py-2">
                     <span className="min-w-0">
-                      <span className="block truncate font-medium">{p.name}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
+                      {/* Wrapped, not cut short: the example is how one payee is told from another. */}
+                      <span className="block font-medium break-words">{p.name}</span>
+                      <span className="block text-xs break-words text-muted-foreground">
                         {p.payments} {p.payments === 1 ? "payment" : "payments"} · e.g. {p.payees[0]?.example}
                       </span>
                     </span>

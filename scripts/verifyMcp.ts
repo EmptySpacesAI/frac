@@ -24,7 +24,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { systemDb, workspaceDb } from "@/lib/db";
 import { createWorkspace, deleteUserAccount, removeMember, setUserDisabled } from "@/lib/workspaces";
 import { createApiToken, listApiTokens, revokeApiToken, type ApiTokenAccess } from "@/lib/apiTokens";
-import { handleMcpRequest } from "@/lib/mcp/http";
+import { handleMcpRequest, MAX_BATCH } from "@/lib/mcp/http";
+import { TOOL_CALLS_PER_MINUTE, toolCalls } from "@/lib/mcp/shared";
 import { createJournalEntry } from "@/lib/journal";
 import { profitAndLoss, balanceSheet } from "@/lib/reports";
 import { overviewFigures } from "@/lib/overview";
@@ -32,6 +33,7 @@ import { endOfDay, toInputDate, zonedNow } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
 import { updateWorkspaceSettings } from "@/lib/settings";
 import { assertLocalDatabase } from "./localOnly";
+import { unbalancedEntries } from "./kit";
 import { readUploadToken } from "@/lib/uploadLinks";
 
 let pass = 0, fail = 0;
@@ -61,6 +63,11 @@ async function cleanup() {
 // What a tool call came back with: its JSON, or the refusal.
 type Called = { ok: true; data: any } | { ok: false; error: string };
 
+// A token is limited to so many tool calls a minute, and this suite makes more
+// than that with one: each call here begins its token's minute again. The
+// limit has its own section, which counts for itself.
+const tokenIds = new Map<string, string>();
+
 async function connect(secret: string, onWrite?: () => void) {
   const transport = new StreamableHTTPClientTransport(new URL(URL_), {
     requestInit: { headers: { Authorization: `Bearer ${secret}` } },
@@ -69,13 +76,21 @@ async function connect(secret: string, onWrite?: () => void) {
   const client = new Client({ name: "verify-mcp", version: "1.0.0" });
   await client.connect(transport);
   const call = async (name: string, args: Record<string, unknown> = {}): Promise<Called> => {
+    let crashed: string | null = null;
     try {
+      toolCalls.clear(tokenIds.get(secret) ?? "");
       const r = await client.callTool({ name, arguments: args });
       const text = (r.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
-      return r.isError ? { ok: false, error: text } : { ok: true, data: JSON.parse(text) };
+      if (!r.isError) return { ok: true, data: JSON.parse(text) };
+      // What the server says for anything thrown that isn't a refusal
+      // (lib/mcp/shared.ts → registrar): a bug, and not what any check that
+      // expects "refused" means by it.
+      if (!/hit an unexpected error/.test(text)) return { ok: false, error: text };
+      crashed = text;
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+    throw new Error(`${name} crashed rather than answered: ${crashed}`);
   };
   const tools = async () => (await client.listTools()).tools;
   return { client, call, tools };
@@ -107,8 +122,11 @@ async function main() {
   const db = workspaceDb(ws.id);
   const otherDb = workspaceDb(other.id);
 
-  const token = (userId: string, workspaceId: string, access: ApiTokenAccess, expiresAt: Date | null = null) =>
-    createApiToken({ userId, workspaceId, name: `${access} test`, access, expiresAt });
+  const token = async (userId: string, workspaceId: string, access: ApiTokenAccess, expiresAt: Date | null = null) => {
+    const made = await createApiToken({ userId, workspaceId, name: `${access} test`, access, expiresAt });
+    tokenIds.set(made.secret, made.id);
+    return made;
+  };
   const ownerWrite = await token(owner.id, ws.id, "WRITE");
   const ownerRead = await token(owner.id, ws.id, "READ");
   const memberWrite = await token(member.id, ws.id, "WRITE");
@@ -398,8 +416,10 @@ async function main() {
   const unbalanced = await ow.call("create_journal_entry", { date: "2025-01-15", memo: "SAFE", lines: [{ account_code: "1010", debit: 50000 }, { account_code: "3200", credit: 49000 }] });
   check("an unbalanced entry is refused", !unbalanced.ok && /not balanced/.test(unbalanced.error), unbalanced);
   const longEntry = (n: number) => ow.call("create_journal_entry", { date: "2025-01-15", memo: "Long", lines: Array.from({ length: n }, () => ({ account_code: "1010", debit: 1, memo: "x" })) });
-  const long = await longEntry(1_000);
-  check("a 1,000-line entry is read in full (and refused for not balancing)", !long.ok && /not balanced/.test(long.error), long);
+  const long = await longEntry(500);
+  check("a 500-line entry is read in full (and refused for not balancing)", !long.ok && /not balanced/.test(long.error), long);
+  const lineOver = await longEntry(501);
+  check("…and one line more is refused for its length", !lineOver.ok && /at most 500/.test(lineOver.error), lineOver);
   const tooLong = await longEntry(5_000);
   check("a call with more elements than any real one is refused unread", !tooLong.ok && /more than the maximum of 10000 elements/.test(tooLong.error), tooLong);
   const bothSides = await ow.call("create_journal_entry", { date: "2025-01-15", memo: "SAFE", lines: [{ account_code: "1010", debit: 5, credit: 5 }, { account_code: "3200", credit: 5 }] });
@@ -492,7 +512,7 @@ async function main() {
   const byAmount = await or.call("list_transactions", { amount: 120 });
   check("list_transactions finds a charge by its amount, either sign (S73)", byAmount.ok && byAmount.data.transactions.some((t: { id: string }) => t.id === acme1.id) && byAmount.data.total >= 1, byAmount);
   const missingFiles = await or.call("list_transactions", { has_documents: false, min_amount: 100, max_amount: 130 });
-  check("…and what's still missing a file, in a range", missingFiles.ok && missingFiles.data.transactions.every((t: { documents?: unknown }) => !t.documents), missingFiles);
+  check("…and what's still missing a file, in a range", missingFiles.ok && missingFiles.data.transactions.some((t: { id: string }) => t.id === acme1.id) && missingFiles.data.transactions.every((t: { documents?: unknown }) => !t.documents), missingFiles);
   const yearEndOut = await or.call("get_year_end", { year: 2025 });
   check("get_year_end summarises a year for the preparer (S73)", yearEndOut.ok && typeof yearEndOut.data.net_income === "number" && Array.isArray(yearEndOut.data.form_1099.paid_at_least_that), yearEndOut);
   check(
@@ -698,6 +718,14 @@ async function main() {
   const everyRow = await or.call("list_transactions", {});
   check("`without` finds what has no class", without.ok && everyRow.ok && without.data.total === everyRow.data.total - 1, [without.ok && without.data.total]);
   await ow.call("label_transactions", { transaction_ids: [acme1.id], clear: ["class"], remove_tags: ["Trade show"] });
+  await ow.call("create_label", { kind: "location", name: "Warehouse" });
+  const neither = await ow.call("update_label", { kind: "location", name: "Warehouse", new_name: "austin", archived: true });
+  const kept = await or.call("list_labels");
+  check(
+    "update_label is one change: refused a name that is taken, it neither renames nor archives",
+    !neither.ok && /already a location called Austin/.test(neither.error) && kept.ok && JSON.stringify(kept.data.locations.map((l: { name: string; archived?: boolean }) => [l.name, l.archived ?? false])) === JSON.stringify([["Austin", false], ["Warehouse", false]]),
+    [neither, kept]
+  );
   await ow.call("update_label", { kind: "class", name: "Retail", new_name: "Shops", archived: true });
   const lists = await or.call("list_labels");
   check("clear takes the class off, and update_label renames and archives", lists.ok && JSON.stringify(lists.data.classes) === JSON.stringify([{ name: "Shops", transactions: 0, archived: true }]) && lists.data.locations[0].transactions === 1 && lists.data.tags[0].transactions === 0, lists);
@@ -913,6 +941,39 @@ async function main() {
   check("a sole proprietor's takes no name, and reads back all that was set", !named.ok && ownersOwn.ok && readBack.ok && readBack.data.home_offices[0].itemizes === true && readBack.data.home_offices[0].carried_over === 14, [named, ownersOwn, readBack]);
   await db.workspaceSettings.updateMany({ data: { entityType: kindBefore?.entityType ?? null } });
 
+  console.log("\n— what is sent, and how much of it —");
+  const nul = await ow.call("list_transactions", { search: "a\0b" });
+  check("text that can't be stored is refused in the API's words, with where it is", !nul.ok && /^search: /.test(nul.error) && /can't be kept/.test(nul.error), nul);
+  const entriesBefore = await db.journalEntry.count();
+  const nulWrite = await ow.call("create_journal_entry", { date: "2026-03-01", memo: "Half a pair \ud83d", lines: [{ account_code: "5400", debit: 1 }, { account_code: "1010", credit: 1 }] });
+  check("…before anything is written", !nulWrite.ok && /^memo: /.test(nulWrite.error) && (await db.journalEntry.count()) === entriesBefore, nulWrite);
+  const overLong = await ow.call("create_journal_entry", { date: "2026-03-01", memo: "Too long", lines: Array.from({ length: 501 }, (_, i) => ({ account_code: "5400", ...(i % 2 ? { credit: 1 } : { debit: 1 }) })) });
+  check("an entry of more lines than the API takes is refused", !overLong.ok && /500/.test(overLong.error) && (await db.journalEntry.count()) === entriesBefore, overLong);
+  const unstarted = await ow.call("get_year_end", { year: 2090 });
+  check("a year-end for a year that hasn't started is refused", !unstarted.ok && /hasn't started yet/.test(unstarted.error), unstarted);
+
+  console.log("\n— the limit —");
+  const limited = await token(stranger.id, other.id, "READ");
+  const batch = (n: number, from = 1) =>
+    handleMcpRequest(
+      new Request(URL_, {
+        method: "POST",
+        headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: `Bearer ${limited.secret}` },
+        body: JSON.stringify(Array.from({ length: n }, (_, i) => ({ jsonrpc: "2.0", id: from + i, method: "tools/call", params: { name: "list_labels", arguments: {} } }))),
+      })
+    );
+  const tooMany = await batch(MAX_BATCH + 1);
+  check("a batch of more than a few messages is refused whole", tooMany.status === 400 && /batch/.test((await tooMany.json()).error.message));
+  const refusedIn = (answers: Array<{ result?: { isError?: boolean; content?: Array<{ text?: string }> } }>) =>
+    answers.filter((a) => a.result?.isError && /tool calls in a minute/.test(a.result.content?.[0]?.text ?? "")).length;
+  let refusedEarly = 0;
+  for (let i = 0; i < TOOL_CALLS_PER_MINUTE / MAX_BATCH; i++) refusedEarly += refusedIn(await (await batch(MAX_BATCH, i * MAX_BATCH + 1)).json());
+  check(`${TOOL_CALLS_PER_MINUTE} tool calls in a minute are fine, batched or not`, TOOL_CALLS_PER_MINUTE % MAX_BATCH === 0 && refusedEarly === 0, refusedEarly);
+  const over = (await (await batch(2, 1000)).json()) as Parameters<typeof refusedIn>[0];
+  check("past it each call is refused, so a batch is no way round", over.length === 2 && refusedIn(over) === 2, over);
+  check("another token still has its own", (await ow.call("list_labels")).ok);
+  check("…and a bad body is still answered as one", (await handleMcpRequest(new Request(URL_, { method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: `Bearer ${ownerWrite.secret}` }, body: "{not json" }))).status === 400);
+
   console.log("\n— tokens end when access does —");
   const ownerView = await listApiTokens(ws.id, { userId: owner.id, role: "OWNER" });
   const memberView = await listApiTokens(ws.id, { userId: member.id, role: "MEMBER" });
@@ -938,8 +999,8 @@ async function main() {
   check("the only owner can't delete their account, and is told which company", !soleOwner.ok && /Mcp Test Inc/.test(soleOwner.error));
   check("someone else can, and is gone", (await deleteUserAccount(member.id)).ok && (await systemDb.user.count({ where: { id: member.id } })) === 0);
 
-  const sums = await db.journalLine.aggregate({ _sum: { debitCents: true, creditCents: true } });
-  check("after all of it, the ledger still balances", sums._sum.debitCents === sums._sum.creditCents, sums._sum);
+  const uneven = await unbalancedEntries(db);
+  check("after all of it, the ledger still balances, entry by entry", uneven.length === 0, uneven);
 }
 
 main()

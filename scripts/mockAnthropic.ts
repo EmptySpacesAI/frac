@@ -71,7 +71,7 @@ function badRequest(body: Body, headers: IncomingHttpHeaders): string | null {
   return open.length ? "messages: tool_use without tool_result" : null;
 }
 
-export type Seen = { body: Body; headers: IncomingHttpHeaders };
+type Seen = { body: Body; headers: IncomingHttpHeaders };
 export type StandIn = { url: string; seen: Seen[]; /** What was refused as malformed. */ refused: string[]; close: () => Promise<void> };
 
 export async function standInForAnthropic(answer: (body: Body, n: number) => Turn, port = 0): Promise<StandIn> {
@@ -154,7 +154,7 @@ async function stream(res: ServerResponse, message: object, content: Block[], st
 }
 
 /** A suggestion for every payee whose words match one of a few accounts every chart has. */
-export function cannedSuggestions(body: Body): Turn {
+function cannedSuggestions(body: Body): Turn {
   const asked = JSON.parse(String(blocksOf(body.messages[0])[0].text)) as {
     chart: Array<{ code: string; name: string; type: string }>;
     payees: Array<{ id: number; money: string; text: string }>;
@@ -176,7 +176,7 @@ export function cannedSuggestions(body: Body): Turn {
 }
 
 /** A chat that looks up what a few words ask for, then says the first figures it was given. */
-export function cannedChat(body: Body): Turn {
+function cannedChat(body: Body): Turn {
   const last = body.messages.at(-1)!;
   if (typeof last.content === "string") {
     const LOOKUPS: Array<[RegExp, string, object]> = [

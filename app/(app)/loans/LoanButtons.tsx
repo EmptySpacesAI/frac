@@ -7,12 +7,20 @@ import { toast } from "sonner";
 import ConfirmButton from "@/components/ConfirmButton";
 import FormDialog, { TextField } from "@/components/FormDialog";
 import { Button } from "@/components/ui/button";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { dollarsInput, formatUSD, parseMoneyInput } from "@/lib/money";
 import { removeLoan, setInterest, splitPayments } from "./actions";
 
 export function SplitPaymentsButton({ loanId, count }: { loanId: string; count: number }) {
   return (
-    <ConfirmButton action={() => splitPayments(loanId)} done="Split.">
+    <ConfirmButton
+      action={() => splitPayments(loanId)}
+      done="Split."
+      confirm={{
+        title: `Split ${count} ${count === 1 ? "payment" : "payments"}?`,
+        description: "Each is booked as principal and interest, by the loan's terms. A payment's interest can be changed afterwards.",
+        yes: count === 1 ? "Split it" : "Split them",
+      }}
+    >
       <Split />
       Split {count} {count === 1 ? "payment" : "payments"}
     </ConfirmButton>
@@ -55,7 +63,7 @@ export function InterestButton({
   interestCents: number;
   date: string;
 }) {
-  const seed = () => (interestCents / 100).toFixed(2);
+  const seed = () => dollarsInput(interestCents);
   const [value, setValue] = useState(seed);
   const [tried, setTried] = useState(false);
   const cents = parseMoneyInput(value);
@@ -86,6 +94,7 @@ export function InterestButton({
     >
       <TextField
         label="Interest"
+        required
         value={value}
         onChange={setValue}
         numeric

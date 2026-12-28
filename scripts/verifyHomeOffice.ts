@@ -7,7 +7,7 @@
  *
  * Run: pnpm run verify:homeoffice
  */
-import "dotenv/config";
+import { local } from "./kit";
 import { homeOfficeFigure, homeOfficeProblem, monthsCounted, NO_COSTS, type HomeOfficeTerms } from "@/lib/homeOfficeMath";
 
 let pass = 0;
@@ -57,7 +57,6 @@ function pure() {
   );
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-homeoffice-verify";
 const OWNER = "zz-homeoffice-verify@example.invalid";
 

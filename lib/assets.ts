@@ -123,11 +123,10 @@ const ASSET_SELECT = {
   expenseAccountId: true,
   assetAccount: ACCOUNT,
   accumulatedAccount: ACCOUNT,
-  expenseAccount: ACCOUNT,
 } satisfies Prisma.FixedAssetSelect;
 
 type AccountRef = { id: string; code: string; name: string };
-export type AssetRow = AssetTerms & {
+type AssetRow = AssetTerms & {
   id: string;
   name: string;
   kind: AssetKind;
@@ -138,7 +137,6 @@ export type AssetRow = AssetTerms & {
   expenseAccountId: string | null;
   assetAccount: AccountRef;
   accumulatedAccount: AccountRef | null;
-  expenseAccount: AccountRef | null;
 };
 
 const asAsset = <T extends { method: string; kind: string }>(a: T) => ({
@@ -445,7 +443,7 @@ export async function undoDisposal(db: WorkspaceDb, id: string, now = new Date()
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
-export type AssetStanding = {
+type AssetStanding = {
   asset: AssetRow;
   /** Depreciation taken by now: before these books, and booked here. */
   accumulatedCents: number;
@@ -481,7 +479,7 @@ export async function assetStandings(db: TenantDb, today: Date, id?: string): Pr
   });
 }
 
-export type AccountCheck = { account: AccountRef; registerCents: number; ledgerCents: number };
+type AccountCheck = { account: AccountRef; registerCents: number; ledgerCents: number };
 
 /**
  * The asset accounts whose balance isn't the cost of what the register says

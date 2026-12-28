@@ -1,11 +1,11 @@
-import type { Basis } from "@/lib/accrual";
+import { ACCRUAL_ACCOUNTS, type Basis } from "@/lib/accrual";
 import { QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 import { comparisonsFor } from "@/lib/compare";
 import { onOneSnapshot, type TenantDb } from "@/lib/db";
 import { formatUSD } from "@/lib/money";
 import { drawTable, PAGE, Pdf, textWidth, wrapText, fitText, type TableColumn, type TableRow } from "@/lib/pdf";
 import { endOfDay, FAR_PAST, formatDate, toInputDate } from "@/lib/period";
-import { balanceSheet, cashFlow, profitAndLoss, type BalanceSheet, type CashFlow, type CashFlowSection, type ReportRow } from "@/lib/reports";
+import { balanceSheet, cashFlow, CASH_FLOW_LABEL, CASH_FLOW_SECTIONS, profitAndLoss, type BalanceSheet, type CashFlow, type ReportRow } from "@/lib/reports";
 
 // The statements as a bank or a lender asks for them: PDFs on letter paper,
 // each figure the report page's own (lib/reports.ts). One statement by itself,
@@ -17,7 +17,7 @@ import { balanceSheet, cashFlow, profitAndLoss, type BalanceSheet, type CashFlow
 // balance sheet can be on accrual (lib/accrual.ts); the cash flow and the
 // package a lender gets are the cash books.
 
-export const PDF_STATEMENTS = ["pnl", "balance-sheet", "cash-flow", "package"] as const;
+const PDF_STATEMENTS = ["pnl", "balance-sheet", "cash-flow", "package"] as const;
 export type PdfStatement = (typeof PDF_STATEMENTS)[number];
 
 export function isPdfStatement(v: unknown): v is PdfStatement {
@@ -46,18 +46,26 @@ const money = (cents: number) => (cents === 0 ? "—" : formatUSD(cents));
 const spanWords = (s: Span) => (s.from.getTime() <= FAR_PAST.getTime() ? `Through ${formatDate(s.to)}` : `${formatDate(s.from)} – ${formatDate(s.to)}`);
 const spanColumn = (s: Span) => (s.from.getTime() <= FAR_PAST.getTime() ? ["Through", formatDate(s.to)] : [`${formatDate(s.from)} –`, formatDate(s.to)]);
 
-/** One row per account in any of the periods, with a figure for each. */
+/** Where an accrual-only row sorts: it has no code of its own (lib/accrual.ts → ACCRUAL_ACCOUNTS). */
+const ACCRUAL_AT = new Map<string, string>(ACCRUAL_ACCOUNTS.map((a) => [a.id, a.at]));
+
+/**
+ * One row per account in any of the periods, with a figure for each, in the
+ * order the page lists them: by code, an accrual-only row after the codes up
+ * to its place (lib/balances.ts) and not, for having no code, above cash.
+ */
 function merged(periods: ReportRow[][]): TableRow[] {
-  const byId = new Map<string, { code: string; name: string; cents: number[] }>();
+  const byId = new Map<string, { at: string; accrual: boolean; name: string; cents: number[] }>();
   periods.forEach((rows, i) => {
     for (const r of rows) {
-      const at = byId.get(r.id) ?? { code: r.code, name: r.name, cents: periods.map(() => 0) };
+      const place = ACCRUAL_AT.get(r.id);
+      const at = byId.get(r.id) ?? { at: place ?? r.code, accrual: place !== undefined, name: r.name, cents: periods.map(() => 0) };
       at.cents[i] = r.amountCents;
       byId.set(r.id, at);
     }
   });
   return [...byId.values()]
-    .sort((a, b) => a.code.localeCompare(b.code))
+    .sort((a, b) => a.at.localeCompare(b.at) || Number(a.accrual) - Number(b.accrual))
     .map((r) => ({ cells: [r.name, ...r.cents.map(money)], indent: 10 }));
 }
 
@@ -120,12 +128,6 @@ async function balanceStatement(db: TenantDb, days: Date[], basis: Basis): Promi
   };
 }
 
-const CASH_SECTIONS: Array<[CashFlowSection, string, string]> = [
-  ["operating", "Operating activities", "Net cash from operating activities"],
-  ["investing", "Investing activities", "Net cash from investing activities"],
-  ["financing", "Financing activities", "Net cash from financing activities"],
-];
-
 async function cashStatement(db: TenantDb, spans: Span[]): Promise<Statement> {
   const r: CashFlow[] = [];
   for (const s of spans) r.push(await cashFlow(db, s.from, s.to));
@@ -134,9 +136,10 @@ async function cashStatement(db: TenantDb, spans: Span[]): Promise<Statement> {
     covers: spanWords(spans[0]),
     columns: spans.map(spanColumn),
     rows: [
-      ...CASH_SECTIONS.flatMap(([key, title, sum]) => {
+      ...CASH_FLOW_SECTIONS.flatMap((key) => {
+        const title = CASH_FLOW_LABEL[key];
         const rows = merged(r.map((x) => x.rows[key]));
-        return [heading(title), ...(rows.length ? rows : [none("None in this period")]), total(sum, r.map((x) => x.totals[key]))];
+        return [heading(title), ...(rows.length ? rows : [none("None in this period")]), total(`Net cash from ${title.toLowerCase()}`, r.map((x) => x.totals[key]))];
       }),
       total("Net change in cash", r.map((x) => x.netChange)),
       { cells: ["Cash at the beginning", ...r.map((x) => money(x.openingCash))] },
@@ -229,7 +232,7 @@ function drawCover(pdf: Pdf, company: string, span: Span, prior: Span | null, co
   }
 }
 
-export type PdfFile = { filename: string; bytes: Buffer; pages: number };
+type PdfFile = { filename: string; bytes: Buffer; pages: number };
 
 /**
  * One statement, or the package. `to` is the day a balance sheet is as of.

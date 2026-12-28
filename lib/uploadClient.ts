@@ -39,8 +39,11 @@ async function fit(file: File): Promise<File> {
   }
 }
 
-/** Posts one file, with the fields that say what it is for. For runAction, which toasts what went wrong. */
-export async function sendFile(url: string, picked: File, fields: Record<string, string> = {}): Promise<{ ok: true; id?: string } | { ok: false; error: string }> {
+/**
+ * Posts one file, with the fields that say what it is for. For runAction, which toasts what went wrong.
+ * `isNew` is false when the route already held this very file (receipts say so).
+ */
+export async function sendFile(url: string, picked: File, fields: Record<string, string> = {}): Promise<{ ok: true; id?: string; isNew?: boolean } | { ok: false; error: string }> {
   const file = await fit(picked);
   if (file.size > MAX_BYTES) return { ok: false, error: `${file.name} is over 10 MB.` };
   const body = new FormData();
@@ -52,6 +55,6 @@ export async function sendFile(url: string, picked: File, fields: Record<string,
   if (res.status === 401 || (res.redirected && new URL(res.url).pathname === "/login")) {
     return { ok: false, error: "You've been signed out. Sign in again, then attach the file." };
   }
-  const json = (await res.json().catch(() => null)) as { ok: true; id?: string } | { ok: false; error: string } | null;
+  const json = (await res.json().catch(() => null)) as { ok: true; id?: string; isNew?: boolean } | { ok: false; error: string } | null;
   return json && typeof json.ok === "boolean" ? json : { ok: false, error: ACTION_FAILED };
 }

@@ -16,16 +16,18 @@ interface Row {
   expense_cents: bigint | number | null;
 }
 
+/** How far back both series go: a year of months, the current one included. */
+const MONTHS = 12;
+
 /**
- * One row per calendar month for the last `months` months (oldest first),
+ * One row per calendar month for the last twelve (oldest first),
  * zero-filled for gaps. Income is credit-normal; Expense is debit-normal.
  */
 export async function monthlyFlow(
   db: TenantDb,
-  months = 12,
   now: Date = new Date()
 ): Promise<MonthlyFlowPoint[]> {
-  const start = startOfMonth(now, -(months - 1));
+  const start = startOfMonth(now, -(MONTHS - 1));
 
   // Prisma's Postgres tables and columns are camelCase, so every identifier
   // is double-quoted. je.date is a UTC `timestamp`, so to_char buckets by
@@ -54,7 +56,7 @@ export async function monthlyFlow(
   }
 
   const out: MonthlyFlowPoint[] = [];
-  for (let i = 0; i < months; i++) {
+  for (let i = 0; i < MONTHS; i++) {
     const d = startOfMonth(start, i);
     const v = byYm.get(monthKey(d)) ?? { income: 0, expense: 0 };
     out.push({
@@ -74,13 +76,13 @@ export interface CashPoint {
 }
 
 /**
- * Cash on hand at each month end for the last `months` months (oldest first),
+ * Cash on hand at each month end for the last twelve months (oldest first),
  * the current month's point being today's balance — so the last point is the
  * Overview's cash-on-hand figure. Cash is what isCashAccount says it is (the
  * banks, Wise's per-currency band and clearing), debit-normal.
  */
-export async function cashByMonth(db: TenantDb, months = 12, now: Date = new Date()): Promise<CashPoint[]> {
-  const start = startOfMonth(now, -(months - 1));
+export async function cashByMonth(db: TenantDb, now: Date = new Date()): Promise<CashPoint[]> {
+  const start = startOfMonth(now, -(MONTHS - 1));
 
   // Every asset account's movement by month, from the beginning: the opening
   // balance is the sum of everything before `start`. Filtered to cash here
@@ -113,10 +115,10 @@ export async function cashByMonth(db: TenantDb, months = 12, now: Date = new Dat
   }
 
   const out: CashPoint[] = [];
-  for (let i = 0; i < months; i++) {
+  for (let i = 0; i < MONTHS; i++) {
     const d = startOfMonth(start, i);
     running += byYm.get(monthKey(d)) ?? 0;
-    out.push({ month: d, cashCents: running + (i === months - 1 ? later : 0) });
+    out.push({ month: d, cashCents: running + (i === MONTHS - 1 ? later : 0) });
   }
   return out;
 }

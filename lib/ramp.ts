@@ -23,7 +23,7 @@
 // Rows are checked with zod at this boundary (M25), as for the other banks.
 
 import { z } from "zod";
-import { fetchJson, HttpError, type Pulled } from "@/lib/http";
+import { fetchJson, HttpError, walkPages, type Pulled } from "@/lib/http";
 import { BRAND } from "@/lib/brand";
 
 // RAMP_API_BASE points a local run at the sandbox (https://demo-api.ramp.com).
@@ -105,7 +105,7 @@ export type RampTxn = z.infer<typeof Txn>;
 export type RampTransfer = z.infer<typeof Transfer>;
 export type RampCashback = z.infer<typeof Cashback>;
 export type RampBankAccount = z.infer<typeof BankAccount>;
-export type RampEntity = z.infer<typeof Entity>;
+type RampEntity = z.infer<typeof Entity>;
 
 
 type Envelope = { error_v2?: { error_code?: string; message?: string } };
@@ -182,56 +182,33 @@ async function get<T>(token: string, path: string): Promise<T> {
   }
 }
 
-// The same runaway guard as lib/brex.ts's PULL_CAP; not a page budget. Pages
-// are capped too, and a cursor seen twice ends the walk: a server answering
-// empty pages with a `next` would otherwise never reach the row cap.
-const PULL_CAP = 50_000;
-const PAGE_CAP = PULL_CAP / 50;
-
 type Page = { data?: unknown[]; page?: { next?: string | null } | null };
 
 /**
  * Every page of `path`. Ramp's `page.next` is a whole URL — on the sandbox it
  * names the sandbox host, against its own docs — so only its `start` cursor
- * is kept and the request goes to our own base().
+ * is kept and the request goes to our own base(). A `next` with no `start` in
+ * it is more pages this client can't ask for (Ramp changed how it pages), not
+ * the end of the list: the walk stops truncated, so the sync holds its cursor
+ * rather than move past rows it never saw. The caps and the repeated-cursor
+ * guard are the shared walk's (lib/http.ts → walkPages).
  */
-async function paged<T>(token: string, path: string, row: z.ZodTypeAny): Promise<Pulled<T>> {
-  const items: T[] = [];
-  const rejected: string[] = [];
-  let start: string | null = null;
-  let truncated = false;
-  const seen = new Set<string>();
-  for (let pages = 1; ; pages++) {
-    const sep = path.includes("?") ? "&" : "?";
+function paged<T>(token: string, path: string, row: z.ZodTypeAny): Promise<Pulled<T>> {
+  const sep = path.includes("?") ? "&" : "?";
+  return walkPages<T>(async (start) => {
     const page = await get<Page>(token, `${path}${sep}page_size=100${start ? `&start=${encodeURIComponent(start)}` : ""}`);
-    for (const raw of page.data ?? []) {
-      const parsed = row.safeParse(raw);
-      if (parsed.success) items.push(parsed.data as T);
-      else rejected.push(`${describe(raw)}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-    }
-    start = nextStart(page.page?.next);
-    if (!start) break;
-    if (items.length >= PULL_CAP || pages >= PAGE_CAP || seen.has(start)) {
-      truncated = true;
-      break;
-    }
-    seen.add(start);
-  }
-  return { items, rejected, truncated };
+    const next = nextStart(page.page?.next);
+    return { rows: page.data ?? [], next, unreadableNext: !!page.page?.next && !next };
+  }, row);
 }
 
 export function nextStart(next: string | null | undefined): string | null {
   if (!next) return null;
   try {
-    return new URL(next, base()).searchParams.get("start");
+    return new URL(next, base()).searchParams.get("start") || null;
   } catch {
     return null;
   }
-}
-
-function describe(raw: unknown): string {
-  const id = raw && typeof raw === "object" && "id" in raw ? String((raw as { id: unknown }).id) : "?";
-  return `row ${id}`;
 }
 
 function query(params: Record<string, string | null | undefined>): string {
@@ -250,14 +227,21 @@ export const ramp = {
   async check(clientId: string, clientSecret: string): Promise<{ ok: true; entities: RampEntity[] } | { ok: false; error: string }> {
     try {
       const token = await mintToken(clientId, clientSecret);
-      const [entities] = await Promise.all([
-        paged<RampEntity>(token, "/entities", Entity).then((p) => p.items),
+      const [listed] = await Promise.all([
+        paged<RampEntity>(token, "/entities", Entity),
         get(token, "/transactions?page_size=2"),
         get(token, "/transfers?page_size=2"),
         get(token, "/cashbacks?page_size=2"),
         get(token, "/bank-accounts?page_size=2"),
       ]);
-      return { ok: true, entities };
+      // The entity is what keeps a sync to one company's cards: were one
+      // that didn't read left out, a business with two would look like a
+      // business with one, or with none, and the sync would not be held to
+      // the entity these books are for.
+      if (listed.rejected.length > 0 || listed.truncated) {
+        return { ok: false, error: `Ramp listed an entity ${BRAND.name} couldn't read (${listed.rejected[0] ?? "the list didn't end"}), so it can't tell which one these books are for. Try again; if it keeps happening, write to us.` };
+      }
+      return { ok: true, entities: listed.items };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }

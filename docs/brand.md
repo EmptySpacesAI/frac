@@ -3,8 +3,8 @@
 What Frac says about itself (titles, search snippet, social card, manifest, /login) is in
 `lib/brand.ts`.
 
-The logo is a mark of two slanted strokes in Flame (`#FA520F`) beside the wordmark
-"frac", lowercase. `public/brand/` holds the kit, served at `/brand/…`:
+The logo kit is a mark of two slanted strokes in Flame (`#FA520F`) beside the wordmark
+"frac", lowercase. `public/brand/` holds it, served at `/brand/…`:
 
 | File | For |
 | -- | -- |
@@ -16,9 +16,12 @@ The logo is a mark of two slanted strokes in Flame (`#FA520F`) beside the wordma
 | `frac-icon.svg` / `.png` | App icon: Flame mark on the Ink tile (also `icon-192/512.png`, `app/apple-icon.png`) |
 | `frac-icon-flame.svg` / `.png` | Avatar: Ink mark on a Flame tile |
 
-The mark is drawn as exact arcs and tangents, the wordmark traced. The app draws the
-lockup inline from the same paths (`components/Brand.tsx`), so the wordmark follows the
-theme. `app/icon.svg` (the tab, `favicon.ico`, the sidebar) is a small-size cut with
+The mark is drawn as exact arcs and tangents, the wordmark traced. The app itself shows
+the wordmark alone (`components/Brand.tsx` → `Logo`, on /login, /welcome and the OAuth
+consent page): the Frac website's lowercase "frac", drawn inline in `currentColor`, so it
+is Ink in light and white in dark. It is not the kit's wordmark, and the mark is not
+beside it; the mark appears in the app as the icon. `app/icon.svg` (the tab,
+`favicon.ico`, the sidebar's tile) is a small-size cut of the mark with
 the gap between the strokes opened up; it says how the PNGs are rendered. The Empty
 Spaces logo appears only in the "by Empty Spaces" credit
 (`components/EmptySpacesLogo.tsx`) and the README (`docs/images/empty-spaces-logo*.svg`). The social card is rendered by `pnpm render:og`

@@ -7,7 +7,8 @@ import { CircleAlert, CircleCheck, Plus, Split as SplitIcon, Trash2, TriangleAle
 import { toast } from "sonner";
 import { splitTransaction } from "./journalActions";
 import { CATEGORY_GROUPS } from "./CategoryCell";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { amountOrZero, dollarsInput, formatUSD } from "@/lib/money";
+import { badAmount } from "./amountField";
 import type { AccountType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import AccountCombobox from "@/components/AccountCombobox";
@@ -45,14 +46,8 @@ import {
 type Option = { id: string; code: string; name: string; type: AccountType };
 type Split = { key: string; accountId: string; amount: string };
 
-
 function newSplit(): Split {
   return { key: Math.random().toString(36).slice(2), accountId: "", amount: "" };
-}
-
-// 0 for an empty or malformed amount; the field is marked (L3).
-function parseAmount(s: string): number {
-  return parseMoneyInput(s) ?? 0;
 }
 
 // `totalCents` is the sum of the entry's category lines — not the transaction
@@ -84,7 +79,7 @@ export default function SplitButton({
     const seeded = initialSplits.map((s) => ({
       ...newSplit(),
       accountId: s.accountId,
-      amount: initialSplits.length > 1 ? (s.amountCents / 100).toFixed(2) : "",
+      amount: initialSplits.length > 1 ? dollarsInput(s.amountCents) : "",
     }));
     return seeded.length > 1 ? seeded : [...seeded, newSplit()];
   };
@@ -110,10 +105,9 @@ export default function SplitButton({
   );
 
   const target = Math.abs(totalCents);
-  const sum = splits.reduce((s, p) => s + parseAmount(p.amount), 0);
+  const sum = splits.reduce((s, p) => s + amountOrZero(p.amount), 0);
   const remaining = target - sum;
-  const badAmount = (s: string) => s.trim() !== "" && parseMoneyInput(s) === null;
-  const gaps = splits.map((s) => ({ account: !s.accountId, amount: !badAmount(s.amount) && parseAmount(s.amount) <= 0 }));
+  const gaps = splits.map((s) => ({ account: !s.accountId, amount: !badAmount(s.amount) && amountOrZero(s.amount) <= 0 }));
   const balanced = sum === target && splits.every((s, i) => !gaps[i].account && !gaps[i].amount && !badAmount(s.amount));
 
   function update(key: string, patch: Partial<Split>) {
@@ -133,8 +127,8 @@ export default function SplitButton({
   }
   function fillRemaining(key: string) {
     if (remaining <= 0) return;
-    const current = parseAmount(splits.find((s) => s.key === key)?.amount || "0");
-    flushSync(() => update(key, { amount: ((current + remaining) / 100).toFixed(2) }));
+    const current = amountOrZero(splits.find((s) => s.key === key)?.amount || "0");
+    flushSync(() => update(key, { amount: dollarsInput(current + remaining) }));
     // Nothing left to fill, so every Fill — the pressed one too — is gone:
     // land on the amount it filled (R-M60).
     partsRef.current?.querySelector<HTMLInputElement>(`[data-amount="${key}"]`)?.focus();
@@ -166,7 +160,7 @@ export default function SplitButton({
             transactionId,
             splits: splits.map((s) => ({
               accountId: s.accountId,
-              amountCents: parseAmount(s.amount),
+              amountCents: amountOrZero(s.amount),
             })),
           }),
         { quiet: true }
@@ -240,10 +234,16 @@ export default function SplitButton({
                       placeholder="Select…"
                       aria-label={`Split ${i + 1} category`}
                       aria-required
+                      aria-invalid={tried && gaps[i].account}
+                      aria-describedby={tried && gaps[i].account ? `split-${s.key}-account-error` : undefined}
                       className="w-full"
                     />
                   </span>
-                  {tried && gaps[i].account && <FieldError className="mt-1 text-xs">Pick a category.</FieldError>}
+                  {tried && gaps[i].account && (
+                    <FieldError id={`split-${s.key}-account-error`} className="mt-1 text-xs">
+                      Pick a category.
+                    </FieldError>
+                  )}
                 </TableCell>
                 <TableCell>
                   <InputGroup>

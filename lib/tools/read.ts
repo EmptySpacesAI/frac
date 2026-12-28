@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { parseStatementDate, statementDateOrder, type DateOrder } from "@/lib/csvImport";
+import { parseNamedDate, parseStatementDate, statementDateOrder, type DateOrder } from "@/lib/csvImport";
 import { excelSerialDay } from "@/lib/xlsx";
 import { formatUSD } from "@/lib/money";
 import { TOOL_REFERENCE_PREFIX } from "@/lib/ownEntries";
+import { toInputDate } from "@/lib/period";
 import {
   COMES_BACK,
   GIVES_BACK,
@@ -60,8 +61,8 @@ export type Choices = {
   payDay?: string;
 };
 
-export type WordCount<T> = { value: string; rows: number; is: T | null };
-export type LeftOut = { why: string; rows: number; cents: number };
+type WordCount<T> = { value: string; rows: number; is: T | null };
+type LeftOut = { why: string; rows: number; cents: number };
 
 export type ToolFile = {
   ok: true;
@@ -107,7 +108,8 @@ export function toolCents(raw: string): number | null {
   let sign = 1;
   const brackets = v.match(/^(-?)\((.*)\)$/);
   if (brackets) {
-    if (brackets[1]) return null;
+    // Brackets are the minus: one before them or inside them too, "(-5.00)", read as plus five.
+    if (brackets[1] || /-/.test(brackets[2])) return null;
     sign = -1;
     v = brackets[2];
   }
@@ -120,21 +122,14 @@ export function toolCents(raw: string): number | null {
   return whole === 0 ? 0 : sign * whole;
 }
 
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 /** A comma after the date ("12/01/2026, 9:14 AM") ends it, as a space does. */
 const withoutComma = (v: string) => v.trim().replace(/^([\d/-]+),/, "$1");
 
 /** The day in "2026-12-01 09:14:22 -0500", "12/01/2026", "July 30, 2026", "Dec 1, 2026 12:03:04 AM PST", "23-Aug-2026 09:34 PM EDT" or an Excel serial; as the file wrote it, with no time zone worked out. */
 export function toolDay(raw: string, order: DateOrder = "mdy"): Date | null {
+  const named = parseNamedDate(raw);
+  if (named !== undefined) return named;
   const v = raw.trim().replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+/i, "");
-  const named = v.match(/^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?:\D.*)?$/i);
-  const dayFirst = v.match(/^(\d{1,2})[\s-]([a-z]{3,9})\.?,?[\s-](\d{4})(?:\D.*)?$/i);
-  const [month, day, year] = named ? [named[1], named[2], named[3]] : dayFirst ? [dayFirst[2], dayFirst[1], dayFirst[3]] : [];
-  if (month) {
-    const m = MONTHS.indexOf(month.slice(0, 3).toLowerCase());
-    const date = new Date(Date.UTC(Number(year), m, Number(day)));
-    return m >= 0 && date.getUTCMonth() === m ? date : null;
-  }
   return parseStatementDate(withoutComma(v), order) ?? excelSerialDay(v);
 }
 
@@ -161,7 +156,7 @@ export function findHeadings(tool: ToolDef, rows: string[][]): number {
 }
 
 type Row = {
-  /** Its place under the headings, 1 for the first. */
+  /** Its row in the file, counted from 1 as a spreadsheet shows it. */
   n: number;
   day: Date;
   id: string;
@@ -334,8 +329,9 @@ export function openFile(tool: ToolDef, file: string[][], choices: Choices) {
   if (said && said !== "USD") return refuse(`That file is in ${said}. Only US dollar exports can be imported.`);
 
   const body = rows.slice(at + 1);
-  if (body.length === 0) return refuse("That file has headings and no rows under them.");
-  if (body.length > MAX_TOOL_ROWS) {
+  const filledRows = body.filter((r) => filled(r) > 0).length;
+  if (filledRows === 0) return refuse("That file has headings and no rows under them.");
+  if (filledRows > MAX_TOOL_ROWS) {
     return refuse(`That file has more than ${MAX_TOOL_ROWS.toLocaleString("en-US")} rows. Export a shorter period at a time and import each; they can overlap.`);
   }
   const columns = headings.map((heading, i) => ({
@@ -352,7 +348,11 @@ export function openFile(tool: ToolDef, file: string[][], choices: Choices) {
   const twice = roles.filter((r) => r.money).flatMap((r) => mapping[r.role] ?? []).find((c, i, all) => all.indexOf(c) !== i);
   const problems = twice === undefined ? [] : [`${columns[twice].heading} is picked for two things. Each amount can count once.`];
   const cell = (r: string[], role: Role) => (mapping[role] ?? []).map((i) => (r[i] ?? "").trim()).filter(Boolean).join(" ");
-  return { ok: true as const, headings, preset, body, columns, mapping, problems, cell };
+  // A row is named by its place in the file, counted from 1 as a spreadsheet
+  // shows it: counted from under the headings, "row 3" was the file's row 5.
+  // Not for Gusto's journal, whose table is made here from its sections.
+  const rowOf = (i: number) => (rows === file ? at + 2 + i : i + 1);
+  return { ok: true as const, headings, preset, body, columns, mapping, problems, cell, rowOf };
 }
 
 /**
@@ -372,7 +372,7 @@ export const MIXED_DATES = "The dates read day first on some rows and month firs
 export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices = {}): ToolFileResult {
   const opened = openFile(tool, rows, choices);
   if (!opened.ok) return opened;
-  const { headings, preset, body, columns, mapping, cell } = opened;
+  const { headings, preset, body, columns, mapping, cell, rowOf } = opened;
 
   const file: ToolFile = {
     ok: true,
@@ -449,7 +449,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     // A totals line, or a line of the file's own (an opening balance, a footnote): no sale.
     if (/^((grand|report|sub) ?)?totals?:?$/i.test((r.find((c) => c.trim() !== "") ?? "").trim())) return;
     if (blank && !raw) return;
-    const where = `row ${i + 1}${raw ? ` (${raw.slice(0, 24)})` : ""}`;
+    const where = `row ${rowOf(i)}${raw ? ` (${raw.slice(0, 24)})` : ""}`;
     if (outOfLine(r, headings, needed, !!toolDay(raw, order))) return void misread.push(where);
     const type = cell(r, "type");
     const status = cell(r, "status");
@@ -505,11 +505,11 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
       if (back[0] || back[1]) {
         const given = other(r, date) ? toolDay(other(r, date), order) : day;
         if (!given) return void undated.push(`${where}, ${date}`);
-        read.push({ n: i + 1, day: given, id, refundOf: id, type: "Refund", text, is: is ?? "sale", money: { ...none, gross: back[0] || 0, tips: back[1] || 0 } });
+        read.push({ n: rowOf(i), day: given, id, refundOf: id, type: "Refund", text, is: is ?? "sale", money: { ...none, gross: back[0] || 0, tips: back[1] || 0 } });
       }
     }
     // An unanswered type or status is asked about below; until then its rows read as sales.
-    read.push({ n: i + 1, day, id, type, text, is: charged ? "fee" : (is ?? "sale"), money });
+    read.push({ n: rowOf(i), day, id, type, text, is: charged ? "fee" : (is ?? "sale"), money });
   });
 
   file.types = [...tally].map(([value, n]) => ({ value, rows: n, is: typeIs(value) }));
@@ -541,7 +541,7 @@ export function readSalesFile(tool: ToolDef, rows: string[][], choices: Choices 
     file.problems.push(
       `${wrong.length === 1 ? "A row doesn't" : `${wrong.length.toLocaleString("en-US")} rows don't`} add up to the file's own net: ${some(wrong, (r) => {
         const got = parts(r.money, how).net;
-        return `row ${r.n} (${r.day.toISOString().slice(0, 10)}${r.id ? `, ${r.id.slice(0, 24)}` : ""}) comes to ${formatUSD(got)}, the file says ${formatUSD(r.money.net)}`;
+        return `row ${r.n} (${toInputDate(r.day)}${r.id ? `, ${r.id.slice(0, 24)}` : ""}) comes to ${formatUSD(got)}, the file says ${formatUSD(r.money.net)}`;
       })}. A column is missing or picked for the wrong thing.`
     );
   }

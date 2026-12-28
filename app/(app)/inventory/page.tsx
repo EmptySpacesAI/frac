@@ -14,6 +14,7 @@ import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatQuantity } from "@/lib/documentMath";
 import { averageCents, inventoryTie, listItems } from "@/lib/inventory";
 import { formatUSD } from "@/lib/money";
+import { mayEdit } from "@/lib/roles";
 import { single } from "@/lib/searchParams";
 import ItemButton from "./ItemButton";
 
@@ -28,7 +29,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const all = await listItems(db);
   const items = archived ? all : all.filter((i) => !i.isArchived);
   const tie = all.length ? await inventoryTie(db, all) : null;
-  const add = role !== "VIEWER" && <ItemButton workspaceId={workspace.id} />;
+  const add = mayEdit(role) && <ItemButton workspaceId={workspace.id} />;
   // What the cash books have yet to see: stock on bills that aren't paid, or whose payment is filed elsewhere.
   const misfiled = tie ? tie.misfiled.reduce((s, b) => s + b.cents, 0) : 0;
   const unpaid = tie ? tie.accrualCents - tie.cashCents - misfiled : 0;
@@ -109,10 +110,10 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
                 {items.map((i) => (
                   <TableRow key={i.id}>
                     <TableCell className="max-w-40 truncate pl-4 font-medium sm:max-w-64">
-                      <Link href={`/inventory/${i.id}`} className="hover:underline">{i.name}</Link>
+                      <Link href={`/inventory/${i.id}`} title={i.name} className="hover:underline">{i.name}</Link>
                       {i.isArchived && <Badge variant="outline" className="ml-2">Archived</Badge>}
                     </TableCell>
-                    <TableCell className="hidden max-w-40 truncate text-muted-foreground sm:table-cell">{i.sku ?? "—"}</TableCell>
+                    <TableCell title={i.sku ?? undefined} className="hidden max-w-40 truncate text-muted-foreground sm:table-cell">{i.sku ?? "—"}</TableCell>
                     <TableCell className="text-right font-mono">{formatQuantity(i.quantityMilli)}</TableCell>
                     <TableCell className="text-right font-mono">{i.quantityMilli > 0 ? <Money cents={averageCents(i)} /> : <span className="text-muted-foreground">—</span>}</TableCell>
                     <TableCell className="text-right font-mono"><Money cents={i.valueCents} /></TableCell>

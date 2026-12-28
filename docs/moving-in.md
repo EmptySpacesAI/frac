@@ -68,17 +68,35 @@ writes it.
   one with a transaction dated in the future: end the report today. Once it is read, entries are written a
   hundred at a time: if that stops partway (the database, a close), the answer
   says how many landed, and importing the same files again brings in the rest.
-- **Safe to repeat.** Each entry gets a reference made from what it says
-  (`qbo:` and a hash). Importing the same Journal again, or a longer one that
-  overlaps, adds only what is new, and plans accounts only for that: one
-  renamed or archived since its entries came in is not made again.
+- **Safe to repeat, as long as the old books haven't changed.** Each entry
+  gets a reference made from everything it says (`qbo:` and a hash of its
+  date, type, number, name and lines). Importing the same Journal again, a
+  longer one that overlaps, or the same files after an import that stopped
+  partway adds only what is new, and plans accounts only for that: one renamed
+  or archived since its entries came in is not made again.
+- **A ledger that changed since is refused.** An entry corrected in the old
+  books after it was imported (an amount, an account or a customer renamed), or
+  the same report exported with other columns, has another reference and reads
+  as new: imported, it would stand beside the entry it replaced. So when the
+  books hold moved-in entries for the file's days that the file no longer has
+  as they were, and the file has entries of its own to add, nothing is
+  imported and the entries are named
+  (`lib/quickbooks.ts → changedSince`). Reverse the named entries in the
+  Journal here, then import again: the corrected ones come in. A file with
+  nothing new in it is never refused for this, and entries outside the file's
+  first and last day are not looked at.
+- **Long account names.** A name past the chart's 80 characters is shortened,
+  keeping its end. Two that would shorten to the same name are refused by
+  name rather than made one account.
 - **One at a time.** A write holds the company's sync lease, as a statement
   import does: beside a sync or another import it is refused, not run twice.
 - **Closed books stay closed.** A Journal with anything new dated inside a
   closed period is refused. Entries already imported don't count, so a longer
   Journal still adds what comes after the close.
 - **Size.** 20 MB a file and 60,000 lines an import; past that, export a year
-  at a time and import each.
+  at a time and import each. An .iif is read to 400,000 lines and 200 columns
+  a row. An import that outlasts 40 seconds carries on after the dialog is
+  told so, and Activity records how it ended, a refusal included.
 - **Banks connected afterwards.** A SimpleFIN bank linked to an imported
   account, and Mercury on `1070`, carry on from the day after the last imported
   entry on that account, as they do after a statement
@@ -209,3 +227,19 @@ spreadsheet stores them. `lib/xlsx.ts` reads the .xlsx with no dependency.
 `pnpm run verify:quickbooks` holds all of it to fixtures in that layout. If a
 real export is refused, its header row is the thing to add to `JOURNAL_COLUMNS`
 or `ACCOUNT_COLUMNS`.
+
+A workbook with several sheets is read from the first sheet that has the
+report's header row, in the workbook's own order (up to 20 sheets); with none,
+the first sheet is read and refused in the usual words. A workbook kept in the
+1904 date system (an old Excel for Mac setting) is refused, as its date cells
+would read four years early: save it as CSV. Rows are named by the row a
+spreadsheet shows them on, blank rows counted.
+
+## A statement onto a moved-in bank
+
+The moved-in entries on a bank account are its history as the old books had
+it, with no bank row behind them, so nothing says which statement row is which
+of them. A statement imported onto that account therefore leaves out, and
+counts, every row dated on or before the last moved-in entry there that hasn't
+been reversed (`lib/csvImport.ts → movedInThrough`), as a feed connected
+afterwards does. Rows after that day come in.

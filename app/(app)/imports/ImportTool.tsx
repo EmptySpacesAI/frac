@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ChevronsUpDown, CircleAlert, Info } from "lucide-react";
@@ -16,9 +16,10 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
+import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import { formatInputDate } from "@/lib/period";
-import { ACTION_FAILED, runAction } from "@/lib/runAction";
+import { ACTION_FAILED, runAction, toastError } from "@/lib/runAction";
 import { hasPreset, rolesOf, toolOf, TOOLS, TREATMENTS, type Mapping, type Role, type ToolDef, type Treatment } from "@/lib/tools/formats";
 import type { Choices } from "@/lib/tools/read";
 import type { ToolPreview } from "@/lib/tools/write";
@@ -152,7 +153,19 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
   }
 
   async function write() {
-    if (!file || !tool || !preview || !ready) return;
+    if (!file || !tool || !preview || busy === "write") return;
+    // Pressable before it can work, so a press says what is in the way.
+    if (!ready) {
+      return toastError(
+        busy === "check"
+          ? "Still reading the file. Try again in a moment."
+          : !current
+            ? "The file couldn't be read with these choices. See the message above it."
+            : preview.problems.length > 0
+              ? "This can't be imported yet. Fix what is listed above the figures first."
+              : "Nothing new to import: every row of this file is already in the books."
+      );
+    }
     const r = await send(file, tool, picked, true);
     if (!r) return;
     if (!r.ok) {
@@ -184,7 +197,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
               if (t && file) void check(file, t, {}, true);
             }}
           >
-            <SelectTrigger id={`${id}-tool`} className="w-full">
+            <SelectTrigger id={`${id}-tool`} className="w-full" aria-describedby={tool ? `${id}-tool-hint` : undefined}>
               <SelectValue placeholder="Pick a tool" />
             </SelectTrigger>
             <SelectContent>
@@ -201,7 +214,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
             </SelectContent>
           </Select>
           {tool && (
-            <FieldDescription>
+            <FieldDescription id={`${id}-tool-hint`}>
               {tool.where} {hasPreset(tool.id) ? "" : "You pick which column is which."}
             </FieldDescription>
           )}
@@ -214,7 +227,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
             type="file"
             accept=".csv,.tsv,.txt,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             disabled={busy === "write"}
-            aria-describedby={error ? `${id}-error` : undefined}
+            aria-describedby={[error ? `${id}-error` : "", file && !tool ? `${id}-file-hint` : ""].filter(Boolean).join(" ") || undefined}
             onChange={(e) => {
               const f = e.target.files?.[0] ?? null;
               setFile(f);
@@ -223,7 +236,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
               if (f && tool) void check(f, tool, {}, true);
             }}
           />
-          {file && !tool && <FieldDescription>Pick the tool it came from.</FieldDescription>}
+          {file && !tool && <FieldDescription id={`${id}-file-hint`}>Pick the tool it came from.</FieldDescription>}
         </Field>
       </div>
 
@@ -246,11 +259,10 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
               <p className="text-sm">
                 {preview.known ? `This is ${tool.name}’s own export, so its columns are known.` : "Check which column is which."}
               </p>
-              {(preview.known || !openColumns) && (
-                <Button variant="outline" size="sm" aria-expanded={openColumns} onClick={() => setOpenColumns(!openColumns)}>
-                  {openColumns ? "Hide columns" : "Change columns"}
-                </Button>
-              )}
+              {/* Always here: taken away once pressed, it took the focus with it. */}
+              <Button variant="outline" size="sm" aria-expanded={openColumns} onClick={() => setOpenColumns(!openColumns)}>
+                {openColumns ? "Hide columns" : "Change columns"}
+              </Button>
             </div>
             {openColumns && (
               <div className="mt-4 grid gap-x-4 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -275,8 +287,8 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
             {preview.asksPayDay && (
               <Field className="mt-5 w-full sm:w-72">
                 <FieldLabel htmlFor={`${id}-payday`}>Pay date</FieldLabel>
-                <DatePicker id={`${id}-payday`} value={picked.payDay ?? ""} onChange={(payDay) => change({ payDay })} aria-label="Pay date" />
-                <FieldDescription className="text-xs">The file has no column with it, so every row is this one payroll.</FieldDescription>
+                <DatePicker id={`${id}-payday`} value={picked.payDay ?? ""} onChange={(payDay) => change({ payDay })} aria-label="Pay date" aria-describedby={`${id}-payday-hint`} />
+                <FieldDescription id={`${id}-payday-hint`} className="text-xs">The file has no column with it, so every row is this one payroll.</FieldDescription>
               </Field>
             )}
             {preview.asksIncludes && (
@@ -360,7 +372,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
                     <TableBody>
                       {preview.accounts.map((a) => (
                         <TableRow key={a.slot}>
-                          <TableCell className="pl-4 whitespace-normal">
+                          <TableRowHead className="pl-4 whitespace-normal">
                             <span className="mr-2 text-muted-foreground">{a.code}</span>
                             {a.name}
                             {a.isNew && (
@@ -368,7 +380,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
                                 New account
                               </Badge>
                             )}
-                          </TableCell>
+                          </TableRowHead>
                           <TableCell className="text-right">{a.cents > 0 && <Money cents={a.cents} />}</TableCell>
                           <TableCell className="pr-4 text-right">{a.cents < 0 && <Money cents={-a.cents} />}</TableCell>
                         </TableRow>
@@ -410,18 +422,28 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
                 aria-label={into.label}
               />
             </Field>
-            <Button
-              className="ml-auto"
-              onClick={() => void write()}
-              aria-disabled={!ready}
-            >
-              {busy === "write" && <Spinner />}
+            <WriteButton pending={busy === "write"} fallback={() => input.current} onPress={() => void write()}>
               Import {preview.entries > 0 ? count(preview.entries, "entry", "entries") : ""}
-            </Button>
+            </WriteButton>
           </div>
         </>
       )}
     </Card>
+  );
+}
+
+/**
+ * The Import button. A component of its own because a finished import clears
+ * the screen and takes it away: focus then goes to the file field, for the
+ * next file, where it would have dropped to the top of the page.
+ */
+function WriteButton({ pending, fallback, onPress, children }: { pending: boolean; fallback: () => HTMLElement | null; onPress: () => void; children: ReactNode }) {
+  const ref = useFocusFallback(fallback);
+  return (
+    <Button ref={ref} className="ml-auto" onClick={onPress} aria-disabled={pending}>
+      {pending && <Spinner />}
+      {pending ? "Importing…" : children}
+    </Button>
   );
 }
 
@@ -449,7 +471,14 @@ function ColumnPicker({
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button id={id} variant="outline" className={`w-full justify-between font-normal ${shown ? "" : "text-muted-foreground"}`} aria-label={`${label}: ${shown || "not in the file"}`}>
+          <Button
+            id={id}
+            variant="outline"
+            className={`w-full justify-between font-normal ${shown ? "" : "text-muted-foreground"}`}
+            aria-label={`${label}: ${shown || "not in the file"}`}
+            aria-describedby={hint ? `${id}-hint` : undefined}
+            title={shown || undefined}
+          >
             <span className="truncate">{shown || "Not in the file"}</span>
             <ChevronsUpDown className="opacity-50" />
           </Button>
@@ -465,15 +494,20 @@ function ColumnPicker({
               onSelect={(e) => several && e.preventDefault()}
               onCheckedChange={(on) => onChange(on ? (several ? [...picked, i].sort((a, b) => a - b) : [i]) : picked.filter((p) => p !== i))}
             >
-              <span className="min-w-0">
-                <span className="block truncate">{c.heading}</span>
-                {c.sample && <span className="block truncate text-xs text-muted-foreground">{c.sample}</span>}
+              {/* Wrapped, not cut short: two long headings that start alike are told apart by their ends. */}
+              <span className="min-w-0 whitespace-normal">
+                <span className="block break-words">{c.heading}</span>
+                {c.sample && <span className="block break-words text-xs text-muted-foreground">{c.sample}</span>}
               </span>
             </DropdownMenuCheckboxItem>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      {hint && <FieldDescription className="text-xs">{hint}</FieldDescription>}
+      {hint && (
+        <FieldDescription id={`${id}-hint`} className="text-xs">
+          {hint}
+        </FieldDescription>
+      )}
     </Field>
   );
 }
@@ -490,27 +524,41 @@ function Words({
   options: Record<string, string>;
   onChange: (value: string, is: string) => void;
 }) {
+  const id = useId();
   return (
     <section>
-      <h3 className="mb-2 text-sm font-medium">{title}</h3>
+      <h2 className="mb-2 text-sm font-medium">{title}</h2>
       <ul className="divide-y border">
-        {words.map((w) => (
+        {words.map((w, i) => (
           <li key={w.value} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
             <span className="min-w-0 break-words">
               {w.value || "Blank"} <span className="text-muted-foreground">({count(w.rows, "row")})</span>
             </span>
-            <Select value={w.is ?? ""} onValueChange={(v) => onChange(w.value, v)}>
-              <SelectTrigger size="sm" className="w-full sm:w-72" aria-label={`${w.value || "Blank"} is`} aria-invalid={w.is === null || undefined}>
-                <SelectValue placeholder="Pick one" />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(options).map(([k, label]) => (
-                  <SelectItem key={k} value={k}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="w-full sm:w-72">
+              <Select value={w.is ?? ""} onValueChange={(v) => onChange(w.value, v)}>
+                <SelectTrigger
+                  size="sm"
+                  className="w-full"
+                  aria-label={`${w.value || "Blank"} is`}
+                  aria-invalid={w.is === null || undefined}
+                  aria-describedby={w.is === null ? `${id}-${i}-why` : undefined}
+                >
+                  <SelectValue placeholder="Pick one" />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(options).map(([k, label]) => (
+                    <SelectItem key={k} value={k}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {w.is === null && (
+                <p id={`${id}-${i}-why`} className="mt-1 text-xs text-destructive">
+                  Pick what these rows are before importing.
+                </p>
+              )}
+            </div>
           </li>
         ))}
       </ul>

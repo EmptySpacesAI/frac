@@ -23,7 +23,7 @@ type Turn = {
   done: boolean;
 };
 
-// lib/ai/chat.ts → MAX_QUESTION, MAX_HISTORY and MAX_ANSWER; the server checks them.
+// lib/ai/chat.ts → MAX_QUESTION, MAX_HISTORY (twice MAX_TURNS) and MAX_ANSWER; the server checks them.
 const MAX_QUESTION = 2000;
 const MAX_TURNS = 10;
 const MAX_ANSWER = 20_000;
@@ -186,6 +186,12 @@ export default function Chat({ workspaceId }: { workspaceId: string }) {
           className="relative"
           onSubmit={(e) => {
             e.preventDefault();
+            // The button is always pressable: pressed with nothing typed, it says what is missing and goes there.
+            if (!draft.trim()) {
+              announce("Type a question first.");
+              input.current?.focus();
+              return;
+            }
             void ask(draft);
           }}
         >
@@ -225,7 +231,7 @@ export default function Chat({ workspaceId }: { workspaceId: string }) {
               <Square />
             </Button>
           ) : (
-            <Button key="ask" type="submit" size="icon" className="absolute right-2 bottom-2" aria-label="Ask" aria-disabled={!draft.trim()}>
+            <Button key="ask" type="submit" size="icon" className="absolute right-2 bottom-2" aria-label="Ask">
               <ArrowUp />
             </Button>
           )}
@@ -233,9 +239,9 @@ export default function Chat({ workspaceId }: { workspaceId: string }) {
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <p id="chat-note">Claude can get things wrong. Check the page an answer came from.</p>
           {turns.length > 0 && (
-            <button type="button" className="underline underline-offset-4 hover:text-foreground" onClick={startOver}>
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground" onClick={startOver}>
               Start over
-            </button>
+            </Button>
           )}
         </div>
       </div>

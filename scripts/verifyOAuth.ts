@@ -23,7 +23,7 @@ import { systemDb } from "@/lib/db";
 import { addMember, COMPANIES_PER_CREATOR, CompanyLimitReached, createWorkspace, removeMember, setMemberRole, soleOwnerOf } from "@/lib/workspaces";
 import { hashToken, listApiTokens } from "@/lib/apiTokens";
 import { handleMcpRequest } from "@/lib/mcp/http";
-import { consentDecision, isKnownAppScheme, issueCode, parseAuthorizeRequest, redirectUriProblem, registerClient } from "@/lib/oauth";
+import { consentDecision, isKnownAppScheme, issueCode, parseAuthorizeRequest, redirectUriProblem, registerClient, resetRefreshSweep } from "@/lib/oauth";
 import { makeUploadToken, readUploadToken, spendUploadLink, unspendUploadLink } from "@/lib/uploadLinks";
 import * as register from "@/app/api/oauth/register/route";
 import * as token from "@/app/api/oauth/token/route";
@@ -211,6 +211,31 @@ async function main() {
     await systemDb.oAuthCode.updateMany({ where: { usedAt: null, clientId: claude.info!.client_id }, data: { expiresAt: new Date(Date.now() - 1000) } });
     const late = await json(form({ grant_type: "authorization_code", code: expiring, code_verifier: p2.verifier, client_id: claude.info!.client_id }));
     check("an expired code is refused", late.status === 400 && late.body?.error === "invalid_grant");
+
+    // One code, tried every wrong way before the right one: each refusal leaves
+    // it unspent, so the last step shows the rule refused, not a dead code.
+    const mint = async () => new URL(await issueCode(ok.request, { userId: owner.id, workspaceId: ws.id, access: "READ" }, ORIGIN)).searchParams.get("code")!;
+    const mine = { grant_type: "authorization_code", code_verifier: p2.verifier, client_id: claude.info!.client_id, redirect_uri: CLAUDE_REDIRECT };
+    const second = await json(fetchFn(`${ORIGIN}/api/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...new Provider("http://127.0.0.1:33419/callback").clientMetadata, client_name: "[verify] Second" }) }));
+    const guarded = await mint();
+    const byAnother = await json(form({ ...mine, code: guarded, client_id: second.body?.client_id ?? "" }));
+    check("a code is refused to a client it wasn't issued to, verifier and all", !!second.body?.client_id && byAnother.status === 400 && byAnother.body?.error === "invalid_grant", byAnother.body);
+    const elsewhere = await json(form({ ...mine, code: guarded, redirect_uri: "https://claude.ai/api/mcp/other_callback" }));
+    check("…and with a redirect_uri that isn't the one it was issued for", elsewhere.status === 400 && elsewhere.body?.error === "invalid_grant", elsewhere.body);
+    const { code_verifier: _left, ...unproven } = mine;
+    const noVerifier = await json(form({ ...unproven, code: guarded }));
+    check("…and with no code_verifier at all", noVerifier.status === 400 && noVerifier.body?.error === "invalid_request", noVerifier.body);
+    const rightful = await json(form({ ...mine, code: guarded }));
+    check("…none of which spent it: the app it was issued to still redeems it", rightful.status === 200 && !!rightful.body?.access_token, rightful.body);
+    const raced = await mint();
+    const both = await Promise.all([json(form({ ...mine, code: raced })), json(form({ ...mine, code: raced }))]);
+    check(
+      "two redemptions at once: one connection, and the other is told invalid_grant",
+      both.filter((r) => r.status === 200).length === 1 &&
+        both.filter((r) => r.status === 400 && r.body?.error === "invalid_grant").length === 1 &&
+        (await systemDb.apiToken.count({ where: { clientId: claude.info!.client_id } })) <= 1,
+      both.map((r) => [r.status, r.body?.error])
+    );
   }
 
   console.log("\n— access and refresh tokens —");
@@ -262,6 +287,8 @@ async function main() {
   check("the pair kept for a racing retry is sealed to its row (R-M7)", sealed?.lastRefresh?.startsWith("enc:v2:") === true, sealed?.lastRefresh?.slice(0, 7));
   const deep2 = await json(form({ grant_type: "refresh_token", refresh_token: deep1.body.refresh_token, client_id: claude.info!.client_id }));
   await systemDb.apiToken.updateMany({ where: { clientId: claude.info!.client_id }, data: { rotatedAt: new Date(Date.now() - 3 * 60 * 1000) } });
+  // The sweep runs at most once a minute; this is "the next one that sweeps".
+  resetRefreshSweep();
   await json(form({ grant_type: "refresh_token", refresh_token: "rbkr_nothing", client_id: claude.info!.client_id }));
   check("…and cleared by the next token request once its window has passed (R-M7)", (await systemDb.apiToken.count({ where: { clientId: claude.info!.client_id, lastRefresh: { not: null } } })) === 0);
   const twoDeep = await json(form({ grant_type: "refresh_token", refresh_token: deep0.body.refresh_token, client_id: claude.info!.client_id }));
@@ -318,9 +345,9 @@ async function main() {
   await systemDb.oAuthClient.deleteMany({ where: { redirectUris: { has: "https://example.com/rl" } } });
 
   console.log("\n— registrations —");
-  const weekAgo = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+  const pastNinetyDays = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
   await systemDb.apiToken.deleteMany({ where: { clientId: claude.info!.client_id } });
-  await systemDb.oAuthClient.updateMany({ where: { id: { in: [claude.info!.client_id, otherApp.info!.client_id] } }, data: { createdAt: weekAgo } });
+  await systemDb.oAuthClient.updateMany({ where: { id: { in: [claude.info!.client_id, otherApp.info!.client_id] } }, data: { createdAt: pastNinetyDays } });
   await json(fetchFn(`${ORIGIN}/api/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["https://example.com/gc"], token_endpoint_auth_method: "none", client_name: "[verify] Local" }) }));
   check("a registration that never connected is dropped after 90 days", (await systemDb.oAuthClient.count({ where: { id: otherApp.info!.client_id } })) === 0);
   check("…but one that connected, then was disconnected, is kept", (await systemDb.oAuthClient.count({ where: { id: claude.info!.client_id } })) === 1);

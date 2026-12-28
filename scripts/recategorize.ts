@@ -2,7 +2,7 @@
 // re-run the categoriser over every still-uncategorised line. The same thing
 // every sync does at its end; here for support and for trying a vendor-table
 // change against real data.
-//   pnpm tsx scripts/recategorize.ts <slug>
+//   pnpm tsx scripts/recategorize.ts <slug> [--yes]   (--yes: anywhere but a local database)
 import { finishSync, withSyncLock } from "../lib/syncWorkspace";
 import { workspaceFromArgs } from "./lib";
 

@@ -18,7 +18,9 @@ The `Dockerfile` builds both images:
   the seed as the app role (`APP_DATABASE_URL`), and exits. It has pnpm, tsx and
   `scripts/`, which the runner doesn't, so it is also where production's one-off
   commands run — `pnpm workspace …`, the seed, `scripts/rebuild.ts`,
-  `scripts/encryptSecrets.ts` — however the host runs a one-off container.
+  `scripts/encryptSecrets.ts` — however the host runs a one-off container. The two
+  that rewrite a company's books (`rebuild.ts`, `recategorize.ts`) say which database
+  they are pointed at, and anywhere but a local one want `--yes` after the slug.
 
 A deploy is **migrate → seed → roll**: run the new `migrate` image to completion, and
 roll the app onto the new `runner` only if it exited 0. **A failed migration or seed
@@ -35,20 +37,26 @@ backward-compatible ([Schema changes](database.md#schema-changes)).
 | `BOOKS_DATA_KEY` | `openssl rand -base64 32`. Encrypts the bank tokens at rest ([Secrets at rest](database.md#secrets-at-rest)); keep a copy |
 | `DEMO_COMPANY` | `1` for the seed only (the `migrate` image): builds and keeps current the demo company anyone can open at `/demo` ([The demo company](workspaces.md#the-demo-company)). Unset: no demo |
 | `CRON_SECRET` | Bearer token for `POST /api/cron/sync` ([Scheduled sync](#scheduled-sync)) |
+| `OPENAI_APPS_CHALLENGE_TOKEN` | Only while a ChatGPT plugin submission verifies the host ([ChatGPT plugin](chatgpt-plugin.md)); unset otherwise |
 | `ANTHROPIC_API_KEY` | Optional: turns on the AI features ([AI](ai.md)). Without it the app has none and says nothing of them. With it, each company's owner still has to turn AI on in Settings |
 | `AI_MODEL`, `AI_DAILY_CALLS`, `AI_DAILY_TOKENS` | Optional: the model (default `claude-opus-5-5`), and what one company may use in a day (default 200 calls, 500,000 tokens) ([What it costs](ai.md#what-it-costs)) |
+| `AI_USER_DAILY_CALLS`, `AI_USER_DAILY_TOKENS`, `AI_SERVER_DAILY_CALLS`, `AI_SERVER_DAILY_TOKENS` | Optional: what one person may use in a day over all their companies (default 600 calls, 1,500,000 tokens), and what the whole server may (default 10,000 calls, 25,000,000 tokens) ([What it costs](ai.md#what-it-costs)) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Mail the create-account and set-password links; without the key `/login` offers neither. `EMAIL_FROM` must be on the domain verified in Resend — the default is Frac's own |
 | `GOOGLE_CLIENT_ID` / `_SECRET` | The Google button appears only when both keys are set ([Setting up Google](sign-in.md#setting-up-google)) |
 
-`instrumentation.ts` checks them when the server starts, in production against a
-database that isn't local. It **refuses to start** without `BETTER_AUTH_SECRET`
-(otherwise the site loads and every sign-in fails with a 500), with an `APP_BASE_URL`
-that isn't an `https://` origin, with a `BOOKS_DATA_KEY` that isn't 32 bytes, or with
+`instrumentation.ts` checks them when the server starts in production. It **refuses to
+start** without `APP_DATABASE_URL`, or with an `APP_BASE_URL` that isn't an `https://`
+origin (`http://localhost` is allowed against a local database, to try a build) — and,
+against a database that isn't local, without `BETTER_AUTH_SECRET` (otherwise the site
+loads and every sign-in fails with a 500), with a `BOOKS_DATA_KEY` that isn't 32 bytes, or with
 either database URL missing the TLS flags. It warns and carries on without
 `BOOKS_DATA_KEY` (no bank credential can be saved until it's back), without
 `RESEND_API_KEY`, or without a `connection_limit`. So a misconfigured release never
 turns healthy, and a deploy that checks which release is serving fails rather than
-serves it. `DEV_AUTH_BYPASS` can't be on in production
+serves it. The hosted deploy's last step is that check (the smoke test in
+`.github/workflows/deploy.yml`); the roll has completed by then, so when it fails the
+workflow puts the previous task definition back before it goes red. The migrations
+stay, which is what backward-compatible is for. `DEV_AUTH_BYPASS` can't be on in production
 ([Signing in locally](development.md#signing-in-locally)). A new `process.env.X` in `lib/` has to
 reach production's environment too; a running container keeps the values it started
 with.
@@ -74,7 +82,8 @@ What the hosted instance taught, and holds for any host:
   port from the load balancer alone; a CDN put in front needs its ranges added there.
 - **`APP_BASE_URL` is load-bearing.** Better Auth builds the OAuth redirect URIs from
   it, and Google refuses one that isn't registered. `BRAND.url`'s fallback in
-  `lib/brand.ts` must match it: the prerendered robots.txt and sitemap say that one.
+  `lib/brand.ts` must match it: the prerendered pages' metadata (the social card's
+address, `metadataBase` in `app/layout.tsx`) says that one.
 
 ## The database's CA
 
@@ -87,7 +96,7 @@ own CA there: change that stage.
 
 ## Scheduled sync
 
-`POST /api/cron/sync` polls Brex + Ramp + Mercury + Meow + Wise for every workspace so the ledger stays
+`POST /api/cron/sync` polls Brex + Ramp + Mercury + Meow + Wise + SimpleFIN for every workspace so the ledger stays
 current without anyone pressing **Sync all** in Integrations. It answers `202` at once
 and syncs in the background, two workspaces at a time, skipping those with no bank
 connected and nothing to book by its date ([recurring entries](bookkeeping.md#recurring-entries), depreciation), nobody left in them, or nobody signed in and no assistant calling for 90
@@ -101,7 +110,8 @@ don't overlap on one company — unless a sync stalls past 15 minutes without re
 when the next one may take the lease over it. Each bank's credentials are read again,
 under the lease, just before that bank syncs, so one disconnected while an earlier
 bank synced is skipped. It is protected by a shared bearer token, `CRON_SECRET`
-(`verify:sync` checks the refusals: no secret configured, no header, a wrong token).
+(`verify:sync` checks the refusals — no secret configured, no header, a wrong token —
+and that the right one is let through).
 
 Something outside the app has to call it; the hosted instance does at 00:00 and 12:00
 UTC:

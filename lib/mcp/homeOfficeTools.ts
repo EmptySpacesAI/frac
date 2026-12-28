@@ -111,8 +111,15 @@ export function registerHomeOfficeTools(tool: Registrar, { db }: McpContext) {
           there?.id
         )
       );
-      const figure = (await homeOfficeDeduction(db, a.year)).offices.find((o) => o.office.id === saved.id)?.figure;
-      return { year: a.year, deduction: usd(figure?.deductionCents ?? 0), carried_to_a_later_year: usd(figure?.carriedOutCents ?? 0), replaced: !!there };
+      // It is saved by now. A failure working out the figure must not say it
+      // isn't: get_home_office has the figure.
+      try {
+        const figure = (await homeOfficeDeduction(db, a.year)).offices.find((o) => o.office.id === saved.id)?.figure;
+        return { year: a.year, deduction: usd(figure?.deductionCents ?? 0), carried_to_a_later_year: usd(figure?.carriedOutCents ?? 0), replaced: !!there };
+      } catch (e) {
+        console.error("[mcp] set_home_office: working out the deduction:", e);
+        return { year: a.year, saved: true, replaced: !!there, note: "Saved. The deduction couldn't be worked out just now: get_home_office has it." };
+      }
     }
   );
 }

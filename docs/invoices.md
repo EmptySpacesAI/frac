@@ -37,7 +37,9 @@ full and nothing is booked. Remove the import, and the invoice owes the fee agai
 account Frac doesn't see. It is the one thing on an invoice that does write to the books,
 because nothing else will: a transaction filed to what was sold, tax apart. It is refused
 into a connected bank, whose own deposit will arrive. Taking such a payment off deletes
-its transaction too.
+its transaction too. Pressed again after an answer that never came, it is sent under the
+name it first went under, so the payment is booked once; if you change it in between, the
+page is read again first, so you can see whether the first one landed.
 
 ## Numbers, changes and closed books
 
@@ -47,6 +49,10 @@ note, a payment link, sales tax). An issued invoice can be corrected, but not be
 has been paid, and it can't be deleted: **Void** it, and it keeps its number. One with
 payments that still count has to have them taken off first. It keeps the customer's name
 and address as they were when it was issued, even if the customer is changed later.
+
+Saving an invoice somebody else changed while you had it open is refused: reload, and
+change it from what it says now. A quantity takes a point for its decimals (`2.5`); a
+comma only groups thousands, so `2,5` is refused, not read as twenty-five.
 
 Once the books are closed through a day, invoices dated on or before it can't be issued
 or changed, and payments in it can't be added or taken off. An invoice from a closed year
@@ -85,7 +91,8 @@ spam or phishing (`lib/invoiceEmail.ts`):
   note, a line or the payment link.
 - It names the sender by the address they signed in with, the one thing about them that
   is checked, and replies go there.
-- Its one link is the invoice's own page.
+- Its one link is the invoice's own page. One is made only if the email is going out, and
+  taken back if the send fails: an email refused by a limit leaves no link behind.
 - 25 a day for a company (UTC's day, kept in the database), 40 for a person, 3 to any one address,
   200 an hour for the whole server.
 

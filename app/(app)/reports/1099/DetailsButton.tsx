@@ -5,6 +5,17 @@ import { CircleAlert } from "lucide-react";
 import { toast } from "sonner";
 import Money from "@/components/Money";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -25,7 +36,6 @@ type Props = {
   /** The button's words, and who it is for when read on its own. */
   label: string;
   about: string;
-  primary?: boolean;
 } & ({ who: "company"; companyName: string } | { who: "contractor"; payee: string; choices: PayeeChoice[] });
 
 const NOTHING: PartyFields = {
@@ -51,7 +61,7 @@ export default function DetailsButton(props: Props) {
   return (
     <Dialog open={open} onOpenChange={(o) => !pending && setOpen(o)}>
       <DialogTrigger asChild>
-        <Button variant={props.primary ? "default" : "outline"} size="sm">
+        <Button variant="outline" size="sm">
           {props.label}
           <span className="sr-only">: {props.about}</span>
         </Button>
@@ -80,7 +90,6 @@ function DetailsForm(props: Props & { pending: boolean; start: (fn: () => Promis
   const [theirs, setTheirs] = useState<string[]>(() => (company ? [] : (party?.payeeKeys ?? [props.payee])));
   const [tried, setTried] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [removing, setRemoving] = useState(false);
 
   const problems = tried ? partyProblems(v) : {};
   const set = <K extends PartyField>(k: K, value: PartyFields[K]) => setV((was) => ({ ...was, [k]: value }));
@@ -211,7 +220,12 @@ function DetailsForm(props: Props & { pending: boolean; start: (fn: () => Promis
           <Field data-invalid={problems.tinType ? true : undefined}>
             <FieldLabel htmlFor={`${id}-tinType`}>Kind of number</FieldLabel>
             <Select value={v.tinType ?? ""} onValueChange={(x) => set("tinType", x as TinType)} disabled={pending}>
-              <SelectTrigger id={`${id}-tinType`} className="w-full">
+              <SelectTrigger
+                id={`${id}-tinType`}
+                className="w-full"
+                aria-invalid={problems.tinType ? true : undefined}
+                aria-describedby={problems.tinType ? `${id}-tinType-said` : undefined}
+              >
                 <SelectValue placeholder="Choose…" />
               </SelectTrigger>
               <SelectContent>
@@ -222,7 +236,7 @@ function DetailsForm(props: Props & { pending: boolean; start: (fn: () => Promis
                 ))}
               </SelectContent>
             </Select>
-            {problems.tinType && <FieldError>{problems.tinType}</FieldError>}
+            {problems.tinType && <FieldError id={`${id}-tinType-said`}>{problems.tinType}</FieldError>}
           </Field>
           {input("tin", "Taxpayer number", {
             inputMode: "numeric",
@@ -241,7 +255,12 @@ function DetailsForm(props: Props & { pending: boolean; start: (fn: () => Promis
           <Field data-invalid={problems.state ? true : undefined}>
             <FieldLabel htmlFor={`${id}-state`}>State</FieldLabel>
             <Select value={v.state} onValueChange={(x) => set("state", x)} disabled={pending}>
-              <SelectTrigger id={`${id}-state`} className="w-full">
+              <SelectTrigger
+                id={`${id}-state`}
+                className="w-full"
+                aria-invalid={problems.state ? true : undefined}
+                aria-describedby={problems.state ? `${id}-state-said` : undefined}
+              >
                 <SelectValue placeholder="—" />
               </SelectTrigger>
               <SelectContent>
@@ -252,6 +271,7 @@ function DetailsForm(props: Props & { pending: boolean; start: (fn: () => Promis
                 ))}
               </SelectContent>
             </Select>
+            {problems.state && <FieldError id={`${id}-state-said`}>{problems.state}</FieldError>}
           </Field>
           {input("zip", "ZIP code", { inputMode: "numeric", maxLength: 10 })}
         </div>
@@ -289,9 +309,28 @@ function DetailsForm(props: Props & { pending: boolean; start: (fn: () => Promis
 
       <DialogFooter className="sm:justify-between">
         {!company && party ? (
-          <Button type="button" variant={removing ? "destructive" : "ghost"} aria-disabled={pending} onClick={() => (removing ? remove() : setRemoving(true))}>
-            {removing ? "Really remove them" : "Remove details"}
-          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button type="button" variant="ghost" aria-disabled={pending} onClick={(e) => pending && e.preventDefault()}>
+                Remove details
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Remove the details for {props.payee}?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Their name, address and taxpayer number are deleted, and the number can&rsquo;t be brought back. Their payments stay in the
+                  books and on this list.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Keep them</AlertDialogCancel>
+                <AlertDialogAction variant="destructive" onClick={remove}>
+                  Remove details
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         ) : (
           <span className="hidden sm:block" />
         )}

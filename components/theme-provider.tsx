@@ -24,7 +24,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
 // The browser's bar follows the theme picked in the app, not only the
 // device's: the layout's theme-color tags key off prefers-color-scheme, so
-// Dark on a light phone kept a Paper bar over an Ink page (R-L87). Each tag's
+// Dark on a light phone kept a light bar over a dark page (R-L87). Each tag's
 // colour is the one its media query names; the picked theme's is set on all.
 function ThemeColor() {
   const { resolvedTheme } = useTheme();

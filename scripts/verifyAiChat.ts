@@ -18,7 +18,7 @@ const wrong = (events: ChatEvent[]) => events.flatMap((e) => (e.type === "error"
 const links = (events: ChatEvent[]) => events.flatMap((e) => (e.type === "source" ? [e.source.href] : []));
 
 /** The tool results a request carries, newest last. */
-export function resultsIn(body: Body): Array<{ text: string; error: boolean }> {
+function resultsIn(body: Body): Array<{ text: string; error: boolean }> {
   return body.messages.flatMap((m) =>
     typeof m.content === "string" ? [] : m.content.filter((b) => b.type === "tool_result").map((b) => ({ text: String(b.content), error: b.is_error === true }))
   );

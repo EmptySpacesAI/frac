@@ -7,6 +7,7 @@ import { requireEditor } from "@/lib/auth/workspace";
 import { reclassifyLine, recategorizeLine, undoRecategorization, type RecategorizeUndo } from "@/lib/journalEdits";
 import { mergeManualIntoFeed } from "@/lib/duplicates";
 import { MAX_LABELLED_AT_ONCE, setLabels } from "@/lib/labels";
+import { withinTime } from "@/lib/timeBudget";
 
 const Input = z.object({
   lineId: z.string().min(1),
@@ -63,17 +64,20 @@ export async function undoRecategorize(raw: unknown): Promise<{ ok: true; restor
   const parsed = Undo.safeParse(raw);
   if (!parsed.success) return { ok: false, error: "Nothing to undo." };
   const r = await undoRecategorization(db, parsed.data);
-  if (r.ok) revalidateBooks();
-  if (r.ok) await noteWeb(ws.ctx, "Undid a categorisation", `${await lineLabel(db, parsed.data.lineId)}, ${r.restored} lines back`);
+  // Nothing moved (someone has re-picked since): nothing to redraw or to note.
+  if (r.ok && r.restored > 0) {
+    revalidateBooks();
+    await noteWeb(ws.ctx, "Undid a categorisation", `${await lineLabel(db, parsed.data.lineId)}, ${r.restored} lines back`);
+  }
   return r;
 }
 
 const Many = z.object({ lineIds: z.array(z.string().min(1)).min(1).max(500), accountId: z.string().min(1) });
 
-// What one request may spend on a bulk pick, well inside the load balancer's
-// 60 s: each distinct payee is a rule and a sweep of every uncategorised line,
-// and a request cut off there still commits while the browser shows "Check
-// your connection" over a page never revalidated (R-M42).
+// What one request may spend on a bulk pick or on undoing one, well inside
+// the load balancer's 60 s: each distinct payee is a rule and a sweep of every
+// uncategorised line, and a request cut off there still commits while the
+// browser shows "Check your connection" over a page never revalidated (R-M42).
 const BULK_BUDGET_MS = 40_000;
 
 /**
@@ -95,36 +99,36 @@ export async function recategorizeMany(
   const parsed = Many.safeParse(raw);
   if (!parsed.success) return { ok: false, error: "Pick some transactions and a category." };
   const { lineIds, accountId } = parsed.data;
-  const deadline = Date.now() + BULK_BUDGET_MS;
   let moved = 0;
   let alsoMoved = 0;
   const refused: string[] = [];
   const undo: RecategorizeUndo[] = [];
-  let i = 0;
-  for (; i < lineIds.length && Date.now() < deadline; i++) {
-    const r = await recategorizeLine(db, lineIds[i], accountId);
+  const left = await withinTime(lineIds, BULK_BUDGET_MS, async (lineId) => {
+    const r = await recategorizeLine(db, lineId, accountId);
     if (!r.ok) {
       refused.push(r.error);
-      continue;
+      return;
     }
-    if (r.from === accountId) continue;
+    if (r.from === accountId) return;
     moved++;
     alsoMoved += r.siblingsFixed;
     // A move that learned nothing is still one line to put back.
-    if (r.from) undo.push({ lineId: lineIds[i], from: r.from, to: accountId, swept: r.undo?.swept ?? [], rule: r.undo?.rule ?? null });
-  }
+    if (r.from) undo.push({ lineId, from: r.from, to: accountId, swept: r.undo?.swept ?? [], rule: r.undo?.rule ?? null });
+  });
   if (moved > 0) revalidateBooks();
   if (moved > 0) await noteWeb(ws.ctx, "Categorised", `${moved} at once → ${await accountLabel(db, accountId)}${alsoMoved ? `, and ${alsoMoved} more like them` : ""}`);
-  return { ok: true, moved, alsoMoved, refused: [...new Set(refused)], left: lineIds.slice(i), undo };
+  return { ok: true, moved, alsoMoved, refused: [...new Set(refused)], left, undo };
 }
 
 /**
  * The Undo on a bulk pick's toast (R-M41): each line's own undo, latest
- * first, so a rule two lines both touched ends where it began.
+ * first, so a rule two lines both touched ends where it began. It keeps to the
+ * same time as the pick did: what it didn't reach comes back in `left`, in the
+ * order it was sent, for the toast to send again.
  */
 export async function undoRecategorizeMany(
   raw: unknown
-): Promise<{ ok: true; restored: number; refused: string[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; restored: number; refused: string[]; left: RecategorizeUndo[] } | { ok: false; error: string }> {
   const ws = await requireEditor();
   if (!ws.ok) return ws;
   const { db } = ws.ctx;
@@ -132,14 +136,17 @@ export async function undoRecategorizeMany(
   if (!parsed.success) return { ok: false, error: "Nothing to undo." };
   let restored = 0;
   const refused: string[] = [];
-  for (const u of [...parsed.data].reverse()) {
+  const latestFirst = [...parsed.data].reverse();
+  const unreached = await withinTime(latestFirst, BULK_BUDGET_MS, async (u) => {
     const r = await undoRecategorization(db, u);
     if (r.ok) restored += r.restored;
     else refused.push(r.error);
-  }
+  });
   if (restored > 0) revalidateBooks();
-  if (restored > 0) await noteWeb(ws.ctx, "Undid a categorisation", `${parsed.data.length} picked at once, ${restored} lines back`);
-  return { ok: true, restored, refused: [...new Set(refused)] };
+  if (restored > 0) {
+    await noteWeb(ws.ctx, "Undid a categorisation", `${parsed.data.length - unreached.length} picked at once, ${restored} lines back`);
+  }
+  return { ok: true, restored, refused: [...new Set(refused)], left: unreached.reverse() };
 }
 
 const Labels = z.object({

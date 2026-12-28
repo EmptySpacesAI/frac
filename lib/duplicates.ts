@@ -10,6 +10,7 @@ import { moveLabels } from "@/lib/labels";
 import { movePayments } from "@/lib/settlements";
 import { moveTick, transactionItem } from "@/lib/statements";
 import { Refused, fail } from "@/lib/result";
+import { DAY_MS } from "@/lib/period";
 
 // A transaction someone added by hand before the bank was connected — or on a
 // bank whose feed imports it later — is booked twice once the feed arrives
@@ -21,7 +22,6 @@ import { Refused, fail } from "@/lib/result";
 // feed transaction has no other hand-added candidate either.
 
 const WINDOW_DAYS = 3;
-const DAY_MS = 86_400_000;
 
 const SELECT = {
   id: true,
@@ -140,7 +140,10 @@ export async function mergeManualIntoFeed(
   manualId: string
 ): Promise<{ ok: true; feedId: string } | { ok: false; error: string }> {
   try {
-    const feedId = (await manualTwins(db)).get(manualId);
+    // Around the row's own day, which gives its pair exactly as the whole
+    // books would (manualTwins), without reading every hand-added row ever.
+    const row = await db.transaction.findUnique({ where: { id: manualId }, select: { date: true } });
+    const feedId = row ? (await manualTwins(db, { from: row.date, to: row.date })).get(manualId) : undefined;
     if (!feedId) return { ok: false, error: "That transaction no longer has a twin from the bank." };
     await db.$tx(async (tx) => {
       await lockForEdit(tx, { transactionIds: [manualId, feedId] });

@@ -8,15 +8,16 @@
 // paydown (C2). The fixtures are the shapes the feeds return; the properties
 // are the ones double-entry cares about: which bank, which side, which
 // category, and that each entry balances.
-import { cardLinesFor, cashLinesFor, pendingCardLinesFor, type BrexCtx } from "@/lib/sync";
-import { isBrexPaydown, meowAmountCents, meowLinesFor, syncMeow, type MeowCtx } from "@/lib/syncMeow";
+import { cardLinesFor, cashLinesFor, credentialChanged, pendingCardLinesFor, type BrexCtx } from "@/lib/sync";
+import { noConnection } from "@/lib/feedBooking";
+import { isBrexPaydown, meowAmountCents, meowDollarAccounts, meowLinesFor, syncMeow, type MeowCtx } from "@/lib/syncMeow";
 import { directionOf } from "@/lib/feedSigns";
 import { pickBankLine } from "@/lib/accounts";
-import { pullSince, syncAllProviders, syncProblem, syncProvider, wiseCursor, wiseSeenAt, withinBudget } from "@/lib/syncWorkspace";
+import { meowSince, pullSince, simplefinRests, syncAllProviders, syncProblem, syncProvider, wiseCursor, wiseSeenAt, withinBudget } from "@/lib/syncWorkspace";
 import { POST as cronSync } from "@/app/api/cron/sync/route";
 import type { WorkspaceDb } from "@/lib/db";
 import type { WorkspaceSettingsRow } from "@/lib/settings";
-import { counterpartRange } from "@/lib/transfers";
+import { counterpartRange, pairKey } from "@/lib/transfers";
 import { bankDay, calendarDay, formatInputDate, parseInputDate, formatDate, toInputDate, zonedNow } from "@/lib/period";
 import { meowDateOf } from "@/lib/syncMeow";
 import { makeCategorizer } from "@/lib/categorize";
@@ -24,11 +25,13 @@ import { brex as brexClient, brexPostedAtStart, type BrexCardTxn, type BrexCashT
 import { meow as meowClient, type MeowDepositTxn } from "@/lib/meow";
 import { Prisma } from "@prisma/client";
 import { isTransientError } from "@/lib/errors";
-import { fetchJson, HttpError } from "@/lib/http";
+import { fetchJson, HttpError, walkPages } from "@/lib/http";
 import { wise } from "@/lib/wise";
 import { mercury as mercuryClient } from "@/lib/mercury";
 import { mintToken } from "@/lib/ramp";
 import { safeNextPath } from "@/lib/auth/constants";
+import { withoutEntities } from "@/lib/switchPath";
+import { withinTime } from "@/lib/timeBudget";
 import { mayEmail } from "@/lib/auth/email";
 import { InvalidJournalLineError } from "@/lib/journal";
 import { BUSY_MESSAGE, Refused, UNEXPECTED_MESSAGE, fail as failOf } from "@/lib/result";
@@ -373,6 +376,24 @@ const now = new Date("2026-06-15T00:00:00Z");
 check("a first sync pulls everything", pullSince(null, now) === undefined);
 check("a routine sync reaches 14 days behind the last one", pullSince(new Date("2026-06-14T00:00:00Z"), now)?.toISOString() === "2026-05-31T00:00:00.000Z");
 check("a sync after a long gap pulls everything again", pullSince(new Date("2026-01-01T00:00:00Z"), now) === undefined);
+{
+  // Meow's "everything" is its last 365 days, so a longer gap starts from the cursor instead.
+  const at = new Date("2026-06-15T00:00:00Z");
+  const routine = new Date("2026-06-01T00:00:00Z");
+  check("Meow: a first sync and a routine one start where they always did", meowSince(null, at) === undefined && meowSince(routine, at)?.getTime() === pullSince(routine, at, 45)?.getTime());
+  const fourMonths = meowSince(new Date("2026-02-01T00:00:00Z"), at);
+  check("Meow: after a gap under a year the pull still reaches a year back", fourMonths?.toISOString() === "2025-06-15T00:00:00.000Z", String(fourMonths?.toISOString()));
+  const fourteenMonths = meowSince(new Date("2025-04-15T00:00:00Z"), at);
+  check("Meow: after fourteen months it starts behind the cursor, not a year back, so the months between aren't lost", fourteenMonths?.toISOString() === "2025-03-01T00:00:00.000Z", String(fourteenMonths?.toISOString()));
+}
+{
+  const at = new Date("2026-06-15T12:00:00Z");
+  const ago = (min: number) => new Date(at.getTime() - min * 60_000);
+  const hour = 60 * 60_000;
+  check("SimpleFIN rests within the hour of a clean sync", simplefinRests({ simplefinLastSyncAt: ago(20), simplefinLastAttemptAt: ago(20) }, at, hour));
+  check("…and within the hour of an attempt that wasn't clean, so a bank stuck on an error isn't asked about on every press", simplefinRests({ simplefinLastSyncAt: ago(3 * 24 * 60), simplefinLastAttemptAt: ago(20) }, at, hour));
+  check("…but not after it, nor when an account was just linked (both times cleared)", !simplefinRests({ simplefinLastSyncAt: ago(90), simplefinLastAttemptAt: ago(61) }, at, hour) && !simplefinRests({ simplefinLastSyncAt: null, simplefinLastAttemptAt: null }, at, hour));
+}
 // Brex 400s on a bare date and on a Z suffix (live probe, 2026-09-30).
 check("Brex's posted_at_start is a zoneless date-time at the start of the UTC day", brexPostedAtStart(new Date("2026-09-16T18:45:12.345Z")) === "2026-09-16T00:00:00");
 check("…never a bare date, never with a zone", !/Z$|[+-]\d\d:\d\d$/.test(brexPostedAtStart(now)) && brexPostedAtStart(now).includes("T"));
@@ -429,12 +450,63 @@ console.error = quiet;
   check("a sync past its budget answers 'still going' and carries on (S21)", !budget.done && (await slowWork) === 1);
   check("one inside it answers with its result", (await withinBudget(Promise.resolve(7), 1000)).done);
 
+  // A bulk pick and its undo stop themselves inside the load balancer's time
+  // and hand back what they didn't reach, in order.
+  let clock = 0;
+  const reached: number[] = [];
+  const unreached = await withinTime([1, 2, 3, 4, 5], 25, async (n) => {
+    reached.push(n);
+    clock += 10;
+  }, () => clock);
+  check(
+    "a long list stops when its time is up and hands back the rest in order",
+    reached.join() === "1,2,3" && unreached.join() === "4,5",
+    `reached ${reached.join()}, left ${unreached.join()}`
+  );
+  const slowFirst: number[] = [];
+  const afterSlow = await withinTime([1, 2], 5, async (n) => {
+    slowFirst.push(n);
+    clock += 100;
+  }, () => clock);
+  check("its first item runs whatever the time, so a repeat always gets somewhere", slowFirst.join() === "1" && afterSlow.join() === "2");
+  check("a list inside its time leaves nothing", (await withinTime([1, 2, 3], 1000, async () => {})).length === 0);
+
   // Where sign-in may send you: in-app paths only, whatever the spelling.
   const hostile = ["//evil.com", "/\\evil.com", "/.//evil.com", "/x/..//evil.com", "https://evil.com", "/\t/evil.com"];
   check(
     "safeNextPath keeps a path in the app, and refuses every way back out to another host (re-sweep #3)",
     safeNextPath("/transactions?status=review") === "/transactions?status=review" && hostile.every((h) => safeNextPath(h) === "/"),
     hostile.map((h) => `${JSON.stringify(h)} → ${safeNextPath(h)}`).join(", ")
+  );
+
+  // Where a company switch lands: a page named by a row's id is the other
+  // company's not-found, so it falls back to its section; the sections' own
+  // fixed pages and the filters stay.
+  const switched: Array<[string, string]> = [
+    ["/accounts/abc?period=ytd", "/accounts?period=ytd"],
+    ["/loans/abc", "/loans"],
+    ["/assets/abc", "/assets"],
+    ["/reconcile/abc", "/reconcile"],
+    ["/invoices/abc", "/invoices"],
+    ["/invoices/abc/edit", "/invoices"],
+    ["/bills/abc", "/bills"],
+    ["/bills/abc/edit", "/bills"],
+    ["/inventory/abc", "/inventory"],
+    ["/receipts/abc", "/receipts"],
+    ["/invoices/new", "/invoices/new"],
+    ["/invoices/owed", "/invoices/owed"],
+    ["/invoices/customers", "/invoices/customers"],
+    ["/bills/new", "/bills/new"],
+    ["/bills/owed", "/bills/owed"],
+    ["/reports/budget/edit", "/reports/budget/edit"],
+    ["/transactions?account=abc&status=review&page=3", "/transactions?status=review"],
+    ["/", "/"],
+  ];
+  const strayed = switched.filter(([from, to]) => withoutEntities(from) !== to);
+  check(
+    "switching company drops what names a row of the first one, on every section with row pages, and keeps the fixed pages",
+    strayed.length === 0,
+    strayed.map(([from, to]) => `${from} → ${withoutEntities(from)}, wanted ${to}`).join("; ")
   );
 
   // One asker can't spend everyone's hour of sign-in emails (verify:auth
@@ -568,7 +640,7 @@ console.error = quiet;
     const probed: string[] = [];
     globalThis.fetch = async (input) => {
       const url = new URL(String(input));
-      if (url.pathname.endsWith("/multi-currency-account")) return Response.json({ id: 51846092 });
+      if (url.pathname.endsWith("/multi-currency-account")) return Response.json({ id: 20000002 });
       if (url.pathname.endsWith("/available-currencies")) return Response.json(currencies);
       const currency = url.searchParams.get("currency")!;
       probed.push(currency);
@@ -580,9 +652,9 @@ console.error = quiet;
     wiseRoutes(["USD", "EUR", "JPY"], async (c) => {
       if (c === "USD") return new Promise((r) => setTimeout(() => r(statementFor(102938475, 48.3, "USD")), 20));
       if (c === "EUR") return statementFor(102938476, 0, "EUR");
-      return Response.json({ message: "JPY balance not found for profile 40217735", errorCode: "request.invalid.balance_id" }, { status: 422 });
+      return Response.json({ message: "JPY balance not found for profile 10000001", errorCode: "request.invalid.balance_id" }, { status: 422 });
     });
-    const found = await wise.findBalances("t", 40217735);
+    const found = await wise.findBalances("t", 10000001);
     check(
       "each held currency's balance ID and amount come from its statement; one not held is skipped; Wise's order, not the answers'",
       JSON.stringify(found) ===
@@ -596,7 +668,7 @@ console.error = quiet;
     const askedAbout = wiseRoutes(["USD"], async (c) =>
       c === "XAF" ? statementFor(155500001, 3.5, "XAF") : Response.json({ errorCode: "request.invalid.balance_id" }, { status: 422 })
     );
-    const withHeld = await wise.findBalances("t", 40217735, new Date(), ["xaf", "USD"]);
+    const withHeld = await wise.findBalances("t", 10000001, new Date(), ["xaf", "USD"]);
     check(
       "a currency the books hold but Wise no longer offers is still looked for, once",
       askedAbout.join() === "USD,XAF" && withHeld?.length === 1 && withHeld[0].id === 155500001,
@@ -736,6 +808,51 @@ console.error = quiet;
     }
   }
 
+  console.log("\n— one page walk for every bank —");
+  {
+    const Row = { safeParse: (raw: unknown) => (typeof raw === "number" ? { success: true as const, data: raw } : { success: false as const, error: { issues: [{ message: "not a number" }] } }) };
+    const pages = (list: Array<{ rows: unknown[]; next: string | null; unreadableNext?: boolean }>) => {
+      let i = 0;
+      return async () => list[Math.min(i++, list.length - 1)];
+    };
+    const whole = await walkPages<number>(pages([{ rows: [1, 2], next: "a" }, { rows: [3, { id: "x9" }], next: null }]), Row);
+    check("it follows the cursor to the end, and a row that doesn't parse is named and left out", whole.items.join() === "1,2,3" && !whole.truncated && whole.rejected.length === 1 && /row x9: not a number/.test(whole.rejected[0]), JSON.stringify(whole));
+    const unread = await walkPages<number>(pages([{ rows: [1], next: null, unreadableNext: true }, { rows: [2], next: null }]), Row);
+    check("a next page whose cursor can't be read is truncated, not the end of the list", unread.truncated && unread.items.join() === "1", JSON.stringify(unread));
+    const looped = await walkPages<number>(pages([{ rows: [1], next: "a" }, { rows: [2], next: "a" }]), Row);
+    check("a cursor already followed stops the walk as truncated", looped.truncated && looped.items.join() === "1,2", JSON.stringify(looped));
+    const capped = await walkPages<number>(pages([{ rows: [1, 2], next: "a" }, { rows: [3, 4], next: "b" }, { rows: [5], next: "c" }]), Row, { cap: 3 });
+    check("so does the row cap", capped.truncated && capped.items.length === 4, JSON.stringify(capped));
+    let asked = 0;
+    const empty = await walkPages<number>(async () => ({ rows: [], next: `c${++asked}` }), Row, { pageCap: 7 });
+    check("…and the page cap, for empty pages that each name a new cursor", empty.truncated && asked === 7, String(asked));
+  }
+
+  console.log("\n— a credential replaced while a sync ran —");
+  {
+    const res = { errors: [] as string[], fetchedThrough: new Date() as Date | null };
+    check("still the saved one: the sync books", !(await credentialChanged({ current: async () => true }, res, "Brex token")) && res.errors.length === 0 && res.fetchedThrough !== null);
+    check("no check given (a script's own sync): it books", !(await credentialChanged({}, res, "Brex token")));
+    check("replaced or removed: nothing books, it is said, and the cursor is held", (await credentialChanged({ current: async () => false }, res, "Brex token")) && /Brex token changed while this sync ran/.test(res.errors[0] ?? "") && res.fetchedThrough === null, JSON.stringify(res));
+    const unreadable = { errors: [] as string[], fetchedThrough: new Date() as Date | null };
+    check("a check that can't be read counts as changed", await credentialChanged({ current: async () => { throw new Error("no database"); } }, unreadable, "Meow key"));
+
+    const sorted = meowDollarAccounts([{ accountId: "a1", nickname: "Ops" }, { accountId: "a2", nickname: "Paris", currency: { currencyCode: "eur" } }]);
+    check("a Meow account that isn't in US dollars is said and left out, not booked one for one", sorted.dollars.length === 1 && sorted.dollars[0].accountId === "a1" && /Paris is in EUR, not US dollars/.test(sorted.notes[0] ?? ""), JSON.stringify(sorted));
+    check("…while a currency in a form nobody has seen from Meow books as it always has", meowDollarAccounts([{ accountId: "a3", currency: { currencyCode: "US Dollar" } }]).dollars.length === 1);
+  }
+
+  console.log("\n— a chunk that found no connection isn't tried again row by row —");
+  {
+    const known = (code: string, message = "x") => new Prisma.PrismaClientKnownRequestError(message, { code, clientVersion: "test" });
+    check("the pool gave no connection in time", noConnection(known("P2024")) && noConnection(known("P2028", "Transaction API error: Unable to start a transaction in the given time.")));
+    check("the server can't be reached", noConnection(known("P1001")) && noConnection(new Prisma.PrismaClientInitializationError("x", "test")));
+    check("a transaction that ran and expired, or a row that broke a rule, is still worth trying in smaller pieces", !noConnection(known("P2028", "Transaction already closed: A commit cannot be executed on an expired transaction.")) && !noConnection(known("P2002")) && !noConnection(new Error("boom")));
+  }
+
+  console.log("\n— a transfer pair's key —");
+  check("it is the same whichever half comes first, and differs for another pair", pairKey("a", "b") === pairKey("b", "a") && pairKey("a", "b") !== pairKey("a", "c"));
+
   console.log("\n— the scheduled sync's bearer check —");
   {
     const savedSecret = process.env.CRON_SECRET;
@@ -748,6 +865,16 @@ console.error = quiet;
       check("no Authorization header: 401", (await cron()).status === 401);
       check("a wrong token: 401", (await cron("Bearer wrong-secret")).status === 401);
       check("the secret without its Bearer: 401", (await cron("fixture-cron-secret")).status === 401);
+      // The door has to open for the right secret too: a route that refused
+      // everyone would pass the three above. Past it, the route's first act is
+      // to list the workspaces, which with no database configured throws: that
+      // it got there is the answer. With a database configured this is left
+      // out, so a pure suite never reads one.
+      if (!process.env.APP_DATABASE_URL) {
+        // (Prisma prints the missing URL to stderr on the way: expected here.)
+        const reached = await cron("Bearer fixture-cron-secret").then((r) => r.status, () => "the database");
+        check("the right secret is let through, as far as the database this suite doesn't have", reached === "the database", String(reached));
+      }
     } finally {
       if (savedSecret === undefined) delete process.env.CRON_SECRET;
       else process.env.CRON_SECRET = savedSecret;
