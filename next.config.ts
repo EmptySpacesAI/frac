@@ -13,10 +13,10 @@ process.env.TZ = "UTC";
 // and Radix's inline styles need without a nonce pipeline; other origins are
 // still refused, which is the part that matters for a books app.
 //
-// 'unsafe-eval' is for `next dev` only: its client bundles are wrapped in
-// eval() (webpack's eval-source-map) and React rebuilds stack frames with it,
-// so without it nothing hydrates in development — the pages render and every
-// button is dead. A production build uses neither, and its policy has none.
+// 'unsafe-eval' is for `next dev` only: React rebuilds stack frames with
+// eval() there, so without it nothing hydrates in development — the pages
+// render and every button is dead. A production build doesn't, and its
+// policy has none.
 const DEV_EVAL = process.env.NODE_ENV === "production" ? "" : " 'unsafe-eval'";
 
 const CSP = [
@@ -40,6 +40,10 @@ const nextConfig: NextConfig = {
   // overwrite each other's chunks and manifests, and the developer's breaks.
   distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
+  // `next dev` otherwise writes an AGENTS.md into the checkout: its docs
+  // pointer, and a block of upgrade reminders.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   // The OAuth metadata an MCP client looks for (lib/oauth.ts). `:path*` also
   // matches nothing, so the bare well-known path is served too; middleware
   // never sees these (its matcher skips paths with a dot). The last is the

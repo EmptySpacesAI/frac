@@ -54,7 +54,7 @@ export async function keepReceipt(
       const r = await tx.receipt.create({
         data: {
           filename, contentType, sha256, sizeBytes: bytes.byteLength, uploadedByUserId: input.uploadedByUserId,
-          bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          bytes: bytes as Uint8Array<ArrayBuffer>,
         },
         select: { id: true, filename: true },
       });

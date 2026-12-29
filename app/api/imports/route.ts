@@ -12,7 +12,8 @@ export const dynamic = "force-dynamic";
 
 const Words = <T extends string>(of: [T, ...T[]]) => z.record(z.string().max(200), z.enum(of));
 const Choices = z.object({
-  columns: z.record(z.enum(ROLE_KEYS as [Role, ...Role[]]), z.array(z.number().int().min(0).max(1000)).max(40)).optional(),
+  // partialRecord: a record keyed by an enum demands every key.
+  columns: z.partialRecord(z.enum(ROLE_KEYS as [Role, ...Role[]]), z.array(z.number().int().min(0).max(1000)).max(40)).optional(),
   types: Words(Object.keys(TREATMENTS) as [Treatment, ...Treatment[]]).optional(),
   statuses: Words(["in", "out"]).optional(),
   includes: z.object({ tax: z.boolean(), tips: z.boolean(), shipping: z.boolean() }).partial().optional(),

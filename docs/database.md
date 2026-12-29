@@ -63,7 +63,7 @@ postgresql://books:<pw>@<host>:5432/rebase_books?sslmode=require&sslcert=/etc/ss
 (`APP_DATABASE_URL` adds `&connection_limit=10&pool_timeout=45&connect_timeout=40`;
 the timeouts are for a database that pauses, [Deploying](deploying.md).)
 
-That query string is **Prisma 5's dialect, not libpq's**, and every part of it was
+That query string is **Prisma's dialect, not libpq's**, and every part of it was
 learned the hard way on 2026-09-29. `sslcert` is the CA (Prisma ignores `sslrootcert`);
 without `sslaccept=strict` Prisma accepts *any* certificate; and it reads only the first
 certificate in a file, so `rds-root.pem` is the single us-east-1 root the `Dockerfile`
