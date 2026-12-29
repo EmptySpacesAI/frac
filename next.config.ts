@@ -40,6 +40,10 @@ const nextConfig: NextConfig = {
   // overwrite each other's chunks and manifests, and the developer's breaks.
   distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
+  // `next dev` otherwise writes an AGENTS.md into the checkout: its docs
+  // pointer, and a block of upgrade reminders.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   // The OAuth metadata an MCP client looks for (lib/oauth.ts). `:path*` also
   // matches nothing, so the bare well-known path is served too; middleware
   // never sees these (its matcher skips paths with a dot). The last is the
