@@ -194,7 +194,7 @@ export async function setLabels(
       if (rows.length !== ids.length) {
         throw new Refused(ids.length === 1 ? "That transaction is gone. Reload the page." : "Some of those transactions are gone. Reload the page.");
       }
-      // Each label must be ours (RLS hides any other), of the kind its place
+      // Each label must be ours (`tx` finds no other company's), of the kind its place
       // takes, and not archived.
       const wanted: Array<[string, LabelKind]> = [
         ...(one.classId ? [[one.classId, "CLASS"] as [string, LabelKind]] : []),

@@ -268,7 +268,7 @@ async function rebuildUnit(tx: TenantDb, unit: Unit, ctx: FeedCtx, beforeRow?: (
  * retried row by row so one unbookable row costs itself, not its neighbours.
  *
  * "Every" means every feed entry in `db`'s workspace: the deletes are
- * bounded by row-level security as well as by the id lists.
+ * bounded by the workspace (lib/db.ts) as well as by the id lists.
  */
 export async function rebuildJournalEntries(db: WorkspaceDb): Promise<RebuildResult> {
   const errors: string[] = [];

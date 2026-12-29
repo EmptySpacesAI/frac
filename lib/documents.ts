@@ -11,8 +11,8 @@ import { BRAND } from "@/lib/brand";
 // for. See docs/bookkeeping.md → "Paperwork". The app's upload route, its remove action and
 // the MCP tools all come through here.
 //
-// The files live in Postgres (DocumentContent), under the same row-level
-// security as the ledger, and ride the nightly dump with it. At receipt sizes
+// The files live in Postgres (DocumentContent), held to a
+// workspace as the ledger is, and ride the nightly dump with it. At receipt sizes
 // that is cents; if it ever isn't, this file is the one to point at S3.
 //
 // Every query on Document names its columns: the bytes are in a table of
@@ -165,7 +165,7 @@ export async function lockToAttach(tx: TenantDb, transactionId: string): Promise
 /**
  * Attaches a file to a transaction. Refused when the file is empty, over
  * 10 MB, or not a PDF/PNG/JPEG/WebP; when the transaction isn't this
- * workspace's (row-level security hides it); and for a transfer's hidden
+ * workspace's (lib/db.ts finds none); and for a transfer's hidden
  * mirror half. Allowed in a closed period: adding the support for a filed
  * number changes no number.
  */

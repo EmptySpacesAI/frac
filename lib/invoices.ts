@@ -152,7 +152,7 @@ export async function saveInvoiceDefaults(db: WorkspaceDb, input: InvoiceDefault
       paymentUrl: cleanPaymentUrl(input.paymentUrl),
       ...cleanTax(input.taxName, input.taxRateMilli),
     };
-    await db.invoiceSettings.upsert({ where: { workspaceId: db.workspaceId }, update: data, create: data });
+    await db.invoiceSettings.upsert({ where: { workspaceId: db.workspaceId }, update: data, create: { ...data, workspaceId: db.workspaceId } });
     return { ok: true };
   } catch (e) {
     return fail(e);

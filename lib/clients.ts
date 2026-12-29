@@ -38,8 +38,8 @@ const AT_ONCE = 2;
  * that need them first: the Clients page, for an accountant keeping several.
  *
  * The list is the person's own memberships, read here rather than passed in,
- * and each company's figures come through its own workspaceDb, so row-level
- * security answers for one company at a time and no query spans two.
+ * and each company's figures come through its own workspaceDb, so
+ * each query answers for one company and none spans two.
  */
 export async function clientCompanies(userId: string): Promise<ClientCompany[]> {
   const memberships = await systemDb.membership.findMany({

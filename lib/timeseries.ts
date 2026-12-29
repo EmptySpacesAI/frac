@@ -33,7 +33,7 @@ export async function monthlyFlow(
   // is double-quoted. je.date is a UTC `timestamp`, so to_char buckets by
   // UTC month — the same month boundaries monthKey() draws on the (UTC) box.
   // SUM over integers comes back as bigint; the Number() below handles it.
-  // No workspace filter: RLS scopes all three tables to the caller's workspace.
+  // Each table names the workspace, as all raw SQL here does (lib/db.ts).
   const rows = await db.$queryRaw<Row[]>`
     SELECT
       to_char(je."date", 'YYYY-MM') AS ym,

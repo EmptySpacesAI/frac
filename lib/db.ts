@@ -232,13 +232,21 @@ const TENANT_TABLES = [
 
 // ── The code's own layer ────────────────────────────────────────────────────
 //
-// What a ledger row links to needs no filter of its own: every foreign key
-// between two ledger tables is (workspaceId, id), so an include, a nested
-// write or a relation filter can't leave the company of the row it starts from.
+// What a ledger row already links to needs no filter of its own: every foreign
+// key between two ledger tables is (workspaceId, id), so an include or a
+// relation filter can't leave the company of the row it starts from. Making a
+// new link by relation could: `notes: { connect }` moves the row it names,
+// whoever's it is. So links are made by id, which the foreign key checks, and
+// a relation's `connect`, `connectOrCreate` and `set` are refused.
 
 const LEDGER_MODELS = new Set<string>(TENANT_TABLES);
 
 type AnyArgs = Record<string, unknown>;
+
+/** Every model's relations, by field name: the model each leads to. */
+const RELATIONS = new Map(
+  Prisma.dmmf.datamodel.models.map((m) => [m.name, new Map(m.fields.filter((f) => f.kind === "object").map((f) => [f.name, f.type]))])
+);
 
 /** Per ledger table, the relations its own foreign keys are for (a transaction's `journalEntry`). */
 const OWN_LINKS = new Map(
@@ -260,6 +268,49 @@ function rowsOf(value: unknown): AnyArgs[] {
   return (Array.isArray(value) ? value : [value ?? {}]) as AnyArgs[];
 }
 
+const isObject = (v: unknown): v is AnyArgs => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Refuses a write that names another workspace, or links by relation, however deep in `row` it does. */
+function checkWritten(model: string, row: AnyArgs, workspaceId: string): void {
+  if (row.workspaceId !== undefined && row.workspaceId !== workspaceId) {
+    throw new WorkspaceScopeError(`A write to ${model} names another workspace.`);
+  }
+  for (const [field, target] of RELATIONS.get(model) ?? []) {
+    const nested = row[field];
+    if (nested === undefined) continue;
+    if (field === "workspace") throw new WorkspaceScopeError(`A write to ${model} sets its workspace: that is the client's to do.`);
+    for (const one of rowsOf(nested)) {
+      for (const [verb, value] of Object.entries(one)) {
+        if (verb === "connect" || verb === "connectOrCreate" || verb === "set") {
+          throw new WorkspaceScopeError(`A write to ${model} links ${field} by "${verb}": set the id instead, which the foreign key checks.`);
+        }
+        for (const part of rowsOf(value)) {
+          if (!isObject(part)) continue;
+          // `create: {…}` is a row; `createMany`, `update` and `upsert` wrap theirs.
+          for (const inner of [part, part.data, part.create, part.update]) {
+            for (const r of rowsOf(inner)) if (isObject(r)) checkWritten(target, r, workspaceId);
+          }
+        }
+      }
+    }
+  }
+}
+
+/** The ledger relation a query on a global table reaches into, if any: those rows would come unfiltered. */
+function ledgerReach(model: string, args: unknown): string | null {
+  if (Array.isArray(args)) return args.map((a) => ledgerReach(model, a)).find(Boolean) ?? null;
+  if (!isObject(args)) return null;
+  const relations = RELATIONS.get(model);
+  for (const [key, value] of Object.entries(args)) {
+    if (value === undefined || value === false) continue;
+    const target = relations?.get(key);
+    if (target && LEDGER_MODELS.has(target)) return `${model}.${key}`;
+    const found = ledgerReach(target ?? model, value);
+    if (found) return found;
+  }
+  return null;
+}
+
 const CREATES = new Set(["create", "createMany", "createManyAndReturn"]);
 const UPDATES = new Set(["update", "updateMany", "updateManyAndReturn"]);
 
@@ -278,9 +329,7 @@ export function withinWorkspace(model: string, operation: string, args: unknown,
   }
   const out: AnyArgs = { ...((args ?? {}) as AnyArgs) };
   const own = (row: AnyArgs): AnyArgs => {
-    if (row.workspaceId !== undefined && row.workspaceId !== workspaceId) {
-      throw new WorkspaceScopeError(`${model}.${operation} names another workspace.`);
-    }
+    checkWritten(model, row, workspaceId);
     return row;
   };
   // A row written with a relation (`journalEntry: { create }`) rather than an
@@ -303,6 +352,10 @@ export function withinWorkspace(model: string, operation: string, args: unknown,
   // AND, beside whatever the caller asked: a `where` naming another
   // workspace then finds nothing, as it does under the policies.
   const where = (out.where ?? {}) as AnyArgs;
+  // An upsert whose key already is this workspace's keeps it as it is: Prisma
+  // sends one as INSERT … ON CONFLICT, which two at once can't trip over, only
+  // while the `where` holds the key and nothing else.
+  if (operation === "upsert" && [where, ...Object.values(where)].some((k) => isObject(k) && k.workspaceId === workspaceId)) return out;
   const and = where.AND === undefined ? [] : Array.isArray(where.AND) ? where.AND : [where.AND];
   out.where = { ...where, AND: [...and, { workspaceId }] };
   return out;
@@ -324,6 +377,8 @@ export const systemDb: SystemDb = pool.$extends({
         if (LEDGER_MODELS.has(model) && !namesWorkspace(operation, args)) {
           throw new WorkspaceScopeError(`${model}.${operation} names no workspace: use workspaceDb().`);
         }
+        const reach = LEDGER_MODELS.has(model) ? null : ledgerReach(model, args);
+        if (reach) throw new WorkspaceScopeError(`${model}.${operation} reaches into ${reach}: read it through workspaceDb().`);
         return query(args);
       },
     },

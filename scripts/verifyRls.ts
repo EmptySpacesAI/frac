@@ -585,6 +585,23 @@ async function main() {
   await rejects("A cannot move a row of its own into B", () => dbA.account.update({ where: { id: A.cash.id }, data: { workspaceId: b.id } }), /row-level security|names another workspace/i);
   check("naming B in a where finds nothing", (await dbA.account.findMany({ where: { workspaceId: b.id } })).length === 0 && (await dbA.account.count({ where: { OR: [{ workspaceId: b.id }, { id: B.cash.id }] } })) === 0);
 
+  console.log("\n— linking by relation, and reaching in from a global table —");
+  const mine = { where: { id: A.txn.id } };
+  await rejects("A can't take B's row by connecting it", () => dbA.transaction.update({ ...mine, data: { journalEntry: { connect: { id: B.entry.id } } } }), /by "connect"/);
+  await rejects("…nor by a list's connect", () => dbA.transaction.update({ ...mine, data: { notes: { connect: { id: "x" } } } }), /by "connect"/);
+  await rejects("…nor one nested in a create", () => dbA.journalEntry.create({ data: { date: new Date(), memo: "x", lines: { create: { debitCents: 1, account: { connect: { id: B.cash.id } } } } } }), /by "connect"/);
+  await rejects("A can't hand a row to B by relation", () => dbA.account.update({ where: { id: A.cash.id }, data: { workspace: { connect: { id: b.id } } } }), /sets its workspace/);
+  await rejects("a global table's include doesn't reach the books", () => systemDb.workspace.findMany({ include: { transactions: true } }), /reaches into/);
+  await rejects("…nor its count", () => systemDb.workspace.findMany({ select: { _count: { select: { accounts: true } } } }), /reaches into/);
+  await rejects("…nor one two tables away", () => systemDb.membership.findMany({ select: { workspace: { select: { settings: true } } } }), /reaches into/);
+
+  console.log("\n— two first saves at once —");
+  await dbA.invoiceSettings.deleteMany({});
+  const saves = await Promise.allSettled(
+    Array.from({ length: 12 }, (_, i) => dbA.invoiceSettings.upsert({ where: { workspaceId: a.id }, update: { nextNumber: i + 1 }, create: { workspaceId: a.id, nextNumber: i + 1 } }))
+  );
+  check("none trips over another", saves.every((r) => r.status === "fulfilled"), `${saves.filter((r) => r.status === "rejected").length} of 12 failed`);
+
   console.log("\n— the code's own layer, on every table and every operation —");
   const ledger = Prisma.dmmf.datamodel.models.filter((m) => m.fields.some((f) => f.name === "workspaceId" && f.default !== undefined));
   check("every table with a company's rows is one of them", ledger.length >= 39, String(ledger.length));

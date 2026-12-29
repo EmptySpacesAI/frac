@@ -44,6 +44,10 @@ export function unfiltered(sql: string): string[] {
     }
     const alias = m[3] && !NOT_ALIAS.test(m[3]) ? m[3] : null;
     const own = alias ? new RegExp(`\\b${alias}\\.${FILTER.source}`) : new RegExp(`(?:"${table}"\\.|(?<![.\\w]))${FILTER.source}`);
+    // `… OR x` beside the filter undoes it, unless the OR has brackets round it.
+    if (own.test(flat) && /\bOR\b/i.test(flat.split(/\b(?:GROUP BY|ORDER BY|UNION|RETURNING)\b/i)[0])) {
+      problems.push(`${verb} "${table}": an OR without brackets beside the filter`);
+    }
     if (!own.test(flat)) problems.push(`${verb} "${table}"${alias ? ` ${alias}` : ""}`);
   }
   return problems;
@@ -63,6 +67,7 @@ const MUST_FAIL = [
   'SELECT 1 FROM "Item" WHERE "id" IN (SELECT "id" FROM "Account" WHERE "workspaceId" = current_workspace_id())',
   'INSERT INTO "AiUsage" ("day") VALUES (now())',
   'DELETE FROM "Bill"',
+  'SELECT 1 FROM "Bill" WHERE "workspaceId" = current_workspace_id() OR "id" = ?',
 ];
 const missed = MUST_FAIL.filter((s) => unfiltered(s).length === 0);
 if (missed.length) {
@@ -72,7 +77,9 @@ if (missed.length) {
 
 let seen = 0;
 const bad: string[] = [];
-for (const file of [...files("app"), ...files("lib")]) {
+// The scripts that run against real books too; the verify suites write rows on purpose.
+const CLI = ["workspace", "rebuild", "recategorize", "encryptSecrets"].map((n) => `scripts/${n}.ts`);
+for (const file of [...files("app"), ...files("lib"), ...CLI, "prisma/seed.ts"]) {
   const src = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
   const visit = (node: ts.Node) => {
     if (ts.isTemplateExpression(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isStringLiteral(node)) {

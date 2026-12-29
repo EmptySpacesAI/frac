@@ -123,8 +123,8 @@ export async function learnFromRecategorization(
     };
   }
 
-  // Row-level security scopes the lookup, so no workspaceId is needed — which
-  // matters inside a $tx, whose client has none.
+  // The client adds the workspace to the lookup, in a $tx as outside one
+  // (lib/db.ts).
   const existing = await tx.categoryRule.findFirst({ where: { matchKey: key, direction }, select: { id: true, accountId: true } });
   await saveRule(tx, key, direction, line.accountId);
   const swept = await applyRuleToUncategorized(tx, key, direction, line.accountId, line.id, lockedThrough);
