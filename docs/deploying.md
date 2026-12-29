@@ -53,7 +53,7 @@ either database URL missing the TLS flags. It warns and carries on without
 `BOOKS_DATA_KEY` (no bank credential can be saved until it's back), without
 `RESEND_API_KEY`, or without a `connection_limit`. So a misconfigured release never
 turns healthy, and a deploy that checks which release is serving fails rather than
-serves it. The hosted deploy's last step is that check (the smoke test in
+serves it. The hosted deploy makes that check (the smoke test in
 `.github/workflows/deploy.yml`); traffic has moved by then, so when it fails the
 workflow puts the previous release back before it goes red. The migrations
 stay, which is what backward-compatible is for. `DEV_AUTH_BYPASS` can't be on in production
@@ -98,13 +98,13 @@ own CA there: change that stage.
 
 `POST /api/cron/sync` polls Brex + Ramp + Mercury + Meow + Wise + SimpleFIN for every workspace so the ledger stays
 current without anyone pressing **Sync all** in Integrations. It answers `202` at once
-and syncs in the background, two workspaces at a time, skipping those with no bank
+and syncs in the background, two workspaces at a time, the one synced longest ago first, skipping those with no bank
 connected and nothing to book by its date ([recurring entries](bookkeeping.md#recurring-entries), depreciation), nobody left in them, or nobody signed in and no assistant calling for 90
 days (the next sign-in resumes them): one log line per workspace (`[cron] <slug>: …`) and a
 summary (`[cron] done in …`) in the app's log, and each bank's last attempt and
 problem on its Integrations row and the Overview (`WorkspaceSettings.*LastAttemptAt`,
 `*LastError`). A sync of a workspace holds a lease (`WorkspaceSettings.syncingSince`,
-stale after 15 minutes, renewed every 5 while the sync runs and released only by the
+stale after 15 minutes, renewed every 5 — 3 and 1 on [Amplify](amplify.md) — while the sync runs and released only by the
 sync holding it), so the button, an assistant, the schedule and the ops scripts
 don't overlap on one company — unless a sync stalls past 15 minutes without renewing,
 when the next one may take the lease over it. Each bank's credentials are read again,

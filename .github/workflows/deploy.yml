@@ -195,17 +195,6 @@ jobs:
           grep -E '^ *(✓|DeploymentID|Deployment ID)' "$RUNNER_TEMP/deploy.log" || true
           [[ "$ok" == 1 ]] || { echo "the deploy failed: read it with aws amplifygen3 logs get --log-type deployment --app frac --env production"; exit 1; }
 
-      # The hosted copy keeps the demo company anyone can open at /demo
-      # (lib/demoCompany.ts); the seed builds it, and rebuilds it once its last
-      # day is a week old. It also adds what a company is missing of the default
-      # accounts.
-      - name: Seed
-        env:
-          DEMO_COMPANY: "1"
-        run: |
-          bash scripts/onAmplify.sh production pnpm -s run db:seed > "$RUNNER_TEMP/seed.log" 2>&1 \
-            || { echo "the seed failed; run it by hand to see why: DEMO_COMPANY=1 bash scripts/onAmplify.sh production pnpm run db:seed"; exit 1; }
-
       # /login answering isn't enough: a task with the wrong APP_BASE_URL serves
       # it too, and sends everything else to that origin. A signed-out `/` must
       # redirect to this host's own /login; /api/version must be this commit,
@@ -235,14 +224,27 @@ jobs:
             sleep 5
           done
           echo "smoke test failed"
-          # Only the release this run put up: if an earlier step left the last one
-          # serving, that is the one to keep.
-          if [[ "$(curl -s --max-time 10 "$APP_URL/api/version" | jq -r '.build // empty' 2>/dev/null)" == "$GITHUB_SHA" ]]; then
+          # Only the release this run put up: if another one answers, that is the
+          # one to keep. No answer is this one, too broken to say its name.
+          serving=$(curl -s --max-time 10 "$APP_URL/api/version" | jq -r '.build // empty' 2>/dev/null || true)
+          if [[ -z "$serving" || "$serving" == "$GITHUB_SHA" ]]; then
             CI=true aws amplifygen3 rollback --env production --app frac >/dev/null 2>&1 \
               && echo "the previous release is serving again" \
               || echo "could not put the previous release back: the failed one is still serving"
           fi
           exit 1
+
+      # The hosted copy keeps the demo company anyone can open at /demo
+      # (lib/demoCompany.ts); the seed builds it, and rebuilds it once its last
+      # day is a week old. It also adds what a company is missing of the default
+      # accounts. After the smoke test, so a seed that fails can't leave a release
+      # nobody checked serving.
+      - name: Seed
+        env:
+          DEMO_COMPANY: "1"
+        run: |
+          bash scripts/onAmplify.sh production pnpm -s run db:seed > "$RUNNER_TEMP/seed.log" 2>&1 \
+            || { echo "the seed failed; run it by hand to see why: DEMO_COMPANY=1 bash scripts/onAmplify.sh production pnpm run db:seed"; exit 1; }
 
   # Its own job, so a red `check` or `db-check` on main is announced too, not
   # only a failed deploy. Pull requests and forks announce nothing.

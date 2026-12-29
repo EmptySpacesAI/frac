@@ -1,3 +1,4 @@
+import { onAmplify } from "@/lib/amplify";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import type { Prisma } from "@prisma/client";
 import { syncBrex, type ReportedBalance, type SyncResult } from "@/lib/sync";
@@ -499,8 +500,12 @@ export function syncProblem(errors: string[]): string | null {
 // LEASE_MINUTES keeps it; and it is released only while it is still this
 // sync's — its value is the token — so one that lost it to a takeover doesn't
 // clear the new holder's (R-M31).
-const LEASE_MINUTES = 15;
-const RENEW_MINUTES = 5;
+//
+// Amplify cuts off whatever outlasts its two minutes (docs/amplify.md), so
+// there a sync that died is ordinary, and the company waits for its lease: a
+// short one, renewed often enough that a live sync still keeps it.
+const LEASE_MINUTES = onAmplify() ? 3 : 15;
+const RENEW_MINUTES = onAmplify() ? 1 : 5;
 
 type Locked<T> = { busy: true } | { busy: false; value: T };
 

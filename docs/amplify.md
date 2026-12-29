@@ -19,7 +19,8 @@ anywhere else, use the images ([Deploying](deploying.md)).
 - **A request can be 6 MB.** `NEXT_PUBLIC_MAX_FILE_MB=5` makes every upload say so first
   (`lib/fileLimit.ts`); a photo over it is shrunk in the browser.
 - **Work after the answer stops at about two minutes** (measured 2026-12-29). A sync or an
-  import that outlasts it is cut off; run again, it skips what is already in.
+  import that outlasts it is cut off; run again, three minutes later at most
+  (`LEASE_MINUTES` in `lib/syncWorkspace.ts`), it skips what is already in.
 - **The visitor's address** comes in `cloudfront-viewer-address`; the last
   `X-Forwarded-For` hop is Amplify's own (`clientIp` in `lib/oauthHttp.ts`).
 - **Rate limits count per instance** (`lib/slidingWindow.ts`), and Amplify may run several.

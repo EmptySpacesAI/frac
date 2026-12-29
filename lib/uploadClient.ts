@@ -18,7 +18,7 @@ const isHeic = (f: File) => /^image\/hei[cf]/.test(f.type) || /\.hei[cf]$/i.test
  * some phones take, or an iPhone's HEIC, where the browser can read it (Safari
  * can). Anything else, and one that can't be read, goes as it is.
  */
-async function fit(file: File): Promise<File> {
+export async function fit(file: File): Promise<File> {
   if (!isHeic(file) && !(file.type.startsWith("image/") && file.size > MAX_BYTES)) return file;
   try {
     const photo = await createImageBitmap(file);

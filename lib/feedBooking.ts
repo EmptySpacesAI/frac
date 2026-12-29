@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { isTransientError } from "@/lib/errors";
+import { isTransientError, lostConnection } from "@/lib/errors";
 import { publicMessage } from "@/lib/result";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { createJournalEntry, type JournalLineInput } from "@/lib/journal";
@@ -64,6 +64,7 @@ export async function bookFeedTransaction(db: WorkspaceDb, b: FeedBooking): Prom
  * smaller pieces.
  */
 export function noConnection(e: unknown): boolean {
+  if (lostConnection(e)) return true;
   if (!(e instanceof Prisma.PrismaClientKnownRequestError)) return e instanceof Prisma.PrismaClientInitializationError;
   if (["P1001", "P1002", "P1017", "P2024"].includes(e.code)) return true;
   return e.code === "P2028" && /unable to start a transaction/i.test(e.message);

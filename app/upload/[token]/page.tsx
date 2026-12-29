@@ -10,6 +10,7 @@ import { formatUSD } from "@/lib/money";
 import { displayCents } from "@/lib/feedSigns";
 import { single } from "@/lib/searchParams";
 import { readUploadToken } from "@/lib/uploadLinks";
+import FileField from "./FileField";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Attach a file", robots: { index: false } };
@@ -84,9 +85,8 @@ export default async function UploadPage({ params, searchParams }: { params: Pro
                 <label htmlFor="upload-file" className="block font-medium">
                   File
                 </label>
-                <input
+                <FileField
                   id="upload-file"
-                  type="file"
                   name="file"
                   accept="application/pdf,image/png,image/jpeg,image/webp"
                   required

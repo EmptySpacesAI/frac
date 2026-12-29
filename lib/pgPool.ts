@@ -46,6 +46,10 @@ export class ThawingPool extends Pool {
 }
 
 async function answers(client: PoolClient): Promise<boolean> {
+  // The pool stops listening once it gives a connection out, and an "error"
+  // nobody hears ends the process. A dead one keeps this: it may fail again.
+  const heard = () => {};
+  client.on("error", heard);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<false>((r) => {
     timer = setTimeout(() => r(false), ANSWER_WITHIN_MS);
@@ -55,7 +59,9 @@ async function answers(client: PoolClient): Promise<boolean> {
     () => false
   );
   try {
-    return await Promise.race([asked, late]);
+    const alive = await Promise.race([asked, late]);
+    if (alive) client.removeListener("error", heard);
+    return alive;
   } finally {
     clearTimeout(timer);
   }

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { after, NextResponse } from "next/server";
+import { atOnce } from "@/lib/atOnce";
 import { systemDb, workspaceDb } from "@/lib/db";
 import { anyBankConnected, booksBySchedule, syncAllProviders, withSyncLock } from "@/lib/syncWorkspace";
 import { revalidateBooks } from "@/lib/cache";
@@ -28,7 +29,20 @@ export const dynamic = "force-dynamic";
 // skipped, and so are dormant ones — nobody signed in and no assistant called in DORMANT_DAYS — so
 // a company that left keeps no bank credentials in use; the next sign-in
 // resumes it, and Sync works any time (S94, A3-33).
+//
+// The company tried longest ago goes first: a host may cut this work off
+// before the end of the list (docs/amplify.md), and in one fixed order the
+// same companies at the end of it would never sync.
 const DORMANT_DAYS = 90;
+
+/** When a company's last sync ended, or started if it was cut off and left its lease behind; 0 for never. */
+async function lastTried(workspaceId: string): Promise<number> {
+  const s = await workspaceDb(workspaceId)
+    .workspaceSettings.findFirst({ select: { syncingSince: true, syncFinishedAt: true } })
+    .catch(() => null);
+  return Math.max(s?.syncingSince?.getTime() ?? 0, s?.syncFinishedAt?.getTime() ?? 0);
+}
+
 export async function POST(req: Request) {
   const expected = process.env.CRON_SECRET;
   if (!expected) {
@@ -72,7 +86,9 @@ export async function POST(req: Request) {
       })
       .catch((e) => console.error("[cron] purge failed", e));
 
-    const queue = [...workspaces];
+    const inTurn = atOnce(4);
+    const tried = await Promise.all(workspaces.map((w) => inTurn(async () => ({ w, at: await lastTried(w.id) }))));
+    const queue = tried.sort((a, b) => a.at - b.at).map((t) => t.w);
     let synced = 0;
     let failed = 0;
     async function worker() {

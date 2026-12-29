@@ -24,7 +24,18 @@ const TRANSIENT_PRISMA_CODES = new Set([
 // every retry: held for, it would stop the feed's cursor for good.
 const ROW_SQLSTATE = /\bcode: "(2[23][0-9A-Z]{3}|42501)"/;
 
+// node-postgres (lib/db.ts → driver) says some of the same in words alone:
+// a plain Error with no code, or, from raw SQL, a P2010 whatever happened.
+const LOST_CONNECTION = /Connection terminated|timeout exceeded when trying to connect|Server has closed the connection|terminating connection due to/i;
+
+/** Whether the database's connection was lost, or never made, as node-postgres tells it. */
+export function lostConnection(e: unknown): boolean {
+  if (e instanceof Prisma.PrismaClientKnownRequestError && e.code !== "P2010") return false;
+  return e instanceof Error && LOST_CONNECTION.test(e.message);
+}
+
 export function isTransientError(e: unknown): boolean {
+  if (lostConnection(e)) return true;
   if (e instanceof HttpError) return e.status === 429 || e.status >= 500;
   if (e instanceof Error && e.cause instanceof HttpError) return isTransientError(e.cause);
   if (e instanceof Prisma.PrismaClientKnownRequestError) return TRANSIENT_PRISMA_CODES.has(e.code);

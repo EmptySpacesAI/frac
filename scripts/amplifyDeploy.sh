@@ -12,11 +12,12 @@ ENVIRONMENT="${1:-}"
 # What is committed and nothing else goes up: a laptop's checkout holds dumps
 # and .env files. The two files made here are ignored by git, and Amplify
 # leaves out what .gitignore names, so they go in beside a copy without it.
+ROOT=$PWD
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 git archive HEAD | tar -x -C "$STAGE"
-pnpm -s run amplify:migrations
-cp -R migrations "$STAGE/migrations"
+# Written from the copy, not from here: a migration not committed yet must not run.
+(cd "$STAGE" && "$ROOT/node_modules/.bin/tsx" scripts/amplifyMigrations.ts)
 git rev-parse HEAD > "$STAGE/BUILD_SHA"
 rm "$STAGE/.gitignore"
 
