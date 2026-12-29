@@ -197,8 +197,8 @@ export async function attachDocument(
         select: DOCUMENT_SUMMARY,
       });
       await tx.documentContent.create({
-        // A view over the upload's own memory, not a copy of 10 MB (D3-21).
-        data: { documentId: doc.id, bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) },
+        // The upload's own memory, not a copy of 10 MB (D3-21).
+        data: { documentId: doc.id, bytes: bytes as Uint8Array<ArrayBuffer> },
         select: { documentId: true },
       });
       return doc;

@@ -12,7 +12,7 @@
 // strictly: a field nobody described fails, so nothing slips out unnoticed.
 import { local } from "./kit";
 import { readFileSync } from "node:fs";
-import type { z } from "zod/v4";
+import type { z } from "zod";
 import { openApiDocument } from "@/lib/api/openapi";
 import { OPERATIONS } from "@/lib/api/operations";
 import { ERROR_CODES, type ErrorCode } from "@/lib/api/errors";

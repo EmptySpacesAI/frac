@@ -1,4 +1,4 @@
-import { z } from "zod/v4";
+import { z } from "zod";
 import { ACCOUNT_TYPES, TXN_SOURCES } from "@/lib/types";
 import { ERROR_CODES, type ErrorCode } from "@/lib/api/errors";
 import { MAX_ENTRY_LINES } from "@/lib/api/input";
@@ -6,13 +6,12 @@ import { parseInputDate } from "@/lib/period";
 
 // What the REST API takes and gives, once: the handlers are typed by these,
 // the OpenAPI document is written from them (lib/api/openapi.ts), and
-// verify:api holds every real answer to them. zod/v4, because it writes JSON
-// Schema; the rest of the app is on zod 3's API.
+// verify:api holds every real answer to them.
 //
 // Amounts are whole US cents, in a field whose name ends in Cents. Responses
 // are strict: a column added to a query can't slip out through one.
 
-// zod/v4 sets its English messages as it is imported, and says it has no side
+// zod sets its English messages as it is imported, and says it has no side
 // effects, so a bundler leaves that out and every error read "Invalid input".
 z.config(z.locales.en());
 

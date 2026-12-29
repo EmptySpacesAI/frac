@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { z } from "zod/v4";
+import { z } from "zod";
 import { ApiError } from "@/lib/api/errors";
 import { afterCursor, afterName, DEFAULT_LIMIT, keysetPage, listPage, namePage, NEWEST_FIRST } from "@/lib/api/paging";
 import * as S from "@/lib/api/schemas";
