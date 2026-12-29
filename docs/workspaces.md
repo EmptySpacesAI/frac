@@ -18,9 +18,11 @@ here — has a `workspaceId`, and two layers, each enough on its own, decide whi
    for the app's own role (`books_app`).
 
 `ROW_LEVEL_SECURITY=off` lets the app run on the first alone, for a Postgres that offers one
-login which the policies don't bind. Leave it unset anywhere the second role is possible.
+login which the policies don't bind; on [AWS Amplify](amplify.md), which is one, the app
+does so by itself. Leave it unset anywhere the second role is possible.
 `scripts/ciDbCheck.sh` runs every suite both ways: `CODE_LAYER_ONLY=1` connects as the
-tables' owner, with a second company's year of books beside each suite's.
+tables' owner, on the driver and the Postgres version Amplify uses, with a second
+company's year of books beside each suite's.
 
 Roles are defined in `lib/roles.ts` and enforced in `lib/auth/workspace.ts` —
 `requireRenderedOwner`, `requireRenderedCloser`, and `requireEditor` for anything that

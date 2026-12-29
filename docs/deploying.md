@@ -1,8 +1,8 @@
 # Deploying
 
-Frac is two container images and a Postgres 16. The hosted instance runs on AWS ECS
-Fargate with Aurora Serverless v2 Postgres; nothing in the app depends on that but the
-database's CA ([below](#the-databases-ca)).
+Frac is two container images and a Postgres 16. Nothing in the app depends on where they
+run but the database's CA ([below](#the-databases-ca)). The hosted instance runs without
+the images, on [AWS Amplify](amplify.md).
 
 The `Dockerfile` builds both images:
 
@@ -54,8 +54,8 @@ either database URL missing the TLS flags. It warns and carries on without
 `RESEND_API_KEY`, or without a `connection_limit`. So a misconfigured release never
 turns healthy, and a deploy that checks which release is serving fails rather than
 serves it. The hosted deploy's last step is that check (the smoke test in
-`.github/workflows/deploy.yml`); the roll has completed by then, so when it fails the
-workflow puts the previous task definition back before it goes red. The migrations
+`.github/workflows/deploy.yml`); traffic has moved by then, so when it fails the
+workflow puts the previous release back before it goes red. The migrations
 stay, which is what backward-compatible is for. `DEV_AUTH_BYPASS` can't be on in production
 ([Signing in locally](development.md#signing-in-locally)). A new `process.env.X` in `lib/` has to
 reach production's environment too; a running container keeps the values it started
