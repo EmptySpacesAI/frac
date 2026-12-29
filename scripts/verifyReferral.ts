@@ -14,8 +14,8 @@ const { counts, check } = checker();
 
 async function verify() {
   process.env.APP_BASE_URL = "https://my.usefrac.app";
-  const url = new URL("/login?mode=sign-up&utm_source=emptyspaces.ai&utm_medium=referral&utm_campaign=frac&utm_content=%2Ffrac%2Fai%2Fconnect", process.env.APP_BASE_URL);
-  const visit = async (referer = "https://emptyspaces.ai/") => {
+  const url = new URL("/login?mode=sign-up&utm_source=usefrac.app&utm_medium=referral&utm_campaign=frac&utm_content=%2Fai%2Fconnect", process.env.APP_BASE_URL);
+  const visit = async (referer = "https://usefrac.app/") => {
     const response = await proxy(new NextRequest(url, { headers: { referer } }));
     return response.cookies.get(REFERRAL_COOKIE);
   };
@@ -23,11 +23,11 @@ async function verify() {
   console.log("\n— the cookie —");
   check("a visit that didn't agree to be measured sets nothing", (await visit()) === undefined);
   url.searchParams.set("measure", "1");
-  check("nor does one from a site that only starts with the marketing site's name", (await visit("https://emptyspaces.ai.invalid/")) === undefined);
+  check("nor does one from a site that only starts with the marketing site's name", (await visit("https://usefrac.app.invalid/")) === undefined);
   const cookie = await visit();
-  check("a consented visit from the marketing site carries the page it came from", cookie?.value === "/frac/ai/connect", cookie);
+  check("a consented visit from the marketing site carries the page it came from", cookie?.value === "/ai/connect", cookie);
   check("…for an hour, out of scripts' reach, over TLS only", cookie?.httpOnly === true && cookie.secure === true && cookie.maxAge === 3600, cookie);
-  url.searchParams.set("utm_content", "/frac?email=private");
+  url.searchParams.set("utm_content", "/?email=private");
   check("a page the list doesn't know, with a query of its own, sets nothing", (await visit()) === undefined);
 
   console.log("\n— the sign-up event —");
@@ -44,7 +44,7 @@ async function verify() {
   }
   check(
     "only a known page is logged: not a missing cookie, an unknown value or a cookie that can't be read",
-    JSON.stringify(output.map((line) => JSON.parse(line))) === JSON.stringify([{ event: "frac_signup_completed", source: "emptyspaces.ai", page: "/frac/ai/connect" }]),
+    JSON.stringify(output.map((line) => JSON.parse(line))) === JSON.stringify([{ event: "frac_signup_completed", source: "usefrac.app", page: "/ai/connect" }]),
     output
   );
 }

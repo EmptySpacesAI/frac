@@ -10,8 +10,8 @@
   (bg-background, text-muted-foreground, border-border, text-positive…) rather
   than a palette colour, so a theme change reaches everything.
 
-  The look is the Frac website's (emptyspaces.ai/frac, rebase-website
-  src/app/frac/globals.css), whose product shots are drawn from this app: its
+  The look is the Frac website's (usefrac.app, frac-website
+  src/app/globals.css), whose product shots are drawn from this app: its
   `#books` and `#books.dark` palettes are the values below. White pages, a
   warm-grey rail for the sidebar, hairline rules, 4–8 px corners, Geist for
   words and Geist Mono for ledger figures. Ink is the light theme's action

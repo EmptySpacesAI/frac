@@ -9,7 +9,7 @@ export const BRAND = {
   shortName: "Frac",
   /** The company that makes it, credited under the sign-in card and on the social card. */
   maker: { name: "Empty Spaces", url: "https://emptyspaces.ai" },
-  site: { url: "https://emptyspaces.ai/frac", privacy: "https://emptyspaces.ai/frac/privacy", terms: "https://emptyspaces.ai/frac/terms" },
+  site: { url: "https://usefrac.app", privacy: "https://usefrac.app/privacy", terms: "https://usefrac.app/terms" },
   /** Where "Help & feedback" and the error pages send someone (S89). */
   support: "m@emptyspaces.ai",
   tagline: "Free, open-source bookkeeping for small businesses",
