@@ -3,7 +3,8 @@
   // Deployed by .github/workflows/deploy.yml, which writes migrations/ first.
   "name": "frac",
   "deploy": {
-    "install": "pnpm install --frozen-lockfile",
+    // Hoisted: the adapter can't pack the links pnpm lays node_modules out with.
+    "install": "pnpm install --frozen-lockfile --config.node-linker=hoisted",
     "build": "pnpm exec adapter-nextjs",
     "output_directory": ".amplify"
   },
