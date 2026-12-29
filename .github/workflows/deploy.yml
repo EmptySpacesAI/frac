@@ -137,9 +137,7 @@ jobs:
     # run still green.
     if: github.repository_owner_id == '195989061' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Two uncached builds take most of it (R-M12); the rest is room for a
-    # migration, which is waited on for up to half an hour.
-    timeout-minutes: 75
+    timeout-minutes: 45
     concurrency:
       group: frac-deploy
       cancel-in-progress: false
@@ -147,164 +145,66 @@ jobs:
       contents: read
       id-token: write # OIDC: the deploy role
     env:
-      # Frac's hosted instance runs on ECS Fargate (Spot) with an Aurora
-      # Serverless v2 cluster. The task definitions (factor-web, -migrate, -ops)
-      # are the source of truth for everything but the image: this job copies
-      # the current revision, swaps the image, and registers it. Change env,
-      # secrets or size there, not here.
+      # Frac's hosted copy runs on AWS Amplify with Amplify's Postgres
+      # (docs/amplify.md). The app's settings and secrets live there, not here.
       AWS_REGION: us-east-1
+      AWS_AMPLIFY_TELEMETRY: "0"
       DEPLOY_ROLE: ${{ secrets.AWS_DEPLOY_ROLE }}
-      REPO: ${{ secrets.ECR_REPO }}
-      CLUSTER: factor
-      SERVICE: factor-web
-      # The tasks' public subnets (no NAT: tasks reach the banks, Google and
-      # ECR through their own public IP) and their security group.
-      SUBNETS: ${{ secrets.SUBNETS }}
-      TASK_SG: ${{ secrets.TASK_SG }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
 
-      # GitHub masks a secret only where its whole value appears, so the parts
-      # that show up alone are masked here: the account ID (in every ARN the
-      # later steps print) and each subnet.
-      - name: Check the deploy secrets and mask their parts
+      # GitHub masks a secret only where its whole value appears, so the account
+      # ID, which every ARN prints, is masked by itself.
+      - name: Mask the account ID
         run: |
-          for v in DEPLOY_ROLE REPO SUBNETS TASK_SG; do
-            [[ -n "${!v}" ]] || { echo "repository secret for $v is not set"; exit 1; }
-          done
-          for part in "${REPO%%.*}" ${SUBNETS//,/ }; do echo "::add-mask::$part"; done
+          [[ "$DEPLOY_ROLE" == arn:aws:iam::*:role/* ]] || { echo "repository secret AWS_DEPLOY_ROLE is not set"; exit 1; }
+          echo "::add-mask::$(cut -d: -f5 <<<"$DEPLOY_ROLE")"
 
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ env.DEPLOY_ROLE }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # linux/amd64 because the task definitions are X86_64. Two images from one
-      # Dockerfile: `runner` serves, `migrate` runs migrations and is also the
-      # ops image (pnpm, tsx, scripts/). --pull so the base image carries its
-      # latest security fixes. The task definitions name the pushed digest, not
-      # the tag. The runner is a fresh VM per job, so nothing outlives it.
-      - name: Build and push images
+      # The runner's own is older than `aws amplifygen3`.
+      - name: Install the current AWS CLI
         run: |
-          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO%%/*}"
-          docker build --pull --platform linux/amd64 --target runner --build-arg GIT_SHA="$GITHUB_SHA" -t "$REPO:web-$GITHUB_SHA" .
-          docker build --pull --platform linux/amd64 --target migrate -t "$REPO:migrate-$GITHUB_SHA" .
-          docker push "$REPO:web-$GITHUB_SHA"
-          docker push "$REPO:migrate-$GITHUB_SHA"
-          WEB_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:web-$GITHUB_SHA")
-          MIGRATE_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:migrate-$GITHUB_SHA")
-          [[ "$WEB_IMAGE" == "$REPO@sha256:"* && "$MIGRATE_IMAGE" == "$REPO@sha256:"* ]] \
-            || { echo "no registry digest: $WEB_IMAGE $MIGRATE_IMAGE"; exit 1; }
-          echo "WEB_IMAGE=$WEB_IMAGE" >> "$GITHUB_ENV"
-          echo "MIGRATE_IMAGE=$MIGRATE_IMAGE" >> "$GITHUB_ENV"
+          curl -sSf https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o "$RUNNER_TEMP/aws.zip"
+          unzip -q "$RUNNER_TEMP/aws.zip" -d "$RUNNER_TEMP" && sudo "$RUNNER_TEMP/aws/install" --update
+          aws --version
 
-      - name: Register task definitions
+      # Amplify applies the migrations, each in its own transaction, then builds
+      # and moves traffic. A migration or a build that fails leaves the last
+      # release serving. The old release runs on the new schema meanwhile, so a
+      # migration must suit it too (docs/database.md).
+      # Anyone can read this output, and a Postgres error can quote the row it
+      # failed on: only the lines known to carry no data are printed. The rest is
+      # in `aws amplifygen3 logs get --log-type deployment`.
+      - name: Deploy
         run: |
-          # A revision registered by hand may have no tags, and ECS refuses an
-          # empty `tags` list, so it is dropped rather than copied.
-          # One container per task definition: a sidecar added later must not
-          # silently get the app's image, so more than one stops the deploy.
-          # Kept in a file: factor-ops is registered after the migration.
-          cat > "$RUNNER_TEMP/register.sh" <<'SH'
-          register() {
-            aws ecs describe-task-definition --task-definition "$1" --include TAGS --output json \
-              | jq --arg img "$2" '.taskDefinition + {tags: .tags}
-                  | if (.tags // []) == [] then del(.tags) else . end
-                  | if (.containerDefinitions | length) != 1 then error("expected one container in \(.family)") else . end
-                  | .containerDefinitions[0].image = $img
-                  | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)' \
-              > "$RUNNER_TEMP/td.json"
-            aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/td.json" \
-              --query taskDefinition.taskDefinitionArn --output text
-          }
-          SH
-          . "$RUNNER_TEMP/register.sh"
-          # Assigned on their own lines so a failed register stops the step
-          # here (`-e` ignores a failure inside `echo "$(…)"`), instead of
-          # surfacing later as an empty --task-definition.
-          WEB_TD=$(register factor-web "$WEB_IMAGE")
-          MIGRATE_TD=$(register factor-migrate "$MIGRATE_IMAGE")
-          echo "WEB_TD=$WEB_TD" >> "$GITHUB_ENV"
-          echo "MIGRATE_TD=$MIGRATE_TD" >> "$GITHUB_ENV"
+          bash scripts/amplifyDeploy.sh production > "$RUNNER_TEMP/deploy.log" 2>&1 && ok=1 || ok=0
+          grep -E '^ *(✓|DeploymentID|Deployment ID)' "$RUNNER_TEMP/deploy.log" || true
+          [[ "$ok" == 1 ]] || { echo "the deploy failed: read it with aws amplifygen3 logs get --log-type deployment --app frac --env production"; exit 1; }
 
-      # Before the service is touched: a failed migration stops the deploy here and
-      # the running tasks go on serving. On-demand Fargate, not Spot — a migration
-      # should not be interrupted halfway.
-      # DEMO_COMPANY=1: the hosted app keeps the demo company anyone can open
-      # at /demo (lib/demoCompany.ts); the seed builds it, and rebuilds it once
-      # its last day is a week old.
-      - name: Migrate
+      # The hosted copy keeps the demo company anyone can open at /demo
+      # (lib/demoCompany.ts); the seed builds it, and rebuilds it once its last
+      # day is a week old. It also adds what a company is missing of the default
+      # accounts.
+      - name: Seed
+        env:
+          DEMO_COMPANY: "1"
         run: |
-          CONTAINER=$(aws ecs describe-task-definition --task-definition "$MIGRATE_TD" \
-            --query 'taskDefinition.containerDefinitions[0].name' --output text)
-          TASK=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$MIGRATE_TD" \
-            --capacity-provider-strategy capacityProvider=FARGATE,weight=1 \
-            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$TASK_SG],assignPublicIp=ENABLED}" \
-            --overrides "{\"containerOverrides\":[{\"name\":\"$CONTAINER\",\"environment\":[{\"name\":\"DEMO_COMPANY\",\"value\":\"1\"}]}]}" \
-            --query 'tasks[0].taskArn' --output text)
-          echo "migrate task $TASK"
-          # Polled here rather than with `aws ecs wait tasks-stopped`, which
-          # gives up after ten minutes: a migration that takes longer would
-          # fail the deploy while still running, with nothing of it printed.
-          STATUS=""
-          for _ in $(seq 1 180); do
-            STATUS=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" --query 'tasks[0].lastStatus' --output text || true)
-            [[ "$STATUS" == "STOPPED" ]] && break
-            sleep 10
-          done
-          if [[ "$STATUS" != "STOPPED" ]]; then
-            echo "the migrate task is still $STATUS after 30 minutes. It carries on, and nothing was rolled: watch it in CloudWatch (/ecs/factor, stream migrate/migrate/${TASK##*/}) and run the deploy again once it has stopped."
-            exit 1
-          fi
-          # Anyone can read this output, and a Postgres error can quote the row it
-          # failed on. So only the lines known to carry no data are printed; the
-          # whole log, with the error itself, is in CloudWatch.
-          aws logs get-log-events --log-group-name /ecs/factor --log-stream-name "migrate/migrate/${TASK##*/}" \
-            --query 'events[].message' --output text | tr '\t' '\n' \
-            | grep -E '^([0-9]+ migrations? found|Applying migration|No pending|All migrations|Error: P[0-9]+$|Migration name:|Database error code:)' || true
-          read -r CODE REASON < <(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" \
-            --query 'tasks[0].[containers[0].exitCode, stoppedReason]' --output text)
-          [[ "$CODE" == "0" ]] || { echo "migrate failed: exit $CODE — $REASON. The error is in CloudWatch: /ecs/factor, stream migrate/migrate/${TASK##*/}"; exit 1; }
-
-      # factor-ops runs scripts against the schema, so it moves to this
-      # commit's image only once this commit's migrations are in: registered
-      # before, a failed migration left it on new code and the old schema
-      # (R-L104).
-      - name: Register the ops task
-        run: |
-          . "$RUNNER_TEMP/register.sh"
-          register factor-ops "$MIGRATE_IMAGE"
-
-      # One task: maximumPercent 200 / minimumHealthyPercent 100 start the new one
-      # and wait for the load balancer to pass it before the old one stops. The
-      # circuit breaker rolls back a revision that never gets healthy — and a
-      # rolled-back service is "stable" too, so the waiter alone would call that
-      # a success (S24). The primary deployment must be this revision.
-      - name: Roll the service
-        run: |
-          # What is serving now, for the smoke test to put back.
-          PREVIOUS_TD=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
-            --query 'services[0].deployments[?status==`PRIMARY`]|[0].taskDefinition' --output text)
-          echo "PREVIOUS_TD=$PREVIOUS_TD" >> "$GITHUB_ENV"
-          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$WEB_TD" >/dev/null
-          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
-          # The waiter can return a moment before ECS marks the rollout COMPLETED:
-          # on 2026-10-14 rev 21 rolled out fine and this step failed on its
-          # IN_PROGRESS. So wait for the state to settle before judging it.
-          for _ in $(seq 1 30); do
-            read -r TD STATE < <(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
-              --query 'services[0].deployments[?status==`PRIMARY`]|[0].[taskDefinition,rolloutState]' --output text)
-            [[ "$STATE" != "IN_PROGRESS" ]] && break
-            sleep 10
-          done
-          if [[ "$TD" != "$WEB_TD" || "$STATE" != "COMPLETED" ]]; then
-            echo "the primary deployment is $TD ($STATE), not $WEB_TD COMPLETED: rolled back, or never settled"
-            aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
-              --query 'services[0].events[:10].message' --output text | tr '\t' '\n'
-            exit 1
-          fi
+          bash scripts/onAmplify.sh production pnpm -s run db:seed > "$RUNNER_TEMP/seed.log" 2>&1 \
+            || { echo "the seed failed; run it by hand to see why: DEMO_COMPANY=1 bash scripts/onAmplify.sh production pnpm run db:seed"; exit 1; }
 
       # /login answering isn't enough: a task with the wrong APP_BASE_URL serves
       # it too, and sends everything else to that origin. A signed-out `/` must
@@ -314,10 +214,9 @@ jobs:
       # those reads the database, so last a token request from a client nobody
       # registered: invalid_client is the database answering, server_error a
       # task that can't reach it (R-L104).
-      # The roll has completed by now, so a release that fails here is the one
-      # serving: the previous task definition is put back before the job
-      # fails. The migrations stay, as they would after any rollback, which is
-      # why they must suit the release before them (docs/database.md).
+      # Traffic has moved by now, so a release that fails here is the one
+      # serving: the one before it is put back before the job fails. The
+      # migrations stay, which is why they must suit the release before them.
       - name: Smoke test
         run: |
           for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
@@ -336,16 +235,12 @@ jobs:
             sleep 5
           done
           echo "smoke test failed"
-          aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
-            --query 'services[0].events[:10].message' --output text | tr '\t' '\n'
-          if [[ -n "${PREVIOUS_TD:-}" && "$PREVIOUS_TD" != "None" && "$PREVIOUS_TD" != "$WEB_TD" ]]; then
-            echo "putting back $PREVIOUS_TD"
-            if aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$PREVIOUS_TD" >/dev/null \
-              && aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"; then
-              echo "the previous release is serving again"
-            else
-              echo "could not put the previous release back: the failed one is still serving"
-            fi
+          # Only the release this run put up: if an earlier step left the last one
+          # serving, that is the one to keep.
+          if [[ "$(curl -s --max-time 10 "$APP_URL/api/version" | jq -r '.build // empty' 2>/dev/null)" == "$GITHUB_SHA" ]]; then
+            CI=true aws amplifygen3 rollback --env production --app frac >/dev/null 2>&1 \
+              && echo "the previous release is serving again" \
+              || echo "could not put the previous release back: the failed one is still serving"
           fi
           exit 1
 
