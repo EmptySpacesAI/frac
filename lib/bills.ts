@@ -232,7 +232,7 @@ export async function attachBillFile(
       await tx.billFile.create({
         data: {
           billId: bill.id, filename, contentType, sizeBytes: input.bytes.byteLength, uploadedByUserId: input.uploadedByUserId,
-          bytes: Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength),
+          bytes: input.bytes as Uint8Array<ArrayBuffer>,
         },
         select: { billId: true },
       });

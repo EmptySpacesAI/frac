@@ -419,7 +419,7 @@ async function main() {
   const long = await longEntry(500);
   check("a 500-line entry is read in full (and refused for not balancing)", !long.ok && /not balanced/.test(long.error), long);
   const lineOver = await longEntry(501);
-  check("…and one line more is refused for its length", !lineOver.ok && /at most 500/.test(lineOver.error), lineOver);
+  check("…and one line more is refused for its length", !lineOver.ok && /<=500 items/.test(lineOver.error), lineOver);
   const tooLong = await longEntry(5_000);
   check("a call with more elements than any real one is refused unread", !tooLong.ok && /more than the maximum of 10000 elements/.test(tooLong.error), tooLong);
   const bothSides = await ow.call("create_journal_entry", { date: "2025-01-15", memo: "SAFE", lines: [{ account_code: "1010", debit: 5, credit: 5 }, { account_code: "3200", credit: 5 }] });

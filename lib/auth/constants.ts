@@ -1,5 +1,5 @@
-// Edge-runtime safe: no Node-only imports. Used by both middleware.ts
-// (Edge) and lib/auth/server.ts (Node) so they agree on the cookie name.
+// No heavy imports: proxy.ts loads this before every request. Used by both
+// proxy.ts and lib/auth/server.ts so they agree on the cookie name.
 //
 // Better Auth's session cookie is `<prefix>.session_token`, `__Secure-`-prefixed
 // when the app is served over https.

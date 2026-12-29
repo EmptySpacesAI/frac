@@ -1,4 +1,4 @@
-import { z } from "zod/v4";
+import { z } from "zod";
 import { BRAND } from "@/lib/brand";
 import { ERROR_CODES, type ErrorCode } from "@/lib/api/errors";
 import { OPERATIONS, type Operation } from "@/lib/api/operations";

@@ -38,14 +38,15 @@ function isPublic(pathname: string): boolean {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(p));
 }
 
-// Only whether a session cookie is present — the Edge runtime has no database.
-// (Named here rather than via better-auth/cookies, which would pull Better
-// Auth's JWT code into the Edge bundle for a cookie lookup.)
+// Only whether a session cookie is present: this runs before every request,
+// so it makes no database call. (Named here rather than via
+// better-auth/cookies, which would pull Better Auth's JWT code in for a
+// cookie lookup.)
 // That is enough to send the signed-out to /login; it is not the check. Every
 // page and server action validates the session against the database itself
 // (requireSession / requireWorkspace), so a forged or revoked cookie gets no
 // further than the first of those.
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
 
   if (pathname === "/login" && req.method === "GET" && appOrigin(req.url) === "https://my.usefrac.app") {
@@ -90,7 +91,7 @@ export async function middleware(req: NextRequest) {
 
 // Skips static files and the routes that authenticate every request
 // themselves and carry big bodies: Next copies a request's body for
-// middleware and cuts it at 10 MB, which truncated a 10 MB receipt or an MCP
+// the proxy and cuts it at 10 MB, which truncated a 10 MB receipt or an MCP
 // attach_document near it (sweep S69).
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon\\.ico|api/documents|api/receipts|api/bills/|api/statements|api/quickbooks|api/imports|api/mcp|api/oauth/|.*\\..*).*)"],

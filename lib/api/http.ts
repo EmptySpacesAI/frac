@@ -1,4 +1,4 @@
-import type { z } from "zod/v4";
+import type { z } from "zod";
 import { describeArgs, recordActivity } from "@/lib/activity";
 import { ApiError } from "@/lib/api/errors";
 import { UNSTORABLE_MESSAGE, unstorableAt } from "@/lib/api/input";

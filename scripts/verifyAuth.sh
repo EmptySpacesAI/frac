@@ -13,7 +13,7 @@
 # psql, python3, curl, lsof, openssl and unzip on the host. CI runs it last in
 # scripts/ciDbCheck.sh.
 #
-# Run it after touching lib/auth/, middleware.ts, or the User, Session,
+# Run it after touching lib/auth/, proxy.ts, or the User, Session,
 # AuthAccount or Invitation models. `next dev` has no rate limiting; that was
 # checked against the production image when sign-in landed (Better Auth's
 # default: 3 sign-in attempts per 10s per client IP).
@@ -479,7 +479,7 @@ check "leaving clears the cookie" "$(curl -s -o /dev/null -b "$TMP/demo" -c "$TM
 # `deep` signed in as existing@acme.test in step 8 and owns Acme Test.
 cp "$TMP/deep" "$TMP/both"; printf 'localhost\tFALSE\t/\tFALSE\t0\trbk_demo\t1\n' >> "$TMP/both"
 both=$(curl -s -b "$TMP/both" "$B/")
-check "someone signed in keeps their own company, cookie or not" "$(printf '%s' "$both" | grep -c 'Acme Test') $(printf '%s' "$both" | grep -c 'This is a demo company')" "1 0"
+check "someone signed in keeps their own company, cookie or not" "$(printf '%s' "$both" | grep -q 'Acme Test' && echo 1) $(printf '%s' "$both" | grep -c 'This is a demo company')" "1 0"
 
 echo "10. Receipts by phone photo"
 printf '\377\330\377\340 a made-up photo' > "$TMP/photo.jpg"
@@ -532,7 +532,7 @@ act() {
 }
 action_id() {
   curl -s -o /dev/null -b "$TMP/$1" "$B$2"
-  python3 - "$DIST/server/server-reference-manifest.json" "$3" <<'PY'
+  python3 - "$DIST/dev/server/server-reference-manifest.json" "$3" <<'PY'
 import sys,json
 for id,a in json.load(open(sys.argv[1]))["node"].items():
   if a.get("exportedName")==sys.argv[2]: print(id); break

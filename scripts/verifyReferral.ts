@@ -1,4 +1,4 @@
-// The referral a sign-up carries (lib/auth/referral.ts): the middleware sets
+// The referral a sign-up carries (lib/auth/referral.ts): the proxy (proxy.ts) sets
 // the cookie only for a consented visit from the marketing site to a page it
 // knows, and a finished sign-up logs that page and nothing else.
 //
@@ -6,7 +6,7 @@
 //
 // Pure: no database, no server. Runs in CI's `check`.
 import { NextRequest } from "next/server";
-import { middleware } from "../middleware";
+import { proxy } from "../proxy";
 import { REFERRAL_COOKIE, recordSignup } from "../lib/auth/referral";
 import { checker } from "./kit";
 
@@ -16,7 +16,7 @@ async function verify() {
   process.env.APP_BASE_URL = "https://my.usefrac.app";
   const url = new URL("/login?mode=sign-up&utm_source=usefrac.app&utm_medium=referral&utm_campaign=frac&utm_content=%2Fai%2Fconnect", process.env.APP_BASE_URL);
   const visit = async (referer = "https://usefrac.app/") => {
-    const response = await middleware(new NextRequest(url, { headers: { referer } }));
+    const response = await proxy(new NextRequest(url, { headers: { referer } }));
     return response.cookies.get(REFERRAL_COOKIE);
   };
 
