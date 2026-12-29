@@ -123,8 +123,8 @@ export async function learnFromRecategorization(
     };
   }
 
-  // Row-level security scopes the lookup, so no workspaceId is needed — which
-  // matters inside a $tx, whose client has none.
+  // The client adds the workspace to the lookup, in a $tx as outside one
+  // (lib/db.ts).
   const existing = await tx.categoryRule.findFirst({ where: { matchKey: key, direction }, select: { id: true, accountId: true } });
   await saveRule(tx, key, direction, line.accountId);
   const swept = await applyRuleToUncategorized(tx, key, direction, line.accountId, line.id, lockedThrough);
@@ -143,8 +143,8 @@ export async function learnFromRecategorization(
  */
 async function saveRule(tx: TenantDb, matchKey: string, direction: Direction, accountId: string): Promise<void> {
   await tx.$executeRaw`
-    INSERT INTO "CategoryRule" ("id", "matchKey", "direction", "accountId", "updatedAt")
-    VALUES (${randomUUID()}, ${matchKey}, ${direction}, ${accountId}, now())
+    INSERT INTO "CategoryRule" ("id", "workspaceId", "matchKey", "direction", "accountId", "updatedAt")
+    VALUES (${randomUUID()}, current_workspace_id(), ${matchKey}, ${direction}, ${accountId}, now())
     ON CONFLICT ("workspaceId", "matchKey", "direction")
     DO UPDATE SET "accountId" = EXCLUDED."accountId", "updatedAt" = now()`;
 }

@@ -308,7 +308,7 @@ export async function bookResidual(
       // The account's row locked before its balance is read: a second click
       // waits for the first to commit, then finds nothing left to book, where
       // both used to read the same residual and book it twice.
-      await tx.$queryRaw`SELECT 1 FROM "Account" WHERE "id" = ${accountId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT 1 FROM "Account" WHERE "Account"."workspaceId" = current_workspace_id() AND "id" = ${accountId} FOR UPDATE`;
       const locked = await lockError(tx, day);
       if (locked) throw new Refused(locked);
       const [{ accounts, usdOf, nativeOf }, fx] = await Promise.all([

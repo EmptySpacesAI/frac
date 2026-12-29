@@ -84,7 +84,7 @@ export function billable(a: { type: string; code: string; isCash: boolean }): bo
 
 /** The bill's row, locked: every change to one, and every payment on it, waits its turn here. */
 async function lockBill(tx: TenantDb, id: string) {
-  await tx.$queryRaw`SELECT 1 FROM "Bill" WHERE "id" = ${id} FOR UPDATE`;
+  await tx.$queryRaw`SELECT 1 FROM "Bill" WHERE "Bill"."workspaceId" = current_workspace_id() AND "id" = ${id} FOR UPDATE`;
   const bill = await tx.bill.findUnique({
     where: { id },
     select: { id: true, vendorName: true, number: true, status: true, date: true, totalCents: true, updatedAt: true, lines: { orderBy: { position: "asc" }, select: { accountId: true, amountCents: true } } },

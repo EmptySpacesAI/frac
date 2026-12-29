@@ -4,7 +4,7 @@ import { REFERRAL_COOKIE, referralPage } from "@/lib/auth/referral";
 
 // /api/auth/* is Better Auth's (sign-in, OAuth callbacks) plus our logout.
 // /api/cron/* has its own bearer-token auth (CRON_SECRET) and must be reachable
-// without a session cookie so the scheduled sync (EventBridge → factor-sync)
+// without a session cookie so the scheduled sync (docs/deploying.md)
 // can hit it.
 // /api/mcp is the same for AI assistants: a bearer API token per request
 // (lib/apiTokens.ts), never a cookie. /api/oauth/* is how an assistant gets

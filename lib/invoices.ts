@@ -152,7 +152,7 @@ export async function saveInvoiceDefaults(db: WorkspaceDb, input: InvoiceDefault
       paymentUrl: cleanPaymentUrl(input.paymentUrl),
       ...cleanTax(input.taxName, input.taxRateMilli),
     };
-    await db.invoiceSettings.upsert({ where: { workspaceId: db.workspaceId }, update: data, create: data });
+    await db.invoiceSettings.upsert({ where: { workspaceId: db.workspaceId }, update: data, create: { ...data, workspaceId: db.workspaceId } });
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -163,7 +163,7 @@ export async function saveInvoiceDefaults(db: WorkspaceDb, input: InvoiceDefault
 async function takeNumber(tx: TenantDb): Promise<string> {
   await tx.$executeRaw`INSERT INTO "InvoiceSettings" ("workspaceId") VALUES (current_workspace_id()) ON CONFLICT DO NOTHING`;
   const [row] = await tx.$queryRaw<Array<{ prefix: string; nextNumber: number }>>`
-    SELECT "prefix", "nextNumber" FROM "InvoiceSettings" FOR UPDATE`;
+    SELECT "prefix", "nextNumber" FROM "InvoiceSettings" WHERE "InvoiceSettings"."workspaceId" = current_workspace_id() FOR UPDATE`;
   // Every number under the prefix in one read: with the next number set back
   // to 1 over thousands of invoices, asking for them one at a time outlasts
   // the transaction.
@@ -275,7 +275,7 @@ async function prepared(tx: TenantDb, input: InvoiceInput, keepCustomer?: string
 
 /** The invoice's row, locked: every change to one, and every payment on it, waits its turn here. */
 async function lockInvoice(tx: TenantDb, id: string) {
-  await tx.$queryRaw`SELECT 1 FROM "Invoice" WHERE "id" = ${id} FOR UPDATE`;
+  await tx.$queryRaw`SELECT 1 FROM "Invoice" WHERE "Invoice"."workspaceId" = current_workspace_id() AND "id" = ${id} FOR UPDATE`;
   const invoice = await tx.invoice.findUnique({
     where: { id },
     select: {

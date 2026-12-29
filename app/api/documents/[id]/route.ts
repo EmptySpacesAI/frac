@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 // Serves one attached document to a member of its workspace — inline, so a
 // receipt opens in the browser's own viewer; ?download=1 saves it instead.
-// Another workspace's id is a 404: row-level security hides the row.
+// Another workspace's id is a 404: `db` finds only its own.
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { db, workspace } = await requireWorkspace();

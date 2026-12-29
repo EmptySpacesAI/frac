@@ -1,8 +1,10 @@
+import { onAmplify } from "../lib/amplify";
 import { systemDb, workspaceDb, type WorkspaceDb } from "../lib/db";
 import { isLocalUrl } from "./kit";
 
-/** Where APP_DATABASE_URL points, without its credentials: "host:port/database". */
+/** Which database lib/db.ts connects to, without credentials: "host:port/database". */
 function databaseTarget(): string {
+  if (onAmplify()) return `${process.env.AMPLIFY_DATABASE_HOST}:${process.env.AMPLIFY_DATABASE_PORT}/${process.env.AMPLIFY_DATABASE_NAME}`;
   try {
     const u = new URL(process.env.APP_DATABASE_URL ?? "");
     return `${u.host}${u.pathname}`;
@@ -23,7 +25,8 @@ export async function workspaceFromArgs(): Promise<WorkspaceDb> {
     process.exit(2);
   }
   const target = databaseTarget();
-  if (!isLocalUrl(process.env.APP_DATABASE_URL) && !process.argv.slice(3).includes("--yes")) {
+  // On Amplify the URL isn't used, and a laptop's .env still names a local one.
+  if ((onAmplify() || !isLocalUrl(process.env.APP_DATABASE_URL)) && !process.argv.slice(3).includes("--yes")) {
     console.error(`This changes the books of "${slug}" on ${target}, which isn't a local database. If that is the one you mean, run it again with --yes.`);
     process.exit(2);
   }

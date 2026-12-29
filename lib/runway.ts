@@ -167,17 +167,17 @@ export async function nonCash(
     db.$queryRaw<Array<Record<string, number>>>`
       SELECT ${Prisma.join(sums, ", ")}
       FROM "JournalEntry" je
-      JOIN "JournalLine" jl ON jl."journalEntryId" = je."id"
-      JOIN "Account" a ON a."id" = jl."accountId"
-      WHERE ${bounds} (
+      JOIN "JournalLine" jl ON jl."workspaceId" = current_workspace_id() AND jl."journalEntryId" = je."id"
+      JOIN "Account" a ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId"
+      WHERE je."workspaceId" = current_workspace_id() AND ${bounds} (
             (a."type" = 'EXPENSE' AND ${SPENDS_NOTHING_SQL})
          OR (a."type" = 'ASSET' AND ${SPENDS_NOTHING_SQL} IS NOT TRUE
-             AND a."id" IN (SELECT "inventoryAccountId" FROM "Item")
+             AND a."id" IN (SELECT "inventoryAccountId" FROM "Item" WHERE "Item"."workspaceId" = current_workspace_id())
              AND (je."clientReference" LIKE ${`${RECLASS_PREFIX}%`}
-               OR EXISTS (SELECT 1 FROM "Transaction" t WHERE t."journalEntryId" IN (je."id", je."reversesId"))
-               OR EXISTS (SELECT 1 FROM "JournalEntry" c WHERE c."id" = je."reversesId" AND c."clientReference" LIKE ${`${RECLASS_PREFIX}%`}))))
+               OR EXISTS (SELECT 1 FROM "Transaction" t WHERE t."workspaceId" = current_workspace_id() AND t."journalEntryId" IN (je."id", je."reversesId"))
+               OR EXISTS (SELECT 1 FROM "JournalEntry" c WHERE c."workspaceId" = current_workspace_id() AND c."id" = je."reversesId" AND c."clientReference" LIKE ${`${RECLASS_PREFIX}%`}))))
     `,
-    db.$queryRaw<Array<{ date: Date | null }>>`SELECT MIN(je."date") AS "date" FROM "JournalEntry" je WHERE ${SPENDS_NOTHING_SQL} IS NOT TRUE`,
+    db.$queryRaw<Array<{ date: Date | null }>>`SELECT MIN(je."date") AS "date" FROM "JournalEntry" je WHERE je."workspaceId" = current_workspace_id() AND ${SPENDS_NOTHING_SQL} IS NOT TRUE`,
   ]);
   return { expense: Object.fromEntries(windows.map((w, i) => [w.key, Number(spent[0]?.[`w${i}`] ?? 0)])), booksStart: first[0]?.date ?? null };
 }

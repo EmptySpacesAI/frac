@@ -1,3 +1,4 @@
+import { fileMb } from "@/lib/fileLimit";
 import { after, NextResponse } from "next/server";
 import { mayImportBooks } from "@/lib/roles";
 import { revalidateBooks } from "@/lib/cache";
@@ -18,7 +19,7 @@ export const dynamic = "force-dynamic";
 // previews. Owners and accountants only: it adds accounts and a company's whole history.
 // A route, as the statement upload is: the files are past a server action's 1 MB.
 export async function POST(req: Request) {
-  const tooBig = "Those files are over 20 MB. From QuickBooks or Xero, export the Journal a year at a time and import each.";
+  const tooBig = `Those files are over ${fileMb(20)} MB. From QuickBooks or Xero, export the Journal a year at a time and import each.`;
   const up = await readUpload(req, {
     maxBytes: 2 * MAX_QBO_FILE_BYTES + 64 * 1024,
     tooBig,

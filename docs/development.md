@@ -118,7 +118,7 @@ production's environment regardless.
 `.github/workflows/deploy.yml`, on GitHub-hosted `ubuntu-latest` runners. Two jobs run
 on every pull request and every push to `main`, in parallel:
 
-- **`check`** — `tsc`, `check:actions` (`scripts/checkActionGuards.ts`: every export of a
+- **`check`** — `tsc`, `check:workspace` (`scripts/checkWorkspaceFilters.ts`: raw SQL names the company on every ledger table), `check:actions` (`scripts/checkActionGuards.ts`: every export of a
   `"use server"` file reaches a `require…` guard from `lib/auth`, or is named there as an
   exception with its reason), `verify:wise`, `verify:categorize`, `verify:sync`,
   `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:classes`, `verify:statements`, `verify:tools`, `verify:invoices`, `verify:bills`, `verify:accrual`, `verify:inventory`, `verify:loans`, `verify:assets`, `verify:mileage`, `verify:recurring`, `verify:homeoffice`, `verify:demo`, `verify:reports`, `verify:ai`, `verify:api`, `verify:receipts`, `verify:referral`, `verify:db`, `plugin:package` (the ChatGPT plugin's skills still

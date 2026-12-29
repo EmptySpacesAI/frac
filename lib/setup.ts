@@ -138,7 +138,7 @@ type BookedSetup = {
  * checklist's own counts, which the dashboard doesn't show.
  *
  * A WorkspaceDb, not a TenantDb and an id: the token, member and invitation
- * counts go through systemDb, past row-level security, so the workspace they
+ * counts go through systemDb, which adds no workspace, so the workspace they
  * count must be the one the rest of the queries are scoped to.
  */
 export async function overviewSetup(

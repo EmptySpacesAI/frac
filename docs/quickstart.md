@@ -12,7 +12,8 @@ until docker exec books-pg pg_isready -q -h localhost -U books; do sleep 1; done
 docker exec books-pg psql -U books -d rebase_books \
   -c "CREATE ROLE books_app LOGIN PASSWORD 'books_app'" \
   -c "GRANT USAGE ON SCHEMA public TO books_app" \
-  -c "ALTER DEFAULT PRIVILEGES FOR ROLE books IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO books_app"
+  -c "ALTER DEFAULT PRIVILEGES FOR ROLE books IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO books_app" \
+  -c "ALTER DATABASE rebase_books SET frac.disposable = 'on'"   # yours to wipe: DEV_AUTH_BYPASS below asks for it
 
 # The app
 cp .env.example .env
@@ -29,7 +30,8 @@ Open [localhost:4500](http://localhost:4500), and Acme's empty books are there.
 `DEV_AUTH_BYPASS` skips sign-in, and only your own machine can reach the app.
 `BOOKS_DATA_KEY` encrypts bank credentials, so keep a copy.
 
-- To put it on a server, with real sign-in, read [Deploying](deploying.md).
+- To put it on a server, with real sign-in, read [Deploying](deploying.md). Don't set
+  `frac.disposable` on a database that holds real books.
 - To work on the code and run its checks, read [Development](development.md).
 - To connect an AI assistant to your own copy, read [AI access](mcp.md), with your address
   in place of `my.usefrac.app`.

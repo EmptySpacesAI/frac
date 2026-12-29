@@ -96,7 +96,7 @@ async function main() {
 
   console.log("\n— one company's are its own —");
   check("another company sees none", (await dbB.transactionNote.count()) === 0 && (await notesOn(dbB, row.id)) === null);
-  check("…the unscoped client neither", (await systemDb.transactionNote.count()) === 0);
+  check("…the unscoped client neither", await systemDb.transactionNote.count().then(() => false, () => true));
   check("…can't write on this one's transaction", !(await addNote(dbB, { transactionId: row.id, text: "hi", by: as(sam) })).ok);
   check("…nor delete its notes, as an owner there", !(await deleteNote(dbB, olives, { userId: sam.id, role: "OWNER" })).ok && (await db.transactionNote.count({ where: { id: olives } })) === 1);
   const across = await dbB.transactionNote.create({ data: { transactionId: row.id, body: "x", who: "Sam", via: "web" } }).then(() => "written", (e) => String(e));

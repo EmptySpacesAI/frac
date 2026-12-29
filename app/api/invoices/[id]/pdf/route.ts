@@ -6,7 +6,7 @@ import { invoiceView } from "@/lib/invoices";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** One of the company's own invoices as a PDF, drafts included. Another company's id is a 404: row-level security hides it. */
+/** One of the company's own invoices as a PDF, drafts included. Another company's id is a 404: `db` finds only its own. */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { db, workspace } = await requireWorkspace();

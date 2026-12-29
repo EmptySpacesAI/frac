@@ -145,7 +145,7 @@ export async function removeTrip(db: WorkspaceDb, id: string): Promise<Result> {
 }
 
 async function held(tx: TenantDb, id: string): Promise<Trip> {
-  await tx.$queryRaw`SELECT "id" FROM "MileageTrip" WHERE "id" = ${id} FOR UPDATE`;
+  await tx.$queryRaw`SELECT "id" FROM "MileageTrip" WHERE "MileageTrip"."workspaceId" = current_workspace_id() AND "id" = ${id} FOR UPDATE`;
   const t = await tx.mileageTrip.findUnique({ where: { id }, select: TRIP_SELECT });
   if (!t) throw new Refused("That trip is no longer here.");
   return t;
@@ -169,7 +169,7 @@ export async function bookMileage(
   try {
     return await db.$tx(async (tx) => {
       // Held, so two bookings at once take turns and the second finds none left.
-      await tx.$queryRaw`SELECT "id" FROM "MileageTrip" WHERE "journalEntryId" IS NULL ORDER BY "id" FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "MileageTrip" WHERE "MileageTrip"."workspaceId" = current_workspace_id() AND "journalEntryId" IS NULL ORDER BY "id" FOR UPDATE`;
       const lockedThrough = await booksLockedThrough(tx);
       const trips = (await tx.mileageTrip.findMany({ where: { date: inYear(year), journalEntryId: null }, select: TRIP_SELECT, orderBy: [{ date: "asc" }, { id: "asc" }] })).filter(
         (t) => tripCents(t) !== null && !isLocked(t.date, lockedThrough)

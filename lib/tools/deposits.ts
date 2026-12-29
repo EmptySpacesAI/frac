@@ -70,10 +70,10 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
     // after its sale. Told apart by the database, since a year is a line a sale.
     db.$queryRaw<Array<{ date: Date }>>`
       SELECT DISTINCT e."date" FROM "JournalEntry" e
-      JOIN "JournalLine" l ON l."journalEntryId" = e."id" AND l."memo" = ${memo.clearing}
-      WHERE e."clientReference" LIKE ${`${prefix}%`}
+      JOIN "JournalLine" l ON l."workspaceId" = current_workspace_id() AND l."journalEntryId" = e."id" AND l."memo" = ${memo.clearing}
+      WHERE e."workspaceId" = current_workspace_id() AND e."clientReference" LIKE ${`${prefix}%`}
         AND (CASE WHEN ${sales} THEN l."debitCents" ELSE l."creditCents" END) > 0
-        AND NOT EXISTS (SELECT 1 FROM "JournalEntry" r WHERE r."reversesId" = e."id")`,
+        AND NOT EXISTS (SELECT 1 FROM "JournalEntry" r WHERE r."workspaceId" = current_workspace_id() AND r."reversesId" = e."id")`,
     sales
       ? []
       : db.journalLine.findMany({

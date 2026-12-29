@@ -2,6 +2,7 @@ import { cache } from "react";
 import { fiscalMonth } from "@/lib/fiscalYear";
 import type { Prisma } from "@prisma/client";
 import { systemDb, type TenantDb, type WorkspaceDb } from "@/lib/db";
+import { onDisposableDatabase } from "@/lib/disposableDb";
 import { Refused } from "@/lib/result";
 import { dataKey, decryptSecret, encryptSecret } from "@/lib/crypto";
 import { DEFAULT_TIME_ZONE, isTimeZone } from "@/lib/period";
@@ -140,22 +141,6 @@ export async function aiTurnedOn(db: TenantDb): Promise<boolean> {
 
 type SettingsPatch = Omit<Prisma.WorkspaceSettingsUncheckedCreateInput, "workspaceId">;
 
-let auroraAnswer: Promise<boolean> | null = null;
-
-/**
- * Whether the app's database is Aurora: production's, or production's through
- * a tunnel from a laptop. Asked once.
- */
-function onAurora(): Promise<boolean> {
-  auroraAnswer ??= systemDb.$queryRaw<Array<{ aurora: boolean }>>`SELECT to_regproc('aurora_version') IS NOT NULL AS aurora`
-    .then(([row]) => row?.aurora !== false)
-    .catch((e) => {
-      auroraAnswer = null;
-      throw e;
-    });
-  return auroraAnswer;
-}
-
 export async function updateWorkspaceSettings(db: WorkspaceDb, data: SettingsPatch) {
   // Production has a key (SSM /factor/BOOKS_DATA_KEY); a task started without
   // it must not quietly store a bank token in the clear (D1-12) — nor must a
@@ -166,7 +151,7 @@ export async function updateWorkspaceSettings(db: WorkspaceDb, data: SettingsPat
   if (
     !dataKey() &&
     SECRET_FIELDS.some((f) => typeof data[f as SecretField] === "string" && data[f as SecretField]) &&
-    (process.env.NODE_ENV === "production" || (await onAurora()))
+    (process.env.NODE_ENV === "production" || !(await onDisposableDatabase()))
   ) {
     console.error("[settings] BOOKS_DATA_KEY is not set — refusing to store a bank credential unencrypted.");
     throw new Refused(`${BRAND.name} can't store bank credentials safely right now, so nothing was saved. Try again later, or write to us.`);

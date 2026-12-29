@@ -5,6 +5,8 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   const production = process.env.NODE_ENV === "production";
+  // Amplify gives the app its database, with TLS checked in lib/db.ts, and no URL.
+  const amplify = Boolean(process.env.AMPLIFY_BACKEND_BRANCH_ARN);
   // host.docker.internal is how a container on a laptop reaches the local
   // Postgres — a smoke test of the image, never a production database.
   const isLocal = (url: string | undefined) => /@(localhost|127\.0\.0\.1|host\.docker\.internal)[:/]/.test(url ?? "");
@@ -17,11 +19,11 @@ export async function register() {
   // Without the runtime URL nothing but /login renders, and /login is the
   // health check: the task turned healthy and served a site where every
   // sign-in failed. Thrown, like the rest below, so it never does.
-  if (production && !process.env.APP_DATABASE_URL?.trim()) {
+  if (production && !amplify && !process.env.APP_DATABASE_URL?.trim()) {
     throw new Error("APP_DATABASE_URL is not set. See docs/database.md → \"Two roles\".");
   }
 
-  if (production) {
+  if (production && !amplify) {
     for (const name of ["DATABASE_URL", "APP_DATABASE_URL"] as const) {
       const url = process.env[name];
       if (!url || isLocal(url)) continue;
@@ -92,7 +94,7 @@ export async function register() {
 
   // M42: Prisma's default pool is num_cpus*2+1 — as few as 3 on a Fargate task — and a
   // dashboard load alone runs several concurrent transactions.
-  if (production && !isLocal(process.env.APP_DATABASE_URL) && !/[?&]connection_limit=/.test(process.env.APP_DATABASE_URL ?? "")) {
+  if (production && !amplify && !isLocal(process.env.APP_DATABASE_URL) && !/[?&]connection_limit=/.test(process.env.APP_DATABASE_URL ?? "")) {
     console.warn(
       "  ⚠  APP_DATABASE_URL has no connection_limit; add &connection_limit=10&pool_timeout=45. See docs/database.md → \"Two roles\".\n"
     );

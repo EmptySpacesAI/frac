@@ -31,9 +31,9 @@ type LockRow = { booksLockedThrough: Date | null; booksLockedAt: Date | null; bo
 async function lockRow(db: TenantDb, share: boolean): Promise<LockRow | null> {
   const rows = share
     ? await db.$queryRaw<LockRow[]>`
-        SELECT "booksLockedThrough", "booksLockedAt", "booksLandedCarried" FROM "WorkspaceSettings" FOR SHARE`
+        SELECT "booksLockedThrough", "booksLockedAt", "booksLandedCarried" FROM "WorkspaceSettings" WHERE "WorkspaceSettings"."workspaceId" = current_workspace_id() FOR SHARE`
     : await db.$queryRaw<LockRow[]>`
-        SELECT "booksLockedThrough", "booksLockedAt", "booksLandedCarried" FROM "WorkspaceSettings"`;
+        SELECT "booksLockedThrough", "booksLockedAt", "booksLandedCarried" FROM "WorkspaceSettings" WHERE "WorkspaceSettings"."workspaceId" = current_workspace_id()`;
   return rows[0] ?? null;
 }
 
@@ -50,7 +50,7 @@ async function landedAfter(db: TenantDb, through: Date, at: Date | null): Promis
  * taking it FOR SHARE before this is how two of them would deadlock.
  */
 export async function oneAtATime(tx: TenantDb): Promise<void> {
-  await tx.$queryRaw`SELECT 1 FROM "WorkspaceSettings" FOR UPDATE`;
+  await tx.$queryRaw`SELECT 1 FROM "WorkspaceSettings" WHERE "WorkspaceSettings"."workspaceId" = current_workspace_id() FOR UPDATE`;
 }
 
 /**
@@ -179,7 +179,7 @@ async function closing(db: WorkspaceDb, through: Date): Promise<Date | null> {
   await ensureWorkspaceSettings(db);
   return db.$tx(async (tx) => {
     const rows = await tx.$queryRaw<LockRow[]>`
-      SELECT "booksLockedThrough", "booksLockedAt", "booksLandedCarried" FROM "WorkspaceSettings" FOR UPDATE`;
+      SELECT "booksLockedThrough", "booksLockedAt", "booksLandedCarried" FROM "WorkspaceSettings" WHERE "WorkspaceSettings"."workspaceId" = current_workspace_id() FOR UPDATE`;
     const row = rows[0];
     const was = row?.booksLockedThrough ?? null;
     if (was && through.getTime() <= was.getTime()) return was;

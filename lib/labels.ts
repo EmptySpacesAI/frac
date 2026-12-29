@@ -194,7 +194,7 @@ export async function setLabels(
       if (rows.length !== ids.length) {
         throw new Refused(ids.length === 1 ? "That transaction is gone. Reload the page." : "Some of those transactions are gone. Reload the page.");
       }
-      // Each label must be ours (RLS hides any other), of the kind its place
+      // Each label must be ours (`tx` finds no other company's), of the kind its place
       // takes, and not archived.
       const wanted: Array<[string, LabelKind]> = [
         ...(one.classId ? [[one.classId, "CLASS"] as [string, LabelKind]] : []),
@@ -316,17 +316,17 @@ export async function profitAndLossByLabel(
       SELECT jl."accountId", ${column} AS "labelId", t."id" IS NULL AS "noTransaction",
              SUM(jl."debitCents") AS debit, SUM(jl."creditCents") AS credit
       FROM "JournalLine" jl
-      JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-      JOIN "Account" a ON a."id" = jl."accountId" AND a."type" IN ('INCOME', 'EXPENSE')
-      LEFT JOIN "JournalEntry" ro ON ro."id" = je."reversesId"
-      LEFT JOIN "JournalLine" moved ON moved."id" = CASE
+      JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+      JOIN "Account" a ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId" AND a."type" IN ('INCOME', 'EXPENSE')
+      LEFT JOIN "JournalEntry" ro ON ro."workspaceId" = current_workspace_id() AND ro."id" = je."reversesId"
+      LEFT JOIN "JournalLine" moved ON moved."workspaceId" = current_workspace_id() AND moved."id" = CASE
         WHEN COALESCE(ro."clientReference", je."clientReference") LIKE ${`${RECLASS_PREFIX}%`}
         THEN split_part(COALESCE(ro."clientReference", je."clientReference"), ':', 2) END
-      LEFT JOIN "Transaction" own ON own."journalEntryId" = je."id"
-      LEFT JOIN "Transaction" reversed ON reversed."journalEntryId" = ro."id"
-      LEFT JOIN "Transaction" corrected ON corrected."journalEntryId" = moved."journalEntryId"
-      LEFT JOIN "Transaction" t ON t."id" = COALESCE(own."id", reversed."id", corrected."id")
-      WHERE ${STATEMENT_ENTRY_SQL} AND je."date" >= ${from} AND je."date" <= ${to}
+      LEFT JOIN "Transaction" own ON own."workspaceId" = current_workspace_id() AND own."journalEntryId" = je."id"
+      LEFT JOIN "Transaction" reversed ON reversed."workspaceId" = current_workspace_id() AND reversed."journalEntryId" = ro."id"
+      LEFT JOIN "Transaction" corrected ON corrected."workspaceId" = current_workspace_id() AND corrected."journalEntryId" = moved."journalEntryId"
+      LEFT JOIN "Transaction" t ON t."workspaceId" = current_workspace_id() AND t."id" = COALESCE(own."id", reversed."id", corrected."id")
+      WHERE jl."workspaceId" = current_workspace_id() AND ${STATEMENT_ENTRY_SQL} AND je."date" >= ${from} AND je."date" <= ${to}
       GROUP BY 1, 2, 3`,
     accounts: await tx.account.findMany({ where: { type: { in: ["INCOME", "EXPENSE"] } }, select: { id: true, code: true, name: true, type: true } }),
     labels: await tx.label.findMany({ where: { kind }, select: { id: true, name: true } }),

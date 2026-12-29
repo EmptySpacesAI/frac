@@ -1,3 +1,4 @@
+import { fileMb } from "@/lib/fileLimit";
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import { requireWorkspace, VIEW_ONLY, type WorkspaceContext } from "@/lib/auth/workspace";
@@ -57,7 +58,7 @@ export async function readUpload(req: Request, limits: UploadLimits): Promise<Up
 
 /** One file of up to 10 MB to attach, in the form's `file`: a receipt, a bill's own file, a document. */
 export async function readUploadForm(req: Request): Promise<{ ok: true; ctx: WorkspaceContext; form: FormData; file: File } | { ok: false; response: NextResponse }> {
-  const up = await readUpload(req, { maxBytes: MAX_UPLOAD_BYTES, tooBig: "That file is over 10 MB." });
+  const up = await readUpload(req, { maxBytes: MAX_UPLOAD_BYTES, tooBig: `That file is over ${fileMb(10)} MB.` });
   if (!up.ok) return up;
   const file = up.form.get("file");
   if (!(file instanceof File)) return { ok: false, response: refuseUpload("Pick a file to attach.", 400) };

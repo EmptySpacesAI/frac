@@ -48,6 +48,8 @@
     "verify:referral": "TZ=UTC tsx scripts/verifyReferral.ts",
     "verify:db": "TZ=UTC tsx scripts/verifyDb.ts",
     "check:actions": "tsx scripts/checkActionGuards.ts",
+    "check:workspace": "tsx scripts/checkWorkspaceFilters.ts",
+    "amplify:migrations": "tsx scripts/amplifyMigrations.ts",
     "render:og": "tsx scripts/renderOg.tsx",
     "workspace": "TZ=UTC tsx scripts/workspace.ts",
     "plugin:package": "tsx scripts/packagePlugin.ts",
@@ -70,7 +72,9 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.25.0",
+    "@aws-amplifygen3/db-js": "1.0.0",
     "@modelcontextprotocol/sdk": "1.32.3",
+    "@prisma/adapter-pg": "6.19.3",
     "@prisma/client": "^6.19.3",
     "better-auth": "^1.7.32",
     "class-variance-authority": "^0.7.1",
@@ -79,6 +83,7 @@
     "lucide-react": "^1.96.0",
     "next": "16.5.3",
     "next-themes": "^0.4.6",
+    "pg": "^8",
     "radix-ui": "^1.9.1",
     "react": "19.3.1",
     "react-day-picker": "^10.0.3",
@@ -89,8 +94,10 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@aws-amplifygen3/adapter-nextjs": "1.1.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.12",
+    "@types/pg": "^8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "prisma": "^6.19.3",

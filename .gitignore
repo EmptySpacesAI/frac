@@ -18,3 +18,10 @@ plugin/dist/
 # ALT Mistral, the social card's display face, is a third-party font we may not
 # redistribute: supply it locally to run `pnpm render:og` (scripts/renderOg.tsx).
 scripts/assets/*.otf
+
+# Amplify's copy of prisma/migrations and its build (scripts/amplifyMigrations.ts, docs/amplify.md).
+/migrations/
+/.amplify/
+/.secrets/
+/amplify.local.json
+/BUILD_SHA

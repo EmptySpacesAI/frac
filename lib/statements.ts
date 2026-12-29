@@ -94,8 +94,8 @@ function itemsSql(a: StatementAccount): Prisma.Sql {
              CASE WHEN own."transferPairId" IS NOT NULL THEN sign(jl."debitCents" - jl."creditCents") END AS "way",
              ${inOut} AS "netIn"
       FROM "JournalLine" jl
-      LEFT JOIN "Transaction" own ON own."journalEntryId" = jl."journalEntryId"
-      WHERE jl."accountId" = ${a.id} AND own."isPending" IS NOT TRUE
+      LEFT JOIN "Transaction" own ON own."workspaceId" = current_workspace_id() AND own."journalEntryId" = jl."journalEntryId"
+      WHERE jl."workspaceId" = current_workspace_id() AND jl."accountId" = ${a.id} AND own."isPending" IS NOT TRUE
       GROUP BY 1, 2, 3, 4 HAVING ${inOut} <> 0
     ),
     item AS (
@@ -105,12 +105,12 @@ function itemsSql(a: StatementAccount): Prisma.Sql {
              ${a.isCard ? Prisma.sql`-side."netIn"` : Prisma.sql`side."netIn"`}::bigint AS "amountCents",
              je."id" AS "entryId"
       FROM side
-      JOIN "JournalEntry" je ON je."id" = side."entryId"
-      LEFT JOIN "Transaction" half ON half."transferPairId" = side."transferPairId" AND sign(half."amountCents") = side."way"
-      LEFT JOIN "Transaction" t ON t."id" = COALESCE(half."id", side."ownId")
+      JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = side."entryId"
+      LEFT JOIN "Transaction" half ON half."workspaceId" = current_workspace_id() AND half."transferPairId" = side."transferPairId" AND sign(half."amountCents") = side."way"
+      LEFT JOIN "Transaction" t ON t."workspaceId" = current_workspace_id() AND t."id" = COALESCE(half."id", side."ownId")
       -- A pending charge declined after its month was closed keeps its entry,
       -- and a reversal takes it off: neither was ever on a statement.
-      WHERE NOT EXISTS (SELECT 1 FROM "Transaction" p WHERE p."journalEntryId" = je."reversesId" AND p."isPending")
+      WHERE NOT EXISTS (SELECT 1 FROM "Transaction" p WHERE p."workspaceId" = current_workspace_id() AND p."journalEntryId" = je."reversesId" AND p."isPending")
     )`;
 }
 
@@ -304,7 +304,7 @@ const WRITE_WAIT = { maxWait: 10_000, timeout: 30_000 };
 
 /** The account's row held until the transaction ends: one change at a time to its statements. NO KEY: a sync booking to it doesn't wait. */
 async function holdAccount(tx: TenantDb, accountId: string): Promise<StatementAccount> {
-  await tx.$queryRaw`SELECT 1 FROM "Account" WHERE "id" = ${accountId} FOR NO KEY UPDATE`;
+  await tx.$queryRaw`SELECT 1 FROM "Account" WHERE "Account"."workspaceId" = current_workspace_id() AND "id" = ${accountId} FOR NO KEY UPDATE`;
   const row = await tx.account.findUnique({ where: { id: accountId }, select: ACCOUNT_SELECT });
   const account = row && asStatementAccount(row);
   if (!account) throw new Refused("Only a bank or card account has statements to reconcile.");
@@ -497,7 +497,7 @@ export const entryItem = (id: string) => `e:${id}`;
  */
 export async function moveTick(tx: TenantDb, from: string, to: string, accountId?: string): Promise<void> {
   await tx.$queryRaw`
-    SELECT 1 FROM "Account" WHERE "id" IN (SELECT "accountId" FROM "StatementLine" WHERE "itemKey" IN (${from}, ${to}))
+    SELECT 1 FROM "Account" WHERE "Account"."workspaceId" = current_workspace_id() AND "id" IN (SELECT "accountId" FROM "StatementLine" WHERE "StatementLine"."workspaceId" = current_workspace_id() AND "itemKey" IN (${from}, ${to}))
       ${accountId ? Prisma.sql`AND "id" = ${accountId}` : Prisma.empty}
     ORDER BY "id" FOR NO KEY UPDATE`;
   const ticks = await tx.statementLine.findMany({

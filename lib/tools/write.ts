@@ -1,3 +1,4 @@
+import { fileBytes } from "@/lib/fileLimit";
 import type { WorkspaceDb } from "@/lib/db";
 import { NORMAL_BALANCE } from "@/lib/accounts";
 import { decodeStatement, parseCsv } from "@/lib/csvImport";
@@ -21,7 +22,7 @@ import { Dates1904, DATES_1904, looksLikeXlsx, NotASpreadsheet, readXlsx, zipEnt
 // rows: the bank's side is the payout or the withdrawal, which the bank's
 // feed or statement brings, and which belongs on the same clearing account (lib/tools/deposits.ts).
 
-export const MAX_TOOL_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_TOOL_FILE_BYTES = fileBytes(10);
 /** Entries written per database transaction, as a ledger import has (lib/quickbooksImport.ts). */
 const BATCH = 100;
 const REMOVE_BATCH = 1000;

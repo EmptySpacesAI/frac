@@ -66,9 +66,9 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
     db.$queryRaw<LastTxnRow[]>`
       SELECT jl."accountId" AS "accountId", MAX(je."date") AS "lastDate"
       FROM "JournalLine" jl
-      JOIN "Account" a ON a."id" = jl."accountId"
-      JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-      WHERE a."type" = ${activeType} AND a."isArchived" = false
+      JOIN "Account" a ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId"
+      JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+      WHERE jl."workspaceId" = current_workspace_id() AND a."type" = ${activeType} AND a."isArchived" = false
       GROUP BY jl."accountId"
     `,
     mercuryIsLive(db),

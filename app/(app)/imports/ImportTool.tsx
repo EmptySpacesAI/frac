@@ -1,5 +1,6 @@
 "use client";
 
+import { fileBytes, fileMb } from "@/lib/fileLimit";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -27,7 +28,7 @@ import type { ToolPreview } from "@/lib/tools/write";
 type Answer = ToolPreview | { ok: true; background: true } | { ok: false; error: string; partial?: { entries: number } };
 type Picked = Choices & { intoId?: string };
 
-const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_BYTES = fileBytes(10);
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 /** Roles a file may keep in several columns: amounts add up (Amazon has three fees), and a name can be in two. */
 const ADDS_UP = (r: { role: Role; money: boolean }) => r.money || r.role === "description" || r.role === "employee";
@@ -232,7 +233,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
               const f = e.target.files?.[0] ?? null;
               setFile(f);
               reset();
-              if (f && f.size > MAX_BYTES) return setError("That file is over 10 MB. Export a shorter period at a time and import each.");
+              if (f && f.size > MAX_BYTES) return setError(`That file is over ${fileMb(10)} MB. Export a shorter period at a time and import each.`);
               if (f && tool) void check(f, tool, {}, true);
             }}
           />

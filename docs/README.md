@@ -7,6 +7,7 @@ New here? Start with the [README](../README.md), or [run Frac yourself](quicksta
 | [Quick start](quickstart.md) | Frac on your own machine, in one block of commands |
 | [Development](development.md) | Local setup, signing in locally, CI |
 | [Deploying](deploying.md) | Images, environment variables, the scheduled bank sync |
+| [On AWS Amplify](amplify.md) | How the hosted copy runs: Amplify and its own Postgres, no containers |
 | [Database](database.md) | The two roles, TLS, secrets at rest, schema changes |
 | [Workspaces and row-level security](workspaces.md) | How companies are kept apart, adding a ledger model, the admin command line |
 | [Sign-in](sign-in.md) | Google and email, sessions, invitations |

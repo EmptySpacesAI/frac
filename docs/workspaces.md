@@ -4,7 +4,25 @@ A **workspace** is one company's books. `Workspace`, `Membership` (user ↔ work
 role `OWNER` | `ACCOUNTANT` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
 `Account`, `JournalEntry`, `JournalLine`, `Transaction`, the invoices, bills, receipts and the rest, down to
 `WorkspaceSettings` (the bank tokens); `TENANT_TABLES` in `lib/db.ts` is the list, kept there and not
-here — has a `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
+here — has a `workspaceId`, and two layers, each enough on its own, decide which rows a request can see.
+
+## Two layers
+
+1. **The code names the company on every query.** `workspaceDb(id)` adds `workspaceId` to the
+   `where` of every read, change and delete and to every new row (`withinWorkspace` in
+   `lib/db.ts`), and refuses a row that names another company. SQL written by hand carries
+   `"workspaceId" = current_workspace_id()` on each ledger table it touches;
+   `pnpm run check:workspace` fails on one that doesn't. `systemDb` refuses a ledger table
+   unless the call names the company.
+2. **Postgres holds the same line** with a row-level-security policy on every ledger table,
+   for the app's own role (`books_app`).
+
+`ROW_LEVEL_SECURITY=off` lets the app run on the first alone, for a Postgres that offers one
+login which the policies don't bind; on [AWS Amplify](amplify.md), which is one, the app
+does so by itself. Leave it unset anywhere the second role is possible.
+`scripts/ciDbCheck.sh` runs every suite both ways: `CODE_LAYER_ONLY=1` connects as the
+tables' owner, on the driver and the Postgres version Amplify uses, with a second
+company's year of books beside each suite's.
 
 Roles are defined in `lib/roles.ts` and enforced in `lib/auth/workspace.ts` —
 `requireRenderedOwner`, `requireRenderedCloser`, and `requireEditor` for anything that
@@ -36,8 +54,8 @@ How a request gets its books:
 
 What that buys, all checked by `pnpm run verify:rls`:
 
-- **A forgotten filter fails closed.** Unscoped (`systemDb`, or a raw query outside
-  `db`) the policies match no row, so the answer is "nothing", never "everyone's".
+- **A forgotten filter fails closed.** `systemDb` refuses the query, and for a raw one
+  outside `db` the policies match no row: the answer is never "everyone's".
   `rebuildJournalEntries` (`lib/rebuild.ts`) deletes by id, but a forgotten where
   would still take only the workspace's own rows, because RLS says so.
 - **No cross-workspace references.** Foreign-key checks bypass RLS, so every key
@@ -52,7 +70,8 @@ What that buys, all checked by `pnpm run verify:rls`:
   the policy's `WITH CHECK`.
 - **The activity log is append-only.** `books_app` may read and add `ActivityEvent`
   rows, not change or delete them (`20261027121000_activity_append_only`); deleting a
-  company still empties it, since a foreign key's cascade runs as the table's owner.
+  company still empties it, since a foreign key's cascade runs as the table's owner. The
+  code refuses the change as well.
 
 `systemDb` is for the global tables only — auth, API tokens, the cron loop, `pnpm workspace`.
 
@@ -87,7 +106,7 @@ pointing at the wrong role, or a migration added a table that step 4 below misse
    policy copied from the existing ones.
 3. If users can choose what it references, make that foreign key composite.
 4. Add it to `TENANT_TABLES` in `lib/db.ts` and to `TenantDb`, and extend
-   `scripts/verifyRls.ts`.
+   `scripts/verifyRls.ts`. The list is also what puts the code's filter on it.
 
 ## The demo company
 

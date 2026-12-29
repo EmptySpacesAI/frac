@@ -7,8 +7,9 @@
 // back as JavaScript numbers) to avoid float drift.
 // Enum-like fields are plain strings; the allowed values are documented inline.
 //
-// Multi-tenant: every ledger table carries `workspaceId` and is isolated by
-// Postgres row-level security, not by application `where` clauses. Read
+// Multi-tenant: every ledger table carries `workspaceId` and is isolated
+// twice: lib/db.ts puts it on every query, and Postgres row-level security
+// holds the same line. Raw SQL has to name it (`pnpm check:workspace`). Read
 // docs/workspaces.md ("Adding a ledger model") before adding a
 // model or touching lib/db.ts. In short:
 //   - A new ledger model needs `workspaceId` with the same dbgenerated default,

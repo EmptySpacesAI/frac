@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 const MAX_KEYS = 100_000;
 
 /**
- * Counts events per key over a sliding window, in this process's memory: Frac
- * runs one task, and a restart forgetting the counts is fine. Keys whose
+ * Counts events per key over a sliding window, in this process's memory:
+ * a restart forgetting the counts is fine, and a host running several copies
+ * of the app allows each of them `max`. Keys whose
  * window has emptied are forgotten once there are many, at most once a
  * minute, so a spray of made-up keys can't make every count walk the map.
  *

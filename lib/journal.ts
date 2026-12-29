@@ -143,18 +143,18 @@ export async function lockForEdit(
 ): Promise<void> {
   const lineIds = [...new Set(rows.lineIds ?? [])];
   const viaLines = lineIds.length
-    ? await tx.$queryRaw<Array<{ id: string }>>`SELECT DISTINCT "journalEntryId" AS "id" FROM "JournalLine" WHERE "id" IN (${Prisma.join(lineIds)})`
+    ? await tx.$queryRaw<Array<{ id: string }>>`SELECT DISTINCT "journalEntryId" AS "id" FROM "JournalLine" WHERE "JournalLine"."workspaceId" = current_workspace_id() AND "id" IN (${Prisma.join(lineIds)})`
     : [];
   const entryIds = [...new Set([...(rows.entryIds ?? []), ...viaLines.map((r) => r.id)])].sort();
   const viaEntries = entryIds.length
-    ? await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Transaction" WHERE "journalEntryId" IN (${Prisma.join(entryIds)})`
+    ? await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Transaction" WHERE "Transaction"."workspaceId" = current_workspace_id() AND "journalEntryId" IN (${Prisma.join(entryIds)})`
     : [];
   const transactionIds = [...new Set([...(rows.transactionIds ?? []), ...viaEntries.map((r) => r.id)])].sort();
   if (transactionIds.length) {
-    await tx.$queryRaw`SELECT 1 FROM "Transaction" WHERE "id" IN (${Prisma.join(transactionIds)}) ORDER BY "id" FOR UPDATE`;
+    await tx.$queryRaw`SELECT 1 FROM "Transaction" WHERE "Transaction"."workspaceId" = current_workspace_id() AND "id" IN (${Prisma.join(transactionIds)}) ORDER BY "id" FOR UPDATE`;
   }
   if (entryIds.length) {
-    await tx.$queryRaw`SELECT 1 FROM "JournalEntry" WHERE "id" IN (${Prisma.join(entryIds)}) ORDER BY "id" FOR UPDATE`;
+    await tx.$queryRaw`SELECT 1 FROM "JournalEntry" WHERE "JournalEntry"."workspaceId" = current_workspace_id() AND "id" IN (${Prisma.join(entryIds)}) ORDER BY "id" FOR UPDATE`;
   }
 }
 
@@ -171,18 +171,18 @@ export async function lockFreeLines(tx: TenantDb, lineIds: string[]): Promise<Se
   const ids = [...new Set(lineIds)];
   if (ids.length === 0) return new Set();
   const lines = await tx.$queryRaw<Array<{ id: string; entryId: string }>>`
-    SELECT "id", "journalEntryId" AS "entryId" FROM "JournalLine" WHERE "id" IN (${Prisma.join(ids)})`;
+    SELECT "id", "journalEntryId" AS "entryId" FROM "JournalLine" WHERE "JournalLine"."workspaceId" = current_workspace_id() AND "id" IN (${Prisma.join(ids)})`;
   const entryIds = [...new Set(lines.map((l) => l.entryId))];
   if (entryIds.length === 0) return new Set();
   // A feed line's entry has its transaction; one whose transaction another
   // edit holds is left out here, before its entry is tried.
   const txnLocked = await tx.$queryRaw<Array<{ entryId: string }>>`
-    SELECT "journalEntryId" AS "entryId" FROM "Transaction" WHERE "journalEntryId" IN (${Prisma.join(entryIds)})
+    SELECT "journalEntryId" AS "entryId" FROM "Transaction" WHERE "Transaction"."workspaceId" = current_workspace_id() AND "journalEntryId" IN (${Prisma.join(entryIds)})
     ORDER BY "id" FOR UPDATE SKIP LOCKED`;
   const free = [...new Set(txnLocked.map((t) => t.entryId))].sort();
   if (free.length === 0) return new Set();
   const entryLocked = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT "id" FROM "JournalEntry" WHERE "id" IN (${Prisma.join(free)}) ORDER BY "id" FOR UPDATE SKIP LOCKED`;
+    SELECT "id" FROM "JournalEntry" WHERE "JournalEntry"."workspaceId" = current_workspace_id() AND "id" IN (${Prisma.join(free)}) ORDER BY "id" FOR UPDATE SKIP LOCKED`;
   const locked = new Set(entryLocked.map((e) => e.id));
   return new Set(lines.filter((l) => locked.has(l.entryId)).map((l) => l.id));
 }

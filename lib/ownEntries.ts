@@ -68,6 +68,6 @@ export const SPENDS_NOTHING_SQL = Prisma.sql`(
   OR je."clientReference" ~ '^disposal:[a-z0-9]{20,}$'
   OR je."clientReference" ~ '^stock:[a-z0-9]{20,}$'
   OR (je."clientReference" ~ '^mileage:[a-z0-9]{20,}$' AND EXISTS (
-    SELECT 1 FROM "JournalLine" ol JOIN "Account" oa ON oa."id" = ol."accountId"
-    WHERE ol."journalEntryId" = je."id" AND ol."creditCents" > 0 AND oa."type" = 'EQUITY'))
+    SELECT 1 FROM "JournalLine" ol JOIN "Account" oa ON oa."workspaceId" = current_workspace_id() AND oa."id" = ol."accountId"
+    WHERE ol."workspaceId" = current_workspace_id() AND ol."journalEntryId" = je."id" AND ol."creditCents" > 0 AND oa."type" = 'EQUITY'))
 )`;

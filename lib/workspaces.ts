@@ -364,7 +364,8 @@ export async function createWorkspace(input: {
       const slugClash =
         e instanceof Prisma.PrismaClientKnownRequestError &&
         e.code === "P2002" &&
-        String((e.meta as { target?: unknown } | undefined)?.target ?? "").includes("slug");
+        // Where the constraint is named depends on the driver (lib/db.ts), so the whole of it is looked through.
+        JSON.stringify(e.meta ?? {}).includes("slug");
       if (!slugClash || input.slug !== undefined || attempt >= 2) throw e;
     }
   }
@@ -411,7 +412,7 @@ async function createWorkspaceOnce(
       owner = "invited";
     }
     await scopeTo(tx, workspace.id);
-    await tx.account.createMany({ data: defaultAccountRows(chartFor(input.profile ?? null)), skipDuplicates: true });
+    await tx.account.createMany({ data: defaultAccountRows(chartFor(input.profile ?? null)).map((a) => ({ ...a, workspaceId: workspace.id })), skipDuplicates: true });
     await tx.workspaceSettings.create({
       data: {
         workspaceId: workspace.id,
@@ -610,7 +611,7 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
   await systemDb.$transaction(
     async (tx) => {
       await scopeTo(tx, workspaceId);
-      await tx.journalLine.deleteMany({});
+      await tx.journalLine.deleteMany({ where: { workspaceId } });
       await tx.workspace.delete({ where: { id: workspaceId } });
     },
     { timeout: 60_000 }

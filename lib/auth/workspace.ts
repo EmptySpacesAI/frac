@@ -2,6 +2,7 @@ import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
+import { onDisposableDatabase } from "@/lib/disposableDb";
 import { clientIp, addressBucket } from "@/lib/oauthHttp";
 import { mayCloseBooks, mayEdit, type Role } from "@/lib/roles";
 import { slidingWindow } from "@/lib/slidingWindow";
@@ -240,21 +241,13 @@ export async function requireRenderedCloser(
 // The bypass makes its user an OWNER of every company in the database. An
 // SSH tunnel to production is localhost too, and only one blank line in a
 // tunnel's .env kept the bypass off there — so the server itself is asked:
-// not Aurora, or nothing (D1-15).
-let devDatabaseChecked: Promise<void> | null = null;
-function assertDevDatabase(): Promise<void> {
-  return (devDatabaseChecked ??= systemDb.$queryRaw<Array<{ aurora: boolean }>>`
-    SELECT to_regproc('aurora_version') IS NOT NULL AS aurora
-  `
-    .then(([row]) => {
-      if (row?.aurora !== false) {
-        throw new Error("DEV_AUTH_BYPASS is on, but this database is Aurora (a tunnel to production?). Refusing to sign in as the dev user.");
-      }
-    })
-    .catch((e) => {
-      devDatabaseChecked = null;
-      throw e;
-    }));
+// marked disposable, or nothing (D1-15).
+async function assertDevDatabase(): Promise<void> {
+  if (await onDisposableDatabase()) return;
+  throw new Error(
+    "DEV_AUTH_BYPASS is on, but this database isn't marked disposable (a tunnel to production?). Refusing to sign in as the dev user. " +
+      "If it is yours to wipe: ALTER DATABASE <name> SET frac.disposable = 'on' (docs/development.md → \"Local dev\"), then restart."
+  );
 }
 
 /**

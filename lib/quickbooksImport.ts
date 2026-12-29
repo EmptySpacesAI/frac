@@ -1,3 +1,4 @@
+import { fileBytes } from "@/lib/fileLimit";
 import type { WorkspaceDb } from "@/lib/db";
 import { NORMAL_BALANCE, QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 import { decodeStatement, parseCsv } from "@/lib/csvImport";
@@ -40,7 +41,7 @@ import { Dates1904, DATES_1904, looksLikeXlsx, NotASpreadsheet, readXlsx } from 
 // payables included — so connect a bank from the day after the Journal ends.
 
 /** A file's ceiling: a decade of a small business's Journal is a few MB as .xlsx, more as CSV. */
-export const MAX_QBO_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_QBO_FILE_BYTES = fileBytes(20);
 /** Past this many journal lines, a year at a time: each entry is a write. */
 const MAX_LINES = 60_000;
 /** Entries written per database transaction: a failure loses one batch, and importing again resumes. */

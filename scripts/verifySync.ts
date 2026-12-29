@@ -418,6 +418,14 @@ check("so is an expired transaction", isTransientError(prismaErr("P2028")));
 check("a unique violation is not", !isTransientError(prismaErr("P2002")));
 check("a bank's 429 and 503 are", isTransientError(new HttpError(429, "Too Many", "", "/rates")) && isTransientError(new HttpError(503, "Down", "", "/rates")));
 check("a 400 is not", !isTransientError(new HttpError(400, "Bad", "", "/rates")));
+const rawErr = (message: string) => new Prisma.PrismaClientKnownRequestError(message, { code: "P2010", clientVersion: "test" });
+check(
+  "a connection node-postgres lost is, with no code to say so, and a raw query's own mistake is not",
+  isTransientError(new Error("Connection terminated unexpectedly")) &&
+    isTransientError(rawErr("Raw query failed. Code: `N/A`. Message: `Server has closed the connection.`")) &&
+    isTransientError(rawErr("Raw query failed. Code: `57P01`. Message: `FATAL: terminating connection due to administrator command`")) &&
+    !isTransientError(rawErr("Raw query failed. Code: `23514`. Message: `violates check constraint`"))
+);
 check("a timeout is", isTransientError(new Error("Timed out after 30s on /rates")));
 check("an unbookable line is not", !isTransientError(new InvalidJournalLineError("bad")));
 const unknownErr = (message: string) => new Prisma.PrismaClientUnknownRequestError(message, { clientVersion: "5.22.0" });
@@ -847,6 +855,7 @@ console.error = quiet;
     const known = (code: string, message = "x") => new Prisma.PrismaClientKnownRequestError(message, { code, clientVersion: "test" });
     check("the pool gave no connection in time", noConnection(known("P2024")) && noConnection(known("P2028", "Transaction API error: Unable to start a transaction in the given time.")));
     check("the server can't be reached", noConnection(known("P1001")) && noConnection(new Prisma.PrismaClientInitializationError("x", "test")));
+    check("nor could node-postgres reach it", noConnection(new Error("Connection terminated unexpectedly")) && noConnection(new Error("timeout exceeded when trying to connect")));
     check("a transaction that ran and expired, or a row that broke a rule, is still worth trying in smaller pieces", !noConnection(known("P2028", "Transaction already closed: A commit cannot be executed on an expired transaction.")) && !noConnection(known("P2002")) && !noConnection(new Error("boom")));
   }
 

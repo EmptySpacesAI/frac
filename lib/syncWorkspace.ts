@@ -1,3 +1,4 @@
+import { onAmplify } from "@/lib/amplify";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import type { Prisma } from "@prisma/client";
 import { syncBrex, type ReportedBalance, type SyncResult } from "@/lib/sync";
@@ -499,8 +500,12 @@ export function syncProblem(errors: string[]): string | null {
 // LEASE_MINUTES keeps it; and it is released only while it is still this
 // sync's — its value is the token — so one that lost it to a takeover doesn't
 // clear the new holder's (R-M31).
-const LEASE_MINUTES = 15;
-const RENEW_MINUTES = 5;
+//
+// Amplify cuts off whatever outlasts its two minutes (docs/amplify.md), so
+// there a sync that died is ordinary, and the company waits for its lease: a
+// short one, renewed often enough that a live sync still keeps it.
+const LEASE_MINUTES = onAmplify() ? 3 : 15;
+const RENEW_MINUTES = onAmplify() ? 1 : 5;
 
 type Locked<T> = { busy: true } | { busy: false; value: T };
 
@@ -515,7 +520,8 @@ export async function withSyncLock<T>(
   // trip goes through the session's time zone.
   const claimed = await db.$queryRaw<Array<{ token: string }>>`
     UPDATE "WorkspaceSettings" SET "syncingSince" = now()
-    WHERE "syncingSince" IS NULL OR "syncingSince" < now() - make_interval(mins => ${LEASE_MINUTES}::int)
+    WHERE "workspaceId" = current_workspace_id()
+      AND ("syncingSince" IS NULL OR "syncingSince" < now() - make_interval(mins => ${LEASE_MINUTES}::int))
     RETURNING "syncingSince"::text AS token
   `;
   if (claimed.length !== 1) return { busy: true };
@@ -526,7 +532,7 @@ export async function withSyncLock<T>(
       if (token === null) return;
       const held = await db.$queryRaw<Array<{ token: string }>>`
         UPDATE "WorkspaceSettings" SET "syncingSince" = now()
-        WHERE "syncingSince"::text = ${token}
+        WHERE "workspaceId" = current_workspace_id() AND "syncingSince"::text = ${token}
         RETURNING "syncingSince"::text AS token
       `.catch((e) => {
         console.error("[sync] renewing the lease:", e);
@@ -548,7 +554,7 @@ export async function withSyncLock<T>(
     if (token !== null) {
       // The moment it finished goes with the release: a page waiting on this
       // sync knows it is done whichever banks it ran, and whether any rested.
-      await db.$executeRaw`UPDATE "WorkspaceSettings" SET "syncingSince" = NULL, "syncFinishedAt" = now() WHERE "syncingSince"::text = ${token}`.catch((e) =>
+      await db.$executeRaw`UPDATE "WorkspaceSettings" SET "syncingSince" = NULL, "syncFinishedAt" = now() WHERE "workspaceId" = current_workspace_id() AND "syncingSince"::text = ${token}`.catch((e) =>
         console.error("[sync] releasing the lease:", e)
       );
     }
@@ -566,8 +572,10 @@ export function syncingSince(s: { syncingSince: Date | null }): Date | null {
  * year of history runs for minutes, and the load balancer drops a request
  * idle for 60 s, which turned the first thing a new customer saw into "That
  * didn't go through" (S21). The caller answers "still importing" instead, and
- * the page shows the lease until it's done. The process keeps running the
- * work — ECS, not a serverless function that freezes after the response.
+ * the page shows the lease until it's done. The caller hands the work to
+ * after(), which keeps the process alive for it: a container for as long as it
+ * takes, Amplify for about two minutes in all (docs/amplify.md). Work cut off
+ * there is safe to run again: rows already in are skipped.
  */
 export async function withinBudget<T>(
   work: Promise<T>,
