@@ -1,3 +1,4 @@
+import { fileMb } from "@/lib/fileLimit";
 import Brand, { ByEmptySpaces } from "@/components/Brand";
 import { CircleAlert } from "lucide-react";
 import { Alert, AlertTitle } from "@/components/ui/alert";
@@ -16,10 +17,10 @@ export const metadata = { title: "Attach a file", robots: { index: false } };
 type SP = Promise<{ done?: string | string[]; error?: string | string[] }>;
 
 const ERRORS: Record<string, string> = {
-  size: "That file is over 10 MB.",
+  size: `That file is over ${fileMb(10)} MB.`,
   file: "Pick a PDF, PNG, JPEG or WebP to attach.",
   link: "That link has lapsed or isn't one of ours — ask for a new one.",
-  attach: "That file couldn't be attached. Pick a PDF, PNG, JPEG or WebP under 10 MB, or ask for a new link.",
+  attach: `That file couldn't be attached. Pick a PDF, PNG, JPEG or WebP under ${fileMb(10)} MB, or ask for a new link.`,
 };
 
 // Where an assistant sends someone to attach a receipt it can't carry itself
@@ -94,7 +95,7 @@ export default async function UploadPage({ params, searchParams }: { params: Pro
                   className="block w-full text-sm"
                 />
                 <p id="upload-hint" className="text-xs text-muted-foreground">
-                  A PDF, PNG, JPEG or WebP, up to 10 MB.
+                  A PDF, PNG, JPEG or WebP, up to {fileMb(10)} MB.
                 </p>
               </div>
               <Button type="submit" className="w-full">

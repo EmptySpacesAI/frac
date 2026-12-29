@@ -1,0 +1,18 @@
+{
+  // Frac's hosted copy, my.usefrac.app, on AWS Amplify: docs/amplify.md.
+  // Deployed by .github/workflows/deploy.yml, which writes migrations/ first.
+  "name": "frac",
+  "deploy": {
+    "install": "pnpm install --frozen-lockfile",
+    "build": "pnpm exec adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  // The database. Frac has its own sign-in (lib/auth), so Amplify's is off.
+  "backend": {
+    "auth": {
+      "appName": "Frac",
+      "emailAndPassword": { "enabled": false }
+    }
+  },
+  "env": { "preview": {}, "production": {} }
+}

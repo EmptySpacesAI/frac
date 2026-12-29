@@ -364,7 +364,8 @@ export async function createWorkspace(input: {
       const slugClash =
         e instanceof Prisma.PrismaClientKnownRequestError &&
         e.code === "P2002" &&
-        String((e.meta as { target?: unknown } | undefined)?.target ?? "").includes("slug");
+        // Where the constraint is named depends on the driver (lib/db.ts), so the whole of it is looked through.
+        JSON.stringify(e.meta ?? {}).includes("slug");
       if (!slugClash || input.slug !== undefined || attempt >= 2) throw e;
     }
   }

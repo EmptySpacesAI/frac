@@ -1,5 +1,6 @@
 "use client";
 
+import { fileBytes, fileMb } from "@/lib/fileLimit";
 import { useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -28,7 +29,7 @@ import type { QboImportSummary } from "@/lib/quickbooksImport";
 type Refusal = { error: string; problems?: string[]; partial?: { entries: number; accounts: number } };
 type Answer = QboImportSummary | { ok: true; background: true } | ({ ok: false } & Refusal);
 
-const MAX_BYTES = 20 * 1024 * 1024;
+const MAX_BYTES = fileBytes(20);
 const SHEET = ".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 /** Where the books are coming from: what to export there, and which files that makes. */
@@ -134,8 +135,9 @@ export default function ImportBooksButton({ workspaceId }: { workspaceId: string
     const j = journal.current?.files?.[0];
     const a = accounts.current?.files?.[0];
     if (!j) return setError({ error: `Pick the ${from.first.label}${/report/i.test(from.first.label) || !from.second ? "" : " report"}.` });
-    if (j.size > MAX_BYTES || (a?.size ?? 0) > MAX_BYTES) {
-      return setError({ error: !from.second ? "That file is over 20 MB, more than one import takes." : "That file is over 20 MB. Export the Journal a year at a time and import each." });
+    // Together, where the host counts the whole request (lib/fileLimit.ts).
+    if (j.size > MAX_BYTES || (a?.size ?? 0) > MAX_BYTES || (fileMb(20) < 20 && j.size + (a?.size ?? 0) > MAX_BYTES)) {
+      return setError({ error: !from.second ? `That file is over ${fileMb(20)} MB, more than one import takes.` : `That file is over ${fileMb(20)} MB. Export the Journal a year at a time and import each.` });
     }
     setError(null);
     start(async () => {

@@ -17,10 +17,14 @@ NOW=$(date +%s)
 docker ps --filter label=books-ci-db --format '{{.ID}} {{.Label "books-ci-db"}}' | while read -r id started; do
   if [ $((NOW - ${started:-$NOW})) -gt 3600 ]; then docker rm -f "$id" >/dev/null 2>&1 || true; fi
 done || true
+# Amplify runs Postgres 17, the code's layer alone and node-postgres
+# (docs/amplify.md); CODE_LAYER_ONLY=1 below is all three.
+PG=16
+[ "${CODE_LAYER_ONLY:-}" = 1 ] && PG=17
 # A random loopback port: the runner is shared, and 5432 may be taken.
 docker run -d --rm --label "books-ci-db=$NOW" --name "$NAME" -p 127.0.0.1::5432 \
   -e POSTGRES_USER=books -e POSTGRES_PASSWORD=books -e POSTGRES_DB=rebase_books \
-  postgres:16-alpine >/dev/null
+  "postgres:$PG-alpine" >/dev/null
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
 PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
 
@@ -45,7 +49,7 @@ export APP_DATABASE_URL="postgresql://books_app:books_app@127.0.0.1:$PORT/rebase
 # The demo company's year of books sits beside every suite's, so a query that
 # forgets its company comes back with the wrong numbers.
 if [ "${CODE_LAYER_ONLY:-}" = 1 ]; then
-  export APP_DATABASE_URL="$DATABASE_URL" ROW_LEVEL_SECURITY=off
+  export APP_DATABASE_URL="$DATABASE_URL" ROW_LEVEL_SECURITY=off DATABASE_DRIVER=pg
   echo "— the code's layer alone: no row-level security"
 fi
 # A suite skips its database half when it sees no local database, which is

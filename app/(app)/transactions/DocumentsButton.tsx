@@ -1,5 +1,6 @@
 "use client";
 
+import { fileMb } from "@/lib/fileLimit";
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -174,7 +175,7 @@ export default function DocumentsButton({
         >
           {count === 0 ? (
             <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-              Nothing attached yet. Drop a receipt, invoice or bill here — PDF or image, up to 10 MB.
+              Nothing attached yet. Drop a receipt, invoice or bill here — PDF or image, up to {fileMb(10)} MB.
             </p>
           ) : (
             <ul className="divide-y">

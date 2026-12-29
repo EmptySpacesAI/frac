@@ -1,3 +1,4 @@
+import { onAmplify } from "@/lib/amplify";
 import { appOrigin } from "@/lib/auth/constants";
 import { readBodyBytes } from "@/lib/requestBody";
 import { slidingWindow } from "@/lib/slidingWindow";
@@ -45,8 +46,14 @@ export async function readBody(req: Request): Promise<string | null> {
   return bytes && new TextDecoder().decode(bytes);
 }
 
-/** The client's address as the load balancer saw it: the last X-Forwarded-For hop, which it appends. */
+/**
+ * The client's address as the load balancer saw it: the last X-Forwarded-For
+ * hop, which it appends. On Amplify that hop is Amplify's own; CloudFront puts
+ * the client, with its port, in a header of its own and overwrites whatever
+ * the client sent there.
+ */
 export function clientIp(req: Pick<Request, "headers">): string | null {
+  if (onAmplify()) return req.headers.get("cloudfront-viewer-address")?.replace(/:\d+$/, "") || null;
   const xff = req.headers.get("x-forwarded-for");
   if (!xff) return null;
   const hops = xff.split(",").map((h) => h.trim()).filter(Boolean);

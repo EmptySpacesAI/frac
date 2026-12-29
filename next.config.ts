@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import type { NextConfig } from "next";
 
 // The date math assumes the server's zone is UTC: ledger dates are stored at
@@ -31,7 +32,12 @@ const CSP = [
   "form-action 'self'",
 ].join("; ");
 
+// Which commit this is, for /api/version. The Docker image is told in GIT_SHA;
+// an Amplify build gets the files alone, so the deploy leaves it in one of them.
+const BUILD_SHA = existsSync("BUILD_SHA") ? readFileSync("BUILD_SHA", "utf8").trim() : "";
+
 const nextConfig: NextConfig = {
+  ...(BUILD_SHA && { env: { GIT_SHA: BUILD_SHA } }),
   // The Dockerfile copies .next/standalone: a server.js with only the traced
   // dependencies, instead of the whole node_modules (M43).
   output: "standalone",

@@ -1,3 +1,4 @@
+import { fileMb } from "@/lib/fileLimit";
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { revalidateBooks } from "@/lib/cache";
@@ -26,7 +27,7 @@ const Choices = z.object({
 // Without `write=1` it only previews. A route, as the statement upload is:
 // the files are past a server action's 1 MB.
 export async function POST(req: Request) {
-  const tooBig = "That file is over 10 MB. Export a shorter period at a time and import each.";
+  const tooBig = `That file is over ${fileMb(10)} MB. Export a shorter period at a time and import each.`;
   const up = await readUpload(req, { maxBytes: MAX_TOOL_FILE_BYTES + 256 * 1024, tooBig });
   if (!up.ok) return up.response;
   const { ctx, form } = up;

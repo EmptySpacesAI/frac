@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { PrismaPg } from "@prisma/adapter-pg";
 import { Prisma, PrismaClient } from "@prisma/client";
+import { onAmplify } from "@/lib/amplify";
 import { atOnce } from "@/lib/atOnce";
+import { ThawingPool } from "@/lib/pgPool";
 
 // Tenant isolation is two layers, each enough on its own ("Two layers",
 // docs/workspaces.md). The code names the workspace on every query: the filter
@@ -29,10 +32,12 @@ import { atOnce } from "@/lib/atOnce";
 // numbers. Aggregates (`_sum` on groupBy/aggregate) and raw SQL still return
 // bigint; callers Number() those.
 function makeClient() {
+  const adapter = driver();
   const base = new PrismaClient({
+    ...(adapter && { adapter }),
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
   });
-  return base.$extends(idleDisconnect(base)).$extends({
+  return base.$extends(adapter ? {} : idleDisconnect(base)).$extends({
     result: {
       journalLine: {
         debitCents: { needs: { debitCents: true }, compute: (l) => Number(l.debitCents) },
@@ -124,6 +129,49 @@ function makeClient() {
       },
     },
   });
+}
+
+// Prisma's own engine connects by URL. Two cases go through node-postgres:
+//  - Amplify's database, whose password is a token good for an hour, so each
+//    new connection asks for the current one.
+//  - DATABASE_DRIVER=pg, the same driver against an ordinary URL, so the test
+//    suites run what Amplify runs (scripts/ciDbCheck.sh).
+// Its pool lets go of an idle connection by itself, which Prisma's doesn't
+// (idleDisconnect below).
+function driver(): PrismaPg | null {
+  const common = { max: 10, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 40_000 };
+  if (!onAmplify()) {
+    if (process.env.DATABASE_DRIVER !== "pg") return null;
+    return new PrismaPg(new ThawingPool({ ...common, connectionString: process.env.APP_DATABASE_URL }), { disposeExternalPool: true });
+  }
+  const need = (name: string): string => {
+    const v = process.env[name];
+    if (!v) throw new Error(`${name} is not set, with AMPLIFY_BACKEND_BRANCH_ARN set. See docs/amplify.md.`);
+    return v;
+  };
+  // Imported when first asked for: nobody else's copy of Frac needs it.
+  let passwords: Promise<() => Promise<string>> | null = null;
+  const password = async () => {
+    passwords ??= import("@aws-amplifygen3/db-js").then(async (m) => (await m.createDatabaseConnector().pgConfig()).password);
+    try {
+      return await (await passwords)();
+    } catch (e) {
+      passwords = null;
+      throw e;
+    }
+  };
+  return new PrismaPg(
+    new ThawingPool({
+      ...common,
+      host: need("AMPLIFY_DATABASE_HOST"),
+      port: Number(need("AMPLIFY_DATABASE_PORT")),
+      database: need("AMPLIFY_DATABASE_NAME"),
+      user: "amplify_admin",
+      password,
+      ssl: { rejectUnauthorized: true },
+    }),
+    { disposeExternalPool: true }
+  );
 }
 
 // Production's Aurora cluster pauses after five minutes with no open connection
@@ -592,7 +640,7 @@ export function workspaceDb(workspaceId: string): WorkspaceDb {
 let rlsCheck: Promise<void> | null = null;
 
 export function assertRlsInForce(): Promise<void> {
-  if (process.env.ROW_LEVEL_SECURITY === "off") return Promise.resolve();
+  if (onAmplify() || process.env.ROW_LEVEL_SECURITY === "off") return Promise.resolve();
   // A failed check is not cached, so a transient DB error does not poison the
   // process; a real misconfiguration fails every query until it is fixed.
   return (rlsCheck ??= rlsProblems(systemDb)

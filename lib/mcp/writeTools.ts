@@ -1,3 +1,4 @@
+import { base64FileMb } from "@/lib/fileLimit";
 import { z } from "zod";
 import {
   AccountCode,
@@ -449,7 +450,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       status: ["Attaching the document…", "Document attached"],
       description:
         "Attaches a file to a transaction as its paperwork — the receipt for a card charge, the invoice behind a " +
-        "payment. PDF, PNG, JPEG or WebP, up to 10 MB, sent as base64 — practical only for a small file you " +
+        `payment. PDF, PNG, JPEG or WebP, up to ${base64FileMb(10)} MB, sent as base64 — practical only for a small file you ` +
         "actually hold the bytes of; otherwise get_upload_link gives the person a link to attach it themselves. " +
         "It changes no amounts and is allowed in a closed period.",
       input: {

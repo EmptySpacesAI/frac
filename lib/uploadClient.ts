@@ -1,10 +1,10 @@
+import { fileBytes, fileMb } from "@/lib/fileLimit";
 import { ACTION_FAILED } from "@/lib/runAction";
 
 // Sending a file from the browser to an upload route (lib/uploadRequest.ts).
 
-// lib/documents.ts → MAX_DOCUMENT_BYTES, which a client component can't import
-// (it pulls in the database). The server checks again regardless.
-const MAX_BYTES = 10 * 1024 * 1024;
+// lib/documents.ts → MAX_DOCUMENT_BYTES. The server checks again regardless.
+const MAX_BYTES = fileBytes(10);
 
 // No HEIC in either: an iPhone asked only for these hands over its own photos
 // as JPEGs.
@@ -14,7 +14,7 @@ export const FILE_TYPES = `application/pdf,${PHOTO_TYPES}`;
 const isHeic = (f: File) => /^image\/hei[cf]/.test(f.type) || /\.hei[cf]$/i.test(f.name);
 
 /**
- * A photo the server would refuse, as a JPEG it won't: one over 10 MB, which
+ * A photo the server would refuse, as a JPEG it won't: one over the limit, which
  * some phones take, or an iPhone's HEIC, where the browser can read it (Safari
  * can). Anything else, and one that can't be read, goes as it is.
  */
@@ -45,7 +45,7 @@ async function fit(file: File): Promise<File> {
  */
 export async function sendFile(url: string, picked: File, fields: Record<string, string> = {}): Promise<{ ok: true; id?: string; isNew?: boolean } | { ok: false; error: string }> {
   const file = await fit(picked);
-  if (file.size > MAX_BYTES) return { ok: false, error: `${file.name} is over 10 MB.` };
+  if (file.size > MAX_BYTES) return { ok: false, error: `${file.name} is over ${fileMb(10)} MB.` };
   const body = new FormData();
   for (const [k, v] of Object.entries(fields)) body.set(k, v);
   body.set("file", file);

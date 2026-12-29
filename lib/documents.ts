@@ -1,3 +1,5 @@
+import { onAmplify } from "@/lib/amplify";
+import { fileBytes, fileMb } from "@/lib/fileLimit";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
@@ -18,13 +20,14 @@ import { BRAND } from "@/lib/brand";
 // Every query on Document names its columns: the bytes are in a table of
 // their own so that nothing listing documents can load them by accident.
 
-const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = fileBytes(10);
 /** An upload's whole body: the file and the form around it. */
 export const MAX_UPLOAD_BYTES = MAX_DOCUMENT_BYTES + 64 * 1024;
 // Files live in Postgres and in every nightly dump, and anyone can sign up:
 // a company's attachments stop at this, with a sentence saying who to ask
 // (A5-24). Years of receipts for a startup are well under it.
 const MAX_COMPANY_DOCUMENT_BYTES = 2 * 1024 * 1024 * 1024;
+const AMPLIFY_FILES_STOP_AT = 750 * 1024 * 1024;
 
 type DocumentType = "application/pdf" | "image/png" | "image/jpeg" | "image/webp";
 
@@ -114,7 +117,7 @@ export const DOCUMENT_SUMMARY = {
 /** What an upload is, or why it can't be kept: empty, over 10 MB, or not a type a browser shows inertly. */
 export function readUpload(filename: string, bytes: Uint8Array): { filename: string; contentType: DocumentType } {
   if (bytes.byteLength === 0) throw new Refused("That file is empty.");
-  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Refused("That file is over 10 MB.");
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Refused(`That file is over ${fileMb(10)} MB.`);
   const contentType = sniffType(bytes);
   if (!contentType && isHeic(bytes)) {
     // An iPhone turns its own into a JPEG for a page that asks for one, as every upload here does: this came by a computer.
@@ -139,6 +142,15 @@ export async function makeRoom(tx: TenantDb, workspaceId: string, bytes: number)
   ]);
   if (kept.reduce((sum, k) => sum + Number(k._sum.sizeBytes ?? 0), bytes) > MAX_COMPANY_DOCUMENT_BYTES) {
     throw new Refused(`This company's files have reached 2 GB. Email ${BRAND.support} and we'll make room.`);
+  }
+  // Amplify's free database stops, for every company, at 1 GB: files, which
+  // are what grows, stop short of it so the books go on (docs/amplify.md).
+  if (onAmplify()) {
+    const [{ size }] = await tx.$queryRaw<Array<{ size: bigint }>>`SELECT pg_database_size(current_database()) AS size`;
+    if (Number(size) + bytes > AMPLIFY_FILES_STOP_AT) {
+      console.error(`[documents] the database is at ${size} bytes: files are refused until there is room.`);
+      throw new Refused(`${BRAND.name} has no room for more files right now. Email ${BRAND.support} and we'll make some.`);
+    }
   }
 }
 
