@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { FileText, Paperclip } from "lucide-react";
+import { ExternalLink, Paperclip } from "lucide-react";
+import FilePreview from "@/components/FilePreview";
 import Money from "@/components/Money";
 import PageHeader from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -53,16 +54,10 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pa
       />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_26rem]">
         <Card className="gap-0 overflow-hidden py-0">
-          <a href={file} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center justify-center bg-muted/40 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
-            {r.contentType === "application/pdf" ? (
-              <span className="flex min-w-0 items-center gap-2 px-4 py-10 underline underline-offset-3">
-                <FileText className="size-4 shrink-0" />
-                <span className="truncate">{r.filename}</span>
-              </span>
-            ) : (
-              // Its own bytes behind a session: nothing for Next's image optimizer.
-              <img src={file} alt={`The receipt, ${r.filename}`} className="max-h-64 max-w-full object-contain lg:max-h-[70svh]" />
-            )}
+          <FilePreview src={file} filename={r.filename} contentType={r.contentType} className="h-80 lg:h-[70svh]" />
+          <a href={file} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-2 border-t px-4 py-3 text-sm hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+            <span className="truncate">{r.filename}</span>
+            <ExternalLink className="size-4 shrink-0 text-muted-foreground" />
             <span className="sr-only">(opens in a new tab)</span>
           </a>
         </Card>

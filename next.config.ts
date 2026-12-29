@@ -89,6 +89,16 @@ const nextConfig: NextConfig = {
         source: "/oauth/authorize",
         headers: [{ key: "Cross-Origin-Opener-Policy", value: "unsafe-none" }],
       },
+      // And a stored file, which this app's own pages frame to show a PDF
+      // (components/FilePreview.tsx). Only ever a PDF or an image, and no
+      // other site can frame it.
+      {
+        source: "/api/:kind(documents|receipts)/:id",
+        headers: [
+          { key: "Content-Security-Policy", value: CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+        ],
+      },
     ];
   },
 };
