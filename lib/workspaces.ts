@@ -411,7 +411,7 @@ async function createWorkspaceOnce(
       owner = "invited";
     }
     await scopeTo(tx, workspace.id);
-    await tx.account.createMany({ data: defaultAccountRows(chartFor(input.profile ?? null)), skipDuplicates: true });
+    await tx.account.createMany({ data: defaultAccountRows(chartFor(input.profile ?? null)).map((a) => ({ ...a, workspaceId: workspace.id })), skipDuplicates: true });
     await tx.workspaceSettings.create({
       data: {
         workspaceId: workspace.id,
@@ -610,7 +610,7 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
   await systemDb.$transaction(
     async (tx) => {
       await scopeTo(tx, workspaceId);
-      await tx.journalLine.deleteMany({});
+      await tx.journalLine.deleteMany({ where: { workspaceId } });
       await tx.workspace.delete({ where: { id: workspaceId } });
     },
     { timeout: 60_000 }

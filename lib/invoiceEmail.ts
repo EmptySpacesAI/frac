@@ -53,7 +53,8 @@ async function takeFromDay(db: WorkspaceDb): Promise<boolean> {
   const n = await db.$executeRaw`
     UPDATE "InvoiceSettings"
     SET "emailCount" = CASE WHEN "emailDay" = ${today} THEN "emailCount" + 1 ELSE 1 END, "emailDay" = ${today}
-    WHERE "emailDay" IS DISTINCT FROM ${today} OR "emailCount" < ${INVOICE_EMAILS_PER_DAY}`;
+    WHERE "workspaceId" = current_workspace_id()
+      AND ("emailDay" IS DISTINCT FROM ${today} OR "emailCount" < ${INVOICE_EMAILS_PER_DAY})`;
   return n > 0;
 }
 

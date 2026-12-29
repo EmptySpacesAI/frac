@@ -229,7 +229,7 @@ async function putRight(tx: TenantDb, asset: AssetRow, today: Date): Promise<num
 
 /** An asset's row, held for this transaction: two changes to one asset take turns. */
 async function held(tx: TenantDb, id: string): Promise<AssetRow> {
-  await tx.$queryRaw`SELECT "id" FROM "FixedAsset" WHERE "id" = ${id} FOR UPDATE`;
+  await tx.$queryRaw`SELECT "id" FROM "FixedAsset" WHERE "FixedAsset"."workspaceId" = current_workspace_id() AND "id" = ${id} FOR UPDATE`;
   const a = await tx.fixedAsset.findUnique({ where: { id }, select: ASSET_SELECT });
   if (!a) throw new Refused("That asset is no longer here.");
   return asAsset(a);

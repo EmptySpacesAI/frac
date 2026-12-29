@@ -2,18 +2,21 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { atOnce } from "@/lib/atOnce";
 
-// Tenant isolation lives in Postgres, not in `where` clauses: every ledger
-// table has a row-level-security policy that shows a row only inside a
-// transaction scoped to its workspace. docs/workspaces.md has
-// the whole design; the parts that matter here:
+// Tenant isolation is two layers, each enough on its own ("Two layers",
+// docs/workspaces.md). The code names the workspace on every query: the filter
+// below adds it to each model call, and raw SQL writes
+// `"workspaceId" = current_workspace_id()` on every ledger table it reads
+// (`pnpm check:workspace` fails on one that doesn't). Postgres then holds the
+// same line with a row-level-security policy on every ledger table. The parts
+// that matter here:
 //
 //  - `workspaceDb(id)` is how ledger data is read and written. Each operation
 //    runs in its own short transaction that first sets `app.workspace_id`
 //    (SET LOCAL semantics), so the scope cannot leak onto a pooled connection
 //    that another request picks up next.
 //  - `systemDb` is unscoped. It is for the global tables (Workspace,
-//    Membership, User) and sees NO ledger rows — the policies match nothing
-//    when no workspace is set, so forgetting the scope fails closed.
+//    Membership, User) and refuses a ledger table unless the call itself names
+//    the workspace, so forgetting the scope fails closed.
 
 // Money columns are BIGINT in Postgres (H12: a 32-bit INTEGER tops out at
 // $21.4M per line, or ¥21M / ₩21M in native minor units). Prisma hands a
@@ -177,9 +180,11 @@ type SystemDb = ReturnType<typeof makeClient>;
 
 const globalForPrisma = globalThis as unknown as { prisma?: SystemDb };
 
-export const systemDb: SystemDb = globalForPrisma.prisma ?? makeClient();
+// The connection pool every client below shares. Not exported: nothing should
+// reach a ledger table without the filter or the refusal around it.
+const pool: SystemDb = globalForPrisma.prisma ?? makeClient();
 
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = systemDb;
+if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = pool;
 
 // The tables under RLS. A new ledger model goes here AND gets a policy in its
 // migration; see the schema header.
@@ -225,6 +230,106 @@ const TENANT_TABLES = [
   "AiUsage",
 ] as const;
 
+// ── The code's own layer ────────────────────────────────────────────────────
+//
+// What a ledger row links to needs no filter of its own: every foreign key
+// between two ledger tables is (workspaceId, id), so an include, a nested
+// write or a relation filter can't leave the company of the row it starts from.
+
+const LEDGER_MODELS = new Set<string>(TENANT_TABLES);
+
+type AnyArgs = Record<string, unknown>;
+
+/** Per ledger table, the relations its own foreign keys are for (a transaction's `journalEntry`). */
+const OWN_LINKS = new Map(
+  Prisma.dmmf.datamodel.models
+    .filter((m) => LEDGER_MODELS.has(m.name))
+    .map((m) => [m.name, m.fields.filter((f) => f.relationFromFields?.length && f.name !== "workspace").map((f) => f.name)])
+);
+
+/** Raised when a query would touch another workspace's rows, or name none. */
+export class WorkspaceScopeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkspaceScopeError";
+  }
+}
+
+/** The rows a write carries: `data` as one row, as many, or an upsert's `create`. */
+function rowsOf(value: unknown): AnyArgs[] {
+  return (Array.isArray(value) ? value : [value ?? {}]) as AnyArgs[];
+}
+
+const CREATES = new Set(["create", "createMany", "createManyAndReturn"]);
+const UPDATES = new Set(["update", "updateMany", "updateManyAndReturn"]);
+
+/**
+ * `args` held to one workspace: every read, change and delete gets
+ * `workspaceId` in its `where`, and every new row gets it in its data. A row
+ * or a change that names another workspace is refused, not rewritten.
+ */
+export function withinWorkspace(model: string, operation: string, args: unknown, workspaceId: string): AnyArgs {
+  if (!LEDGER_MODELS.has(model)) {
+    throw new WorkspaceScopeError(`${model} is not a ledger table: read it through systemDb, not a workspace's client.`);
+  }
+  // Postgres takes these from books_app too; a connection as the owner has them.
+  if (model === "ActivityEvent" && !CREATES.has(operation) && /^(update|upsert|delete)/.test(operation)) {
+    throw new WorkspaceScopeError("permission denied: the activity log is only ever added to.");
+  }
+  const out: AnyArgs = { ...((args ?? {}) as AnyArgs) };
+  const own = (row: AnyArgs): AnyArgs => {
+    if (row.workspaceId !== undefined && row.workspaceId !== workspaceId) {
+      throw new WorkspaceScopeError(`${model}.${operation} names another workspace.`);
+    }
+    return row;
+  };
+  // A row written with a relation (`journalEntry: { create }`) rather than an
+  // id takes no plain workspaceId from Prisma, only the relation's form of it.
+  const stamp = (row: AnyArgs): AnyArgs => {
+    if (!OWN_LINKS.get(model)?.some((link) => row[link] !== undefined)) return { ...own(row), workspaceId };
+    const { workspaceId: _same, ...rest } = own(row);
+    return { ...rest, workspace: { connect: { id: workspaceId } } };
+  };
+
+  if (CREATES.has(operation)) {
+    out.data = Array.isArray(out.data) ? out.data.map(stamp) : stamp((out.data ?? {}) as AnyArgs);
+    return out;
+  }
+  if (UPDATES.has(operation)) rowsOf(out.data).forEach(own);
+  if (operation === "upsert") {
+    out.create = stamp((out.create ?? {}) as AnyArgs);
+    own((out.update ?? {}) as AnyArgs);
+  }
+  // AND, beside whatever the caller asked: a `where` naming another
+  // workspace then finds nothing, as it does under the policies.
+  const where = (out.where ?? {}) as AnyArgs;
+  const and = where.AND === undefined ? [] : Array.isArray(where.AND) ? where.AND : [where.AND];
+  out.where = { ...where, AND: [...and, { workspaceId }] };
+  return out;
+}
+
+/** Whether a call outside any scope says itself which workspace's rows it means. */
+function namesWorkspace(operation: string, args: unknown): boolean {
+  const a = (args ?? {}) as AnyArgs;
+  const named = (row: AnyArgs) => typeof row.workspaceId === "string" && row.workspaceId !== "";
+  if (CREATES.has(operation)) return rowsOf(a.data).every(named);
+  if (operation === "upsert" && !named((a.create ?? {}) as AnyArgs)) return false;
+  return named((a.where ?? {}) as AnyArgs);
+}
+
+export const systemDb: SystemDb = pool.$extends({
+  query: {
+    $allModels: {
+      async $allOperations({ model, operation, args, query }) {
+        if (LEDGER_MODELS.has(model) && !namesWorkspace(operation, args)) {
+          throw new WorkspaceScopeError(`${model}.${operation} names no workspace: use workspaceDb().`);
+        }
+        return query(args);
+      },
+    },
+  },
+}) as unknown as SystemDb;
+
 // Global tables that carry a workspaceId anyway — who belongs where, and the
 // keys into it — read through systemDb by design. Any other table with a
 // workspaceId column is a ledger table someone forgot to list above (R-M11).
@@ -243,9 +348,8 @@ export type TxClient = Omit<SystemDb, "$connect" | "$disconnect" | "$on" | "$tra
  * createJournalEntry take either.
  *
  * Structurally, `systemDb` satisfies this too — nothing stops
- * `createJournalEntry(x, systemDb)` compiling, and it fails at runtime on
- * `workspaceId NOT NULL` because no scope is set. Pass a WorkspaceDb or a
- * `tx`; the guard at runtime is RLS (L13).
+ * `createJournalEntry(x, systemDb)` compiling, and it is refused at runtime
+ * for naming no workspace. Pass a WorkspaceDb or a `tx` (L13).
  */
 export type TenantDb = Pick<
   TxClient,
@@ -364,15 +468,28 @@ export function workspaceDb(workspaceId: string): WorkspaceDb {
   const self = {};
   const queued = <T>(job: () => Promise<T>): Promise<T> => (insideTx.getStore() === self ? job() : inTurn(job));
 
-  const scoped = systemDb.$extends({
+  // The client a `$tx` runs on: the workspace filter, and nothing else.
+  const filtered = pool.$extends({
+    query: {
+      $allModels: {
+        async $allOperations({ model, operation, args, query }) {
+          return query(withinWorkspace(model, operation, args, workspaceId) as typeof args);
+        },
+      },
+    },
+  });
+
+  const scoped = pool.$extends({
     query: {
       // Top-level $allOperations covers raw queries as well as model calls.
-      async $allOperations({ args, query }) {
+      // Raw SQL carries its own filter, on the setting scopeTo makes.
+      async $allOperations({ model, operation, args, query }) {
+        const held = model ? (withinWorkspace(model, operation, args, workspaceId) as typeof args) : args;
         await assertRlsInForce();
         return queued(async () => {
-          const [, result] = await systemDb.$transaction([
-            scopeTo(systemDb, workspaceId),
-            query(args),
+          const [, result] = await pool.$transaction([
+            scopeTo(pool, workspaceId),
+            query(held),
           ]);
           return result;
         });
@@ -385,14 +502,14 @@ export function workspaceDb(workspaceId: string): WorkspaceDb {
         options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel }
       ): Promise<T> {
         await assertRlsInForce();
-        // systemDb's own transaction client, so the hook above does not wrap
-        // each statement a second time: queries on `tx` take no place, the
-        // transaction as a whole takes one.
+        // Not `scoped`'s own transaction client, so the hook above does not
+        // wrap each statement a second time: queries on `tx` take no place,
+        // the transaction as a whole takes one.
         return queued(() =>
-          systemDb.$transaction(
+          filtered.$transaction(
             async (tx) => {
               await scopeTo(tx, workspaceId);
-              return insideTx.run(self, () => fn(tx));
+              return insideTx.run(self, () => fn(tx as unknown as TenantDb));
             },
             { maxWait: TX_MAX_WAIT_MS, ...options }
           )
@@ -412,10 +529,15 @@ export function workspaceDb(workspaceId: string): WorkspaceDb {
 // each workspace sees every other's books. So before the first scoped query, the
 // app checks who it is connected as and refuses to serve ledger data if RLS
 // would not apply.
+//
+// ROW_LEVEL_SECURITY=off is for a Postgres that gives the app one login, which
+// the policies don't bind: the code's layer then stands alone. Said out loud
+// in the environment, so a lost runtime role is still caught everywhere else.
 
 let rlsCheck: Promise<void> | null = null;
 
 export function assertRlsInForce(): Promise<void> {
+  if (process.env.ROW_LEVEL_SECURITY === "off") return Promise.resolve();
   // A failed check is not cached, so a transient DB error does not poison the
   // process; a real misconfiguration fails every query until it is fixed.
   return (rlsCheck ??= rlsProblems(systemDb)

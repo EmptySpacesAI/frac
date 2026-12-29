@@ -40,9 +40,9 @@ export async function monthlyFlow(
       SUM(CASE WHEN a."type" = 'INCOME'  THEN (jl."creditCents" - jl."debitCents") ELSE 0 END) AS income_cents,
       SUM(CASE WHEN a."type" = 'EXPENSE' THEN (jl."debitCents"  - jl."creditCents") ELSE 0 END) AS expense_cents
     FROM "JournalLine" jl
-    JOIN "Account" a       ON a."id" = jl."accountId"
-    JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-    WHERE je."date" >= ${start} AND ${STATEMENT_ENTRY_SQL}
+    JOIN "Account" a       ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId"
+    JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+    WHERE jl."workspaceId" = current_workspace_id() AND je."date" >= ${start} AND ${STATEMENT_ENTRY_SQL}
     GROUP BY ym
     ORDER BY ym
   `;
@@ -92,9 +92,9 @@ export async function cashByMonth(db: TenantDb, now: Date = new Date()): Promise
     SELECT a."code" AS code, a."isCash" AS "isCash", to_char(je."date", 'YYYY-MM') AS ym,
       SUM(jl."debitCents" - jl."creditCents") AS delta
     FROM "JournalLine" jl
-    JOIN "Account" a       ON a."id" = jl."accountId"
-    JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-    WHERE a."type" = 'ASSET'
+    JOIN "Account" a       ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId"
+    JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+    WHERE jl."workspaceId" = current_workspace_id() AND a."type" = 'ASSET'
     GROUP BY a."code", a."isCash", ym
   `;
 

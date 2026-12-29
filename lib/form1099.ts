@@ -139,7 +139,7 @@ async function saveTaxParty(
   }
   return db.$tx(async (tx) => {
     // One save at a time per company: two at once could both claim a payee.
-    await tx.$queryRaw`SELECT 1 FROM "WorkspaceSettings" FOR UPDATE`;
+    await tx.$queryRaw`SELECT 1 FROM "WorkspaceSettings" WHERE "WorkspaceSettings"."workspaceId" = current_workspace_id() FOR UPDATE`;
     const rows = await tx.taxParty.findMany({ where: { kind } });
     const had = kind === "PAYER" ? rows[0] : rows.find((r) => r.id === as.id);
     if (as.id && !had) throw new Refused("Those details are gone: someone removed them. Reload the page and try again.");

@@ -48,6 +48,7 @@
     "verify:referral": "TZ=UTC tsx scripts/verifyReferral.ts",
     "verify:db": "TZ=UTC tsx scripts/verifyDb.ts",
     "check:actions": "tsx scripts/checkActionGuards.ts",
+    "check:workspace": "tsx scripts/checkWorkspaceFilters.ts",
     "render:og": "tsx scripts/renderOg.tsx",
     "workspace": "TZ=UTC tsx scripts/workspace.ts",
     "plugin:package": "tsx scripts/packagePlugin.ts",

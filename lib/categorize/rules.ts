@@ -143,8 +143,8 @@ export async function learnFromRecategorization(
  */
 async function saveRule(tx: TenantDb, matchKey: string, direction: Direction, accountId: string): Promise<void> {
   await tx.$executeRaw`
-    INSERT INTO "CategoryRule" ("id", "matchKey", "direction", "accountId", "updatedAt")
-    VALUES (${randomUUID()}, ${matchKey}, ${direction}, ${accountId}, now())
+    INSERT INTO "CategoryRule" ("id", "workspaceId", "matchKey", "direction", "accountId", "updatedAt")
+    VALUES (${randomUUID()}, current_workspace_id(), ${matchKey}, ${direction}, ${accountId}, now())
     ON CONFLICT ("workspaceId", "matchKey", "direction")
     DO UPDATE SET "accountId" = EXCLUDED."accountId", "updatedAt" = now()`;
 }

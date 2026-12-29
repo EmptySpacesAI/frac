@@ -10,7 +10,7 @@ export async function importedTools(db: TenantDb): Promise<ImportedTool[]> {
     SELECT split_part("clientReference", ':', 2) AS tool, count(*)::int AS entries,
            min("date") AS "from", max("date") AS "to"
     FROM "JournalEntry"
-    WHERE "clientReference" LIKE ${`${TOOL_REFERENCE_PREFIX}%`}
+    WHERE "JournalEntry"."workspaceId" = current_workspace_id() AND "clientReference" LIKE ${`${TOOL_REFERENCE_PREFIX}%`}
     GROUP BY 1
     ORDER BY max("createdAt") DESC
   `;

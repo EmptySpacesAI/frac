@@ -43,7 +43,7 @@ export async function setBudget(db: WorkspaceDb, year: number, lines: z.infer<ty
   return db.$tx(async (tx) => {
     // One save of a company's budget at a time: the later one reads what the
     // earlier one wrote, instead of both inserting the same line.
-    await tx.$queryRaw`SELECT 1 FROM "WorkspaceSettings" FOR UPDATE`;
+    await tx.$queryRaw`SELECT 1 FROM "WorkspaceSettings" WHERE "WorkspaceSettings"."workspaceId" = current_workspace_id() FOR UPDATE`;
     const [accounts, existing] = await Promise.all([
       tx.account.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true, type: true, isArchived: true } }),
       tx.budgetLine.findMany({ where: { year, accountId: { in: ids } }, select: { accountId: true, monthlyCents: true } }),

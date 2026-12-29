@@ -40,8 +40,8 @@ export async function reserveCall(db: WorkspaceDb, userId: string, tokens: numbe
   // last: every call on the server waits for it, and it is held the shortest.
   await db.$tx(async (tx) => {
     const company = await tx.$queryRaw<unknown[]>`
-      INSERT INTO "AiUsage" ("day", "calls", "tokens")
-      SELECT ${day}::date, 1, ${estimate}::int
+      INSERT INTO "AiUsage" ("workspaceId", "day", "calls", "tokens")
+      SELECT current_workspace_id(), ${day}::date, 1, ${estimate}::int
       WHERE ${c.dailyCalls}::int >= 1 AND ${estimate}::int <= ${c.dailyTokens}::int
       ON CONFLICT ("workspaceId", "day") DO UPDATE
         SET "calls" = "AiUsage"."calls" + 1, "tokens" = "AiUsage"."tokens" + EXCLUDED."tokens"
@@ -80,7 +80,7 @@ export async function settleCall(db: WorkspaceDb, reserved: Reservation, used: n
   await db.$tx(async (tx) => {
     await tx.$executeRaw`
       UPDATE "AiUsage" SET "tokens" = GREATEST(0, "tokens" + ${by}::int)
-      WHERE "day" = ${reserved.day}::date`;
+      WHERE "workspaceId" = current_workspace_id() AND "day" = ${reserved.day}::date`;
     await tx.$executeRaw`
       UPDATE "AiUserUsage" SET "tokens" = GREATEST(0, "tokens" + ${by}::int)
       WHERE "userId" = ${reserved.userId} AND "day" = ${reserved.day}::date`;

@@ -39,6 +39,15 @@ docker exec "$NAME" psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U books -d rebase_b
 
 export DATABASE_URL="postgresql://books:books@127.0.0.1:$PORT/rebase_books"
 export APP_DATABASE_URL="postgresql://books_app:books_app@127.0.0.1:$PORT/rebase_books"
+# CODE_LAYER_ONLY=1: the same suites with the database's policies out of the
+# way — the app connected as the tables' owner, whom they don't bind — so
+# companies are kept apart by the code's own filter or not at all (lib/db.ts).
+# The demo company's year of books sits beside every suite's, so a query that
+# forgets its company comes back with the wrong numbers.
+if [ "${CODE_LAYER_ONLY:-}" = 1 ]; then
+  export APP_DATABASE_URL="$DATABASE_URL" ROW_LEVEL_SECURITY=off
+  echo "— the code's layer alone: no row-level security"
+fi
 # A suite skips its database half when it sees no local database, which is
 # right on a laptop without one and here would be a green run that checked
 # nothing: with this set, a half that would be skipped fails (scripts/kit.ts).
@@ -77,8 +86,9 @@ export RAMP_SANDBOX="" MERCURY_SANDBOX=""
 # checkout's, and verify:auth refuses to start on a port in use.
 VERIFY_AUTH_PORT=$(node -e "const s=require('net').createServer().listen(0,()=>{process.stdout.write(String(s.address().port));s.close()})")
 export VERIFY_AUTH_PORT
-SUITES="rls ledger mcp oauth api receipts team notes mercury ramp simplefin company fiscal quickbooks movein classes statements tools invoices bills accrual inventory loans assets mileage recurring homeoffice demo reports ai auth"
-for suite in $SUITES; do
+SUITES="${SUITES:-rls ledger mcp oauth api receipts team notes mercury ramp simplefin company fiscal quickbooks movein classes statements tools invoices bills accrual inventory loans assets mileage recurring homeoffice demo reports ai auth}"
+run_suite() {
+  local suite=$1 out
   # The whole log on failure; just the tally when it passes.
   if out=$(pnpm -s run "verify:$suite" 2>&1); then
     echo "— verify:$suite: $(printf '%s\n' "$out" | grep -E '^[0-9]+ passed' | tail -1)"
@@ -87,4 +97,11 @@ for suite in $SUITES; do
     echo "verify:$suite failed"
     exit 1
   fi
+}
+# verify:demo builds the demo company itself, so it goes before the one that
+# keeps the rest company.
+case " $SUITES " in *" demo "*) run_suite demo ;; esac
+DEMO_COMPANY=1 pnpm -s run db:seed
+for suite in $SUITES; do
+  [ "$suite" = demo ] || run_suite "$suite"
 done

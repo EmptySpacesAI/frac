@@ -48,27 +48,27 @@ export type AccountBalance = {
 const CLOSING_ENTRIES = Prisma.sql`
   WITH closing AS (
     SELECT ce."id" FROM "JournalEntry" ce
-    WHERE ce."reversesId" IS NULL
-      AND NOT EXISTS (SELECT 1 FROM "Transaction" ct WHERE ct."journalEntryId" = ce."id")
+    WHERE ce."workspaceId" = current_workspace_id() AND ce."reversesId" IS NULL
+      AND NOT EXISTS (SELECT 1 FROM "Transaction" ct WHERE ct."workspaceId" = current_workspace_id() AND ct."journalEntryId" = ce."id")
       AND (ce."clientReference" IS NULL OR ce."clientReference" NOT LIKE ${`${RECLASS_PREFIX}%`})
       AND EXISTS (SELECT 1 FROM (VALUES (ce."date"), (ce."date" + INTERVAL '1 day')) AS edge(d)
                   WHERE EXTRACT(DAY FROM edge.d) = 1
                     AND EXTRACT(MONTH FROM edge.d) = COALESCE(
-                      (SELECT ws."fiscalYearStartMonth" FROM "WorkspaceSettings" ws WHERE ws."workspaceId" = ce."workspaceId"), 1))
-      AND EXISTS (SELECT 1 FROM "JournalLine" rl JOIN "Account" ra ON ra."id" = rl."accountId"
-                  WHERE rl."journalEntryId" = ce."id" AND ra."code" = ${RETAINED_EARNINGS_CODE}
+                      (SELECT ws."fiscalYearStartMonth" FROM "WorkspaceSettings" ws WHERE ws."workspaceId" = current_workspace_id() AND ws."workspaceId" = ce."workspaceId"), 1))
+      AND EXISTS (SELECT 1 FROM "JournalLine" rl JOIN "Account" ra ON ra."workspaceId" = current_workspace_id() AND ra."id" = rl."accountId"
+                  WHERE rl."workspaceId" = current_workspace_id() AND rl."journalEntryId" = ce."id" AND ra."code" = ${RETAINED_EARNINGS_CODE}
                     AND (rl."debitCents" > 0 OR rl."creditCents" > 0))
-      AND EXISTS (SELECT 1 FROM "JournalLine" pl JOIN "Account" pa ON pa."id" = pl."accountId"
-                  WHERE pl."journalEntryId" = ce."id" AND pa."type" IN ('INCOME', 'EXPENSE')
+      AND EXISTS (SELECT 1 FROM "JournalLine" pl JOIN "Account" pa ON pa."workspaceId" = current_workspace_id() AND pa."id" = pl."accountId"
+                  WHERE pl."workspaceId" = current_workspace_id() AND pl."journalEntryId" = ce."id" AND pa."type" IN ('INCOME', 'EXPENSE')
                     AND (pl."debitCents" > 0 OR pl."creditCents" > 0))
-      AND NOT EXISTS (SELECT 1 FROM "JournalLine" ol JOIN "Account" oa ON oa."id" = ol."accountId"
-                      WHERE ol."journalEntryId" = ce."id" AND oa."code" <> ${RETAINED_EARNINGS_CODE}
+      AND NOT EXISTS (SELECT 1 FROM "JournalLine" ol JOIN "Account" oa ON oa."workspaceId" = current_workspace_id() AND oa."id" = ol."accountId"
+                      WHERE ol."workspaceId" = current_workspace_id() AND ol."journalEntryId" = ce."id" AND oa."code" <> ${RETAINED_EARNINGS_CODE}
                         AND oa."type" NOT IN ('INCOME', 'EXPENSE')
                         AND (ol."debitCents" > 0 OR ol."creditCents" > 0))
   )
   SELECT "id" FROM closing
   UNION
-  SELECT r."id" FROM "JournalEntry" r WHERE r."reversesId" IN (SELECT "id" FROM closing)`;
+  SELECT r."id" FROM "JournalEntry" r WHERE r."workspaceId" = current_workspace_id() AND r."reversesId" IN (SELECT "id" FROM closing)`;
 
 /**
  * A hand-typed closing entry that also moves other equity (the 3950 clean-up
@@ -181,8 +181,8 @@ export async function windowedBalances(
   if (windows.length === 0) return out;
 
   // One SUM(CASE …) pair per window. Identifiers are quoted because Prisma's
-  // tables and columns are camelCase; the workspace filter is row-level
-  // security, which applies to raw queries through `db` as well.
+  // tables and columns are camelCase; raw SQL names the
+  // workspace on every table itself (lib/db.ts → "Two layers").
   const cases = windows.map((w, i) => {
     const cond =
       w.from && w.to
@@ -209,8 +209,8 @@ export async function windowedBalances(
     db.$queryRaw<Array<Record<string, bigint | number | string | null>>>`
       SELECT jl."accountId" AS "accountId", ${Prisma.join(cases, ",")}
       FROM "JournalLine" jl
-      JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-      WHERE ${STATEMENT_ENTRY_SQL} ${outer}
+      JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+      WHERE jl."workspaceId" = current_workspace_id() AND ${STATEMENT_ENTRY_SQL} ${outer}
       GROUP BY jl."accountId"
     `,
     basis === "accrual" ? accrualPostings(db) : [],

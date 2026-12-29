@@ -156,7 +156,7 @@ export async function restoreItem(db: WorkspaceDb, id: string): Promise<Result> 
 /** The items' rows, locked in id order: every movement of an item waits its turn here. */
 async function lockItems(tx: TenantDb, ids: string[]) {
   const sorted = [...new Set(ids)].sort();
-  await tx.$queryRaw`SELECT 1 FROM "Item" WHERE "id" IN (${Prisma.join(sorted)}) ORDER BY "id" FOR UPDATE`;
+  await tx.$queryRaw`SELECT 1 FROM "Item" WHERE "Item"."workspaceId" = current_workspace_id() AND "id" IN (${Prisma.join(sorted)}) ORDER BY "id" FOR UPDATE`;
   const items = await tx.item.findMany({ where: { id: { in: sorted } }, select: { id: true, name: true, isArchived: true, inventoryAccountId: true, cogsAccountId: true } });
   if (items.length !== sorted.length) throw new Refused("Item not found. It may have been deleted.");
   return items;

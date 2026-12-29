@@ -550,9 +550,9 @@ async function netIncomeBefore(db: TenantDb, before: Date): Promise<number> {
   const rows = await db.$queryRaw<Array<{ net: bigint | number | null }>>`
     SELECT SUM(jl."creditCents" - jl."debitCents") AS net
     FROM "JournalLine" jl
-    JOIN "Account" a       ON a."id" = jl."accountId"
-    JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-    WHERE a."type" IN ('INCOME', 'EXPENSE') AND je."date" < ${before} AND ${STATEMENT_ENTRY_SQL}
+    JOIN "Account" a       ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId"
+    JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+    WHERE jl."workspaceId" = current_workspace_id() AND a."type" IN ('INCOME', 'EXPENSE') AND je."date" < ${before} AND ${STATEMENT_ENTRY_SQL}
   `;
   return Number(rows[0]?.net ?? 0);
 }
@@ -1191,16 +1191,16 @@ async function cashFlowOn(db: TenantDb, from: Date, to: Date): Promise<CashFlow>
           SELECT a."id", a."code", a."name", a."type",
                  SUM(jl."creditCents" - jl."debitCents") AS cents
           FROM "JournalLine" jl
-          JOIN "Account" a ON a."id" = jl."accountId"
-          JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-          WHERE je."date" >= ${from} AND je."date" <= ${to} AND ${STATEMENT_ENTRY_SQL}
+          JOIN "Account" a ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId"
+          JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+          WHERE jl."workspaceId" = current_workspace_id() AND je."date" >= ${from} AND je."date" <= ${to} AND ${STATEMENT_ENTRY_SQL}
             AND a."code" NOT IN (${Prisma.join(cashCodes)})
             -- A bank matched to a statement (CR 3950) is where its cash starts,
             -- not money raised: it goes into opening cash (R-M25).
             AND a."code" <> ${OPENING_BALANCE_CODE}
             AND EXISTS (
-              SELECT 1 FROM "JournalLine" c JOIN "Account" ca ON ca."id" = c."accountId"
-              WHERE c."journalEntryId" = je."id" AND ca."code" IN (${Prisma.join(cashCodes)})
+              SELECT 1 FROM "JournalLine" c JOIN "Account" ca ON ca."workspaceId" = current_workspace_id() AND ca."id" = c."accountId"
+              WHERE c."workspaceId" = current_workspace_id() AND c."journalEntryId" = je."id" AND ca."code" IN (${Prisma.join(cashCodes)})
             )
           GROUP BY a."id", a."code", a."name", a."type"
         `;

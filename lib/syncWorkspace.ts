@@ -515,7 +515,8 @@ export async function withSyncLock<T>(
   // trip goes through the session's time zone.
   const claimed = await db.$queryRaw<Array<{ token: string }>>`
     UPDATE "WorkspaceSettings" SET "syncingSince" = now()
-    WHERE "syncingSince" IS NULL OR "syncingSince" < now() - make_interval(mins => ${LEASE_MINUTES}::int)
+    WHERE "workspaceId" = current_workspace_id()
+      AND ("syncingSince" IS NULL OR "syncingSince" < now() - make_interval(mins => ${LEASE_MINUTES}::int))
     RETURNING "syncingSince"::text AS token
   `;
   if (claimed.length !== 1) return { busy: true };
@@ -526,7 +527,7 @@ export async function withSyncLock<T>(
       if (token === null) return;
       const held = await db.$queryRaw<Array<{ token: string }>>`
         UPDATE "WorkspaceSettings" SET "syncingSince" = now()
-        WHERE "syncingSince"::text = ${token}
+        WHERE "workspaceId" = current_workspace_id() AND "syncingSince"::text = ${token}
         RETURNING "syncingSince"::text AS token
       `.catch((e) => {
         console.error("[sync] renewing the lease:", e);
@@ -548,7 +549,7 @@ export async function withSyncLock<T>(
     if (token !== null) {
       // The moment it finished goes with the release: a page waiting on this
       // sync knows it is done whichever banks it ran, and whether any rested.
-      await db.$executeRaw`UPDATE "WorkspaceSettings" SET "syncingSince" = NULL, "syncFinishedAt" = now() WHERE "syncingSince"::text = ${token}`.catch((e) =>
+      await db.$executeRaw`UPDATE "WorkspaceSettings" SET "syncingSince" = NULL, "syncFinishedAt" = now() WHERE "workspaceId" = current_workspace_id() AND "syncingSince"::text = ${token}`.catch((e) =>
         console.error("[sync] releasing the lease:", e)
       );
     }

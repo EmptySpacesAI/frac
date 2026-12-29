@@ -57,6 +57,7 @@ jobs:
       # Every export of a "use server" file is a public endpoint: each must
       # reach a guard, or be named as an exception with its reason.
       - run: pnpm run check:actions
+      - run: pnpm run check:workspace
       - run: pnpm run verify:wise
       - run: pnpm run verify:categorize
       - run: pnpm run verify:sync
@@ -103,9 +104,16 @@ jobs:
   # scripts/ciDbCheck.sh's list (the one place they are named), verify:auth
   # last (S75). verify:auth runs `next dev` cold, compiling each page on its
   # first request. scripts/ciDbCheck.sh runs on a laptop too.
+  # Twice: as production runs, and with the database's policies out of the way,
+  # so companies stay apart by the code's own filter too (docs/workspaces.md).
   db-check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      matrix:
+        code_layer_only: ["", "1"]
+    env:
+      CODE_LAYER_ONLY: ${{ matrix.code_layer_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

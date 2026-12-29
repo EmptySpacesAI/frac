@@ -99,7 +99,7 @@ export async function attachReceipt(
     const document = await db.$tx(async (tx) => {
       await lockToAttach(tx, transactionId);
       // Two people at once: the second waits here, and finds it gone.
-      await tx.$queryRaw`SELECT 1 FROM "Receipt" WHERE "id" = ${receiptId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT 1 FROM "Receipt" WHERE "Receipt"."workspaceId" = current_workspace_id() AND "id" = ${receiptId} FOR UPDATE`;
       const r = await tx.receipt.findUnique({
         where: { id: receiptId },
         select: { filename: true, contentType: true, sizeBytes: true, sha256: true, uploadedByUserId: true },
@@ -109,7 +109,7 @@ export async function attachReceipt(
       if (!doc) {
         doc = await tx.document.create({ data: { transactionId, ...r }, select: DOCUMENT_SUMMARY });
         // Inside the database: 10 MB needn't come here and go back.
-        await tx.$executeRaw`INSERT INTO "DocumentContent" ("documentId", "bytes") SELECT ${doc.id}::text, "bytes" FROM "Receipt" WHERE "id" = ${receiptId}`;
+        await tx.$executeRaw`INSERT INTO "DocumentContent" ("workspaceId", "documentId", "bytes") SELECT current_workspace_id(), ${doc.id}::text, "bytes" FROM "Receipt" WHERE "Receipt"."workspaceId" = current_workspace_id() AND "id" = ${receiptId}`;
       }
       await tx.receipt.delete({ where: { id: receiptId }, select: { id: true } });
       return doc;

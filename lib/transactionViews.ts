@@ -111,14 +111,14 @@ export async function viewCounts(db: TenantDb, f: ListFilter): Promise<Record<Vi
     Prisma.sql`t."isIgnored" = false AND (t."transferPairId" IS NULL OR t."journalEntryId" IS NOT NULL)`,
   ];
   const lineOn = (accountId: string, more: Prisma.Sql = Prisma.empty) =>
-    Prisma.sql`EXISTS (SELECT 1 FROM "JournalLine" l WHERE l."journalEntryId" = t."journalEntryId" AND l."accountId" = ${accountId} ${more})`;
+    Prisma.sql`EXISTS (SELECT 1 FROM "JournalLine" l WHERE l."workspaceId" = current_workspace_id() AND l."journalEntryId" = t."journalEntryId" AND l."accountId" = ${accountId} ${more})`;
   if (f.accountId) and.push(lineOn(f.accountId));
   // labelFilter.
   const label = (column: string, id: string) =>
     id === NO_LABEL ? Prisma.sql`t.${Prisma.raw(`"${column}"`)} IS NULL` : Prisma.sql`t.${Prisma.raw(`"${column}"`)} = ${id}`;
   if (f.classId) and.push(label("classId", f.classId));
   if (f.locationId) and.push(label("locationId", f.locationId));
-  if (f.tagId) and.push(Prisma.sql`EXISTS (SELECT 1 FROM "TransactionTag" tt WHERE tt."transactionId" = t."id" AND tt."labelId" = ${f.tagId})`);
+  if (f.tagId) and.push(Prisma.sql`EXISTS (SELECT 1 FROM "TransactionTag" tt WHERE tt."workspaceId" = current_workspace_id() AND tt."transactionId" = t."id" AND tt."labelId" = ${f.tagId})`);
   if (f.q) {
     // Prisma's `contains`, insensitive: ILIKE with the text between wildcards,
     // its own "%" and "_" escaped (lib/likeText.ts).
@@ -126,7 +126,7 @@ export async function viewCounts(db: TenantDb, f: ListFilter): Promise<Record<Vi
     const cents = searchCents(f.q);
     and.push(Prisma.sql`(
       t."description" ILIKE ${like}
-      OR EXISTS (SELECT 1 FROM "JournalEntry" m WHERE m."id" = t."journalEntryId" AND m."memo" ILIKE ${like})
+      OR EXISTS (SELECT 1 FROM "JournalEntry" m WHERE m."workspaceId" = current_workspace_id() AND m."id" = t."journalEntryId" AND m."memo" ILIKE ${like})
       ${cents ? Prisma.sql`OR t."amountCents" IN (${cents}::bigint, ${-cents}::bigint)` : Prisma.empty}
     )`);
   }
@@ -149,12 +149,12 @@ export async function viewCounts(db: TenantDb, f: ListFilter): Promise<Record<Vi
   const review = Prisma.sql`(
     EXISTS (
       SELECT 1 FROM "JournalEntry" je
-      WHERE je."id" = t."journalEntryId"
-        AND NOT EXISTS (SELECT 1 FROM "JournalEntry" r WHERE r."workspaceId" = je."workspaceId" AND r."reversesId" = je."id")
+      WHERE je."workspaceId" = current_workspace_id() AND je."id" = t."journalEntryId"
+        AND NOT EXISTS (SELECT 1 FROM "JournalEntry" r WHERE r."workspaceId" = current_workspace_id() AND r."workspaceId" = je."workspaceId" AND r."reversesId" = je."id")
         AND EXISTS (
           SELECT 1 FROM "JournalLine" ul
-          JOIN "Account" ua ON ua."id" = ul."accountId"
-          WHERE ul."journalEntryId" = je."id" AND ua."code" IN (${Prisma.join([...UNCATEGORIZED_CODES])})
+          JOIN "Account" ua ON ua."workspaceId" = current_workspace_id() AND ua."id" = ul."accountId"
+          WHERE ul."workspaceId" = current_workspace_id() AND ul."journalEntryId" = je."id" AND ua."code" IN (${Prisma.join([...UNCATEGORIZED_CODES])})
         )
     )
     ${f.lockedThrough ? Prisma.sql`AND t."date" > ${f.lockedThrough}` : Prisma.empty}
@@ -168,7 +168,7 @@ export async function viewCounts(db: TenantDb, f: ListFilter): Promise<Record<Vi
       (COUNT(*) FILTER (WHERE ${moneyOut}))::int AS "out",
       (COUNT(*) FILTER (WHERE t."isPending"))::int AS "pending"
     FROM "Transaction" t
-    WHERE ${Prisma.join(and, " AND ")}
+    WHERE t."workspaceId" = current_workspace_id() AND ${Prisma.join(and, " AND ")}
   `;
   const r = rows[0];
   return { all: r?.all ?? 0, review: r?.review ?? 0, in: r?.in ?? 0, out: r?.out ?? 0, pending: r?.pending ?? 0 };

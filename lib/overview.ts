@@ -145,10 +145,10 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
       SELECT MIN(je."date") FILTER (WHERE jl."creditCents" > 0) AS "firstCharge",
              MAX(je."date") FILTER (WHERE jl."debitCents" > 0 AND (t."source" IS NULL OR t."source" <> 'BREX_CARD')) AS "lastPaid"
       FROM "JournalLine" jl
-      JOIN "JournalEntry" je ON je."id" = jl."journalEntryId"
-      JOIN "Account" a ON a."id" = jl."accountId"
-      LEFT JOIN "Transaction" t ON t."journalEntryId" = je."id"
-      WHERE a."code" = '2000'
+      JOIN "JournalEntry" je ON je."workspaceId" = current_workspace_id() AND je."id" = jl."journalEntryId"
+      JOIN "Account" a ON a."workspaceId" = current_workspace_id() AND a."id" = jl."accountId"
+      LEFT JOIN "Transaction" t ON t."workspaceId" = current_workspace_id() AND t."journalEntryId" = je."id"
+      WHERE jl."workspaceId" = current_workspace_id() AND a."code" = '2000'
     `,
   ]);
   const allBalances = windows.all;

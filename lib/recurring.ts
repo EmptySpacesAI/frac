@@ -203,7 +203,7 @@ async function checkAccounts(tx: TenantDb, direction: "OUT" | "IN" | null, lines
 
 /** Its row, held for this transaction: a sync and a person pressing Book take turns. */
 async function held(tx: TenantDb, id: string): Promise<Recurring> {
-  await tx.$queryRaw`SELECT "id" FROM "RecurringEntry" WHERE "id" = ${id} FOR UPDATE`;
+  await tx.$queryRaw`SELECT "id" FROM "RecurringEntry" WHERE "RecurringEntry"."workspaceId" = current_workspace_id() AND "id" = ${id} FOR UPDATE`;
   const r = await tx.recurringEntry.findUnique({ where: { id }, select: SELECT });
   if (!r) throw new Refused("That recurring entry is no longer here.");
   return asRecurring(r);
