@@ -38,8 +38,9 @@ import {
 } from "@/lib/reports";
 import { labelCounts, labelFilter, listLabels, NO_ACCRUAL_BY_LABEL, profitAndLossByLabel } from "@/lib/labels";
 import { NO_LABEL, type LabelKind } from "@/lib/labelKinds";
+import { onOneSnapshot } from "@/lib/db";
 import { Refused } from "@/lib/result";
-import { BASELINE_LABEL, NO_BANK, runwayFor, runwayScenarios, type Runway } from "@/lib/runway";
+import { BASELINE_LABEL, NO_BANK, RUNWAY_CAP_MONTHS, runwayFor, runwayScenarios, type Runway } from "@/lib/runway";
 import { monthlyFlow } from "@/lib/timeseries";
 import { formatUSD, toCents } from "@/lib/money";
 import { budgetReport, type BudgetFigures, type BudgetRow } from "@/lib/budget";
@@ -57,10 +58,10 @@ import { TXN_SOURCES, sourceLabel } from "@/lib/types";
 import { loadKnowledge } from "@/lib/categorize";
 import { closeChecks } from "@/lib/close";
 import { listActivity } from "@/lib/activity";
-import { billsOwed, listBills } from "@/lib/bills";
+import { ageBills, listBills } from "@/lib/bills";
 import { AGE_BUCKETS, QUANTITY_ONE } from "@/lib/documentMath";
 import { averageCents, listItems } from "@/lib/inventory";
-import { invoicesOwed, listInvoices } from "@/lib/invoices";
+import { ageInvoices, listInvoices } from "@/lib/invoices";
 import {
   Day,
   Dollars,
@@ -98,6 +99,8 @@ function runwayOut(r: Runway) {
   if (r.kind === "infinite") return { status: "no_burn" };
   if (r.kind === "out") return { status: "out_of_cash" };
   if (r.kind === "unknown") return { status: r.noBank ? "no_bank" : "not_enough_history" };
+  // Past the cap there is no day to name: a cent of burn a month is millions of months.
+  if (!r.outDate) return { status: "months", months: RUNWAY_CAP_MONTHS, note: `More than ${RUNWAY_CAP_MONTHS} months at this burn: too far out to name a day.` };
   return { status: "months", months: Math.round(r.months * 10) / 10, out_of_cash_date: toInputDate(r.outDate) };
 }
 
@@ -172,22 +175,28 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
       kind: "read",
     },
     async () => {
-      // The Overview's calendar: months, today and "To review" as the company
-      // has them (A6-19), never the server's UTC day.
-      const today = await companyNow(db);
-      const [figures, flow, buckets, toReview, lock, settings] = await Promise.all([
-        overviewFigures(db, today),
-        monthlyFlow(db, 12, today),
-        uncategorizedBuckets(db),
-        transactionsToReview(db, today),
-        booksLock(db),
-        // The Overview's own bank status (lib/setup.ts): which banks are
-        // connected and how their last sync went — tokens never decrypted.
-        bankSyncState(db),
-      ]);
-      const recon = await reconciliation(db);
-      const profile = profileOf(await db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }));
-      const fiscalStart = await fiscalStartMonth(db);
+      // One snapshot of the books, on one connection: read side by side these
+      // took most of a pool every company shares (docs/database.md), each call,
+      // and a sync landing between them made the parts disagree.
+      const { today, figures, flow, buckets, toReview, lock, settings, recon, profile, fiscalStart } = await onOneSnapshot(db, async (tx) => {
+        // The Overview's calendar: months, today and "To review" as the company
+        // has them (A6-19), never the server's UTC day.
+        const today = await companyNow(tx);
+        const [figures, flow, buckets, toReview, lock, settings] = await Promise.all([
+          overviewFigures(tx, today),
+          monthlyFlow(tx, today),
+          uncategorizedBuckets(tx),
+          transactionsToReview(tx, today),
+          booksLock(tx),
+          // The Overview's own bank status (lib/setup.ts): which banks are
+          // connected and how their last sync went — tokens never decrypted.
+          bankSyncState(tx),
+        ]);
+        const recon = await reconciliation(tx);
+        const profile = profileOf(await tx.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }));
+        const fiscalStart = await fiscalStartMonth(tx);
+        return { today, figures, flow, buckets, toReview, lock, settings, recon, profile, fiscalStart };
+      });
       // The bucket's balance is already in overviewFigures' all-time window.
       const uncategorized = (code: string) => ({
         lines: (code === UNCATEGORIZED_CODE ? buckets.expense : buckets.income)?.lines ?? 0,
@@ -752,7 +761,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     },
     async ({ year }) => {
       const fiscalStart = await fiscalStartMonth(db);
-      const y = year ?? fiscalYearOf(await companyNow(db), fiscalStart) - 1;
+      const current = fiscalYearOf(await companyNow(db), fiscalStart);
+      const y = year ?? current - 1;
+      if (y > current) throw new Refused(`${y} hasn't started yet.`);
       const payeeYear = form1099Year(y, fiscalStart);
       const [ye, lock, payees] = await Promise.all([
         yearEnd(db, y),
@@ -1414,7 +1425,9 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     },
     async ({ status = "owed", customer, limit = 50, offset = 0 }) => {
       const where = customer ? { customer: { name: { contains: likeText(customer), mode: "insensitive" as const } } } : {};
-      const [all, aged] = await Promise.all([listInvoices(db, where), invoicesOwed(db, where)]);
+      // Aged from the rows already read: only an issued one has anything open.
+      const [all, today] = await Promise.all([listInvoices(db, where), companyToday(db)]);
+      const aged = ageInvoices(all, today);
       const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
       return {
         total_owed: usd(aged.totalCents),
@@ -1453,7 +1466,8 @@ export function registerReadTools(tool: Registrar, ctx: McpContext): void {
     },
     async ({ status = "owed", vendor, limit = 50, offset = 0 }) => {
       const where = vendor ? { vendorName: { contains: likeText(vendor), mode: "insensitive" as const } } : {};
-      const [all, aged] = await Promise.all([listBills(db, where), billsOwed(db, where)]);
+      const [all, today] = await Promise.all([listBills(db, where), companyToday(db)]);
+      const aged = ageBills(all, today);
       const rows = all.filter((r) => status === "all" || (status === "owed" ? r.openCents > 0 : r.state === status));
       return {
         total_owed: usd(aged.totalCents),

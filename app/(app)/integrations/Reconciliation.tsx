@@ -5,14 +5,14 @@ import Money from "@/components/Money";
 import { toast } from "sonner";
 import { CircleCheck, Scale } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
-import { formatDate, formatDateTime } from "@/lib/period";
+import { addDays, formatDate, formatDateTime } from "@/lib/period";
 import { runAction } from "@/lib/runAction";
 import type { ReconciliationRow } from "@/lib/reconcile";
 import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { bookOpeningFromBank } from "./actions";
 
 const HEAD = "h-9 text-xs font-medium text-muted-foreground";
@@ -21,7 +21,16 @@ const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 // the balance the bank last reported (lib/reconcile.ts, sweep S9). A gap that
 // is history from before the import is one click from an opening balance; any
 // other gap is something to look into before trusting cash and runway.
-export default function Reconciliation({ workspaceId, rows }: { workspaceId: string; rows: ReconciliationRow[] }) {
+export default function Reconciliation({
+  workspaceId,
+  rows,
+  canEdit,
+}: {
+  workspaceId: string;
+  rows: ReconciliationRow[];
+  /** Booking an opening balance changes the books, which a viewer may not: the server refuses, so the button isn't offered. */
+  canEdit: boolean;
+}) {
   if (rows.length === 0) return null;
 
   return (
@@ -52,7 +61,7 @@ export default function Reconciliation({ workspaceId, rows }: { workspaceId: str
               const off = r.differenceCents !== null && r.differenceCents !== 0;
               return (
                 <TableRow key={r.accountId}>
-                  <TableCell className="py-3 pl-4 align-top">
+                  <TableRowHead className="py-3 pl-4 align-top">
                     <div className="font-medium">
                       <span className="mr-2 text-muted-foreground">{r.code}</span>
                       {r.name}
@@ -60,7 +69,7 @@ export default function Reconciliation({ workspaceId, rows }: { workspaceId: str
                     {r.bankAsOf && (
                       <div className="text-xs text-muted-foreground">Bank as of {formatDateTime(new Date(r.bankAsOf))}</div>
                     )}
-                  </TableCell>
+                  </TableRowHead>
                   <TableCell className="py-3 text-right align-top font-mono"><Money cents={r.booksCents} currency={r.currency} /></TableCell>
                   <TableCell className="py-3 text-right align-top font-mono">
                     {r.bankCents === null ? <span className="text-muted-foreground">—</span> : <Money cents={r.bankCents} currency={r.currency} />}
@@ -75,7 +84,7 @@ export default function Reconciliation({ workspaceId, rows }: { workspaceId: str
                     ) : (
                       <div className="flex flex-col items-end gap-1.5">
                         <span className="font-mono text-negative"><Money cents={r.differenceCents!} currency={r.currency} /></span>
-                        {r.currency === "USD" && <BookOpening workspaceId={workspaceId} row={r} />}
+                        {canEdit && r.currency === "USD" && <BookOpening workspaceId={workspaceId} row={r} />}
                         <span className="max-w-64 text-xs text-muted-foreground">
                           History from before the import, or a row that didn&rsquo;t book. If it&rsquo;s the first, book
                           it; otherwise check the account&rsquo;s ledger against a statement.
@@ -122,7 +131,7 @@ function BookOpening({ workspaceId, row }: { workspaceId: string; row: Reconcili
   return (
     <Button ref={fallback} size="xs" variant="outline" aria-disabled={pending} onClick={book}>
       {pending && <Spinner />}
-      Book as opening balance{first ? `, ${formatDate(new Date(first.getTime() - 86_400_000))}` : ""}
+      Book as opening balance{first ? `, ${formatDate(addDays(first, -1))}` : ""}
       <span className="sr-only">
         {" "}
         for {row.code} {row.name}

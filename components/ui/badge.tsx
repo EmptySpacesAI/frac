@@ -1,6 +1,6 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 import { Slot } from "radix-ui"
 
 const badgeVariants = cva(
@@ -11,17 +11,18 @@ const badgeVariants = cva(
         default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
         secondary:
           "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
+        // /15 in dark, as the destructive button: on a /20 tint the red
+        // text was 4.3:1 over a dialog and 4.5:1 over a card; at /15 it is
+        // 4.7:1 and 4.9:1.
         destructive:
-          "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
+          "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/15 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
         outline:
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
-        ghost:
-          "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
-        link: "text-foreground underline underline-offset-4 hover:decoration-2",
         // books' own (globals.css → --positive / --warning). Re-add after a
         // `shadcn … --reinstall`, which rewrites this file.
-        // Text a fifth of the way to the foreground: plain --positive on its
-        // own tint over Paper was 4.31:1, under 4.5 for text this size (R-L88).
+        // Text a fifth of the way to the foreground, 6.3:1 on its tint over a
+        // white page: plain --positive there is 4.9:1, too close to 4.5 for
+        // text this size once the badge sits on a tinted row (R-L88).
         positive: "bg-positive/10 text-[color-mix(in_oklch,var(--positive),var(--foreground)_20%)] [a]:hover:bg-positive/20",
         warning: "bg-warning/10 text-warning [a]:hover:bg-warning/20",
       },
@@ -51,4 +52,4 @@ function Badge({
   )
 }
 
-export { Badge, badgeVariants }
+export { Badge }

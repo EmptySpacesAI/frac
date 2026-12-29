@@ -228,7 +228,7 @@ export const NAV_FOOTER: NavItem[] = [
     href: "/integrations",
     label: "Integrations",
     icon: Blocks,
-    keywords: ["banks", "cards", "brex", "ramp", "mercury", "meow", "wise", "connect", "sync"],
+    keywords: ["banks", "cards", "brex", "ramp", "mercury", "meow", "wise", "simplefin", "connect", "sync"],
   },
   {
     href: "/rules",

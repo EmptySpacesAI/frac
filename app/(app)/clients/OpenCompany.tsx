@@ -1,7 +1,7 @@
 "use client";
 
 import { useTransition } from "react";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 import { runAction } from "@/lib/runAction";
 import { switchWorkspace } from "../workspaceActions";
 

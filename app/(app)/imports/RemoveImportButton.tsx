@@ -75,7 +75,8 @@ export default function RemoveImportButton({ workspaceId, tool, name, from, to }
             onClick={() =>
               start(async () => {
                 const r = await runAction(() => removeImported({ ws: workspaceId, tool, from: first, to: last }));
-                if (!r.ok || !("removed" in r)) return;
+                if (!r.ok) return;
+                if ("background" in r) return void toast.message(`Still removing what was imported from ${name}. Activity says when it is done.`, { duration: Infinity });
                 toast.success(
                   `Removed ${r.removed.toLocaleString("en-US")} ${r.removed === 1 ? "entry" : "entries"} imported from ${name}.` +
                     (r.reversed ? ` ${r.reversed} that had been reversed ${r.reversed === 1 ? "was" : "were"} left.` : ""),

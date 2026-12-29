@@ -130,6 +130,10 @@ in the books until it is booked.
   67¢ for 2024, 70¢ for 2025, 72.5¢ for January to June 2026 and 76¢ from July 2026. A new
   one is a new line there, and the IRS can set one midway through a year. Until 2027's is
   added, a trip that year is kept with no amount and isn't booked.
+- **Added once.** The Add trip form sends its own reference with a new trip
+  (`MileageTrip.clientReference`, unique in a company), so a save sent again after a lost
+  answer finds the first and adds no second. Two trips alike in a day are both kept. Miles
+  take a comma only as thousands grouping: "12,4" is refused, not read as 124.
 - **Booked once, by the month.** "Book" makes one entry a month for the trips that aren't
   booked: DR vehicle expenses (6130), CR the account an owner's own money goes to for this
   kind of business (`ENTITY_TYPES.ownerIn`). That is owner's contributions (3000) for a

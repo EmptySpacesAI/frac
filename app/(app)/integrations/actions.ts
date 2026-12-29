@@ -12,10 +12,11 @@ import { saveSimplefinLinks, type SimplefinChoice } from "@/lib/syncSimplefin";
 import {
   ALL_TARGETS,
   ALREADY_SYNCING,
-  reportedWithout,
+  disconnectBank,
   syncEverything,
   syncOne,
   withinBudget,
+  withSyncLock,
   type SyncAllResult,
   type SyncSummary,
   type SyncTarget,
@@ -25,7 +26,7 @@ import { revalidateBooks } from "@/lib/cache";
 import { accountLabel, noteWeb } from "@/lib/activity";
 import { requireRenderedOwner, requireRenderedWorkspace } from "@/lib/auth/workspace";
 import { updateWorkspaceSettings, workspaceSettingsForDisplay } from "@/lib/settings";
-import { fail } from "@/lib/result";
+import { fail, publicMessage, Refused } from "@/lib/result";
 import { bookOpeningFromReported } from "@/lib/reconcile";
 import { pruneStalePendingCardRows } from "@/lib/sync";
 
@@ -107,21 +108,59 @@ export async function saveBrexToken(
   return { ok: true };
 }
 
+/**
+ * Brex's pending charges, taken out once it is disconnected, under the sync
+ * lease: a sync still running would otherwise write its pending rows after
+ * the prune, and nothing would settle them until Brex was connected again.
+ * `busy`: a sync holds the lease, and nothing was done. Anything else is what
+ * went wrong, empty when nothing did.
+ */
+async function prunePendingBrex(db: WorkspaceDb): Promise<{ busy: true } | { busy: false; errors: string[] }> {
+  try {
+    const locked = await withSyncLock(db, async () => {
+      const res = { pendingRemoved: 0, errors: [] as string[] };
+      await pruneStalePendingCardRows(db, res, 0);
+      return res.errors;
+    });
+    return locked.busy ? locked : { busy: false, errors: locked.value };
+  } catch (e) {
+    return { busy: false, errors: [publicMessage(e, "[brex] taking out pending charges")] };
+  }
+}
+
 export async function disconnectBrex(
   workspaceId: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; warning?: string } | { ok: false; error: string }> {
   const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
   if (!ws.ok) return ws;
   const { db } = ws.ctx;
   // The timestamp goes too, so a later reconnect doesn't show a stale "Last sync" (M44).
-  await updateWorkspaceSettings(db, { brexUserToken: null, brexLastSyncAt: null, ...(await reportedWithout(db, "brex")) });
+  await disconnectBank(db, "brex", { brexUserToken: null, brexLastSyncAt: null });
   // Pending charges leave with the connection: nothing will ever settle them
   // now, and each would stand beside its settled row. Receipts on them move to
-  // the settled charge (S39).
-  await pruneStalePendingCardRows(db, { pendingRemoved: 0, errors: [] }, 0);
+  // the settled charge (S39). A sync running now sees the token gone before
+  // it books (lib/sync.ts → credentialChanged); the prune waits its turn
+  // behind it, after the response if need be.
+  let warning: string | undefined;
+  const pruned = await prunePendingBrex(db);
+  if (pruned.busy) {
+    after(async () => {
+      let r = await prunePendingBrex(db);
+      for (let tries = 0; r.busy && tries < 60; tries++) {
+        await new Promise((done) => setTimeout(done, 15_000));
+        r = await prunePendingBrex(db);
+      }
+      if (r.busy) console.error("[brex] pending charges were not taken out after the disconnect: a sync held the lease throughout");
+      else if (r.errors.length) console.error("[brex] taking out pending charges after the disconnect:", r.errors);
+      revalidateBooks();
+    });
+  } else if (pruned.errors.length) {
+    console.error("[brex] taking out pending charges on disconnect:", pruned.errors);
+    warning = `Some pending card charges couldn't be taken out, and still show as pending: ${pruned.errors[0]}${pruned.errors.length > 1 ? ` (and ${pruned.errors.length - 1} more)` : ""}`;
+  }
   revalidateBooks();
   await noteWeb(ws.ctx, "Disconnected Brex", "its token was deleted; booked transactions stay");
-  return { ok: true };
+  return warning ? { ok: true, warning } : { ok: true };
 }
 
 // ── Meow ────────────────────────────────────────────────────────────────────
@@ -162,7 +201,7 @@ export async function disconnectMeow(
   const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
   if (!ws.ok) return ws;
   const { db } = ws.ctx;
-  await updateWorkspaceSettings(db, { meowApiKey: null, meowEntityId: null, meowLastSyncAt: null, ...(await reportedWithout(db, "meow")) });
+  await disconnectBank(db, "meow", { meowApiKey: null, meowEntityId: null, meowLastSyncAt: null });
   revalidateBooks();
   await noteWeb(ws.ctx, "Disconnected Meow", "its key was deleted; booked transactions stay");
   return { ok: true };
@@ -199,13 +238,7 @@ export async function disconnectRamp(
   const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
   if (!ws.ok) return ws;
   const { db } = ws.ctx;
-  await updateWorkspaceSettings(db, {
-    rampClientId: null,
-    rampClientSecret: null,
-    rampEntityId: null,
-    rampLastSyncAt: null,
-    ...(await reportedWithout(db, "ramp")),
-  });
+  await disconnectBank(db, "ramp", { rampClientId: null, rampClientSecret: null, rampEntityId: null, rampLastSyncAt: null });
   revalidateBooks();
   await noteWeb(ws.ctx, "Disconnected Ramp", "its credentials were deleted; booked transactions stay");
   return { ok: true };
@@ -239,13 +272,24 @@ export async function disconnectMercury(
   const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
   if (!ws.ok) return ws;
   const { db } = ws.ctx;
-  await updateWorkspaceSettings(db, { mercuryApiToken: null, mercuryLastSyncAt: null, ...(await reportedWithout(db, "mercury")) });
+  await disconnectBank(db, "mercury", { mercuryApiToken: null, mercuryLastSyncAt: null });
   revalidateBooks();
   await noteWeb(ws.ctx, "Disconnected Mercury", "its token was deleted; booked transactions stay");
   return { ok: true };
 }
 
 // ── Wise ────────────────────────────────────────────────────────────────────
+
+/**
+ * What went wrong checking a Wise token, for the dialog. Wise's own answer
+ * (lib/wise.ts says it as a refusal) keeps its words; anything else is
+ * logged, and said without its internals.
+ */
+function wiseRefusal(e: unknown): string {
+  if (e instanceof Refused) return e.message;
+  console.error("[wise] checking a token:", e);
+  return "Wise couldn't be reached to check this token, so nothing was saved. Try again in a minute.";
+}
 
 export async function saveWiseToken(
   workspaceId: string,
@@ -275,13 +319,13 @@ export async function saveWiseToken(
         return { ok: false, error: `This token can't see Wise profile ${profileId}. Profiles it can see: ${seen}.` };
       }
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      return { ok: false, error: wiseRefusal(e) };
     }
   } else {
     try {
       profileId = String(await wise.resolveProfileId(parsed.data.token));
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      return { ok: false, error: wiseRefusal(e) };
     }
   }
 
@@ -307,7 +351,7 @@ export async function disconnectWise(
   const ws = await requireRenderedOwner(workspaceId, OWNER_ONLY);
   if (!ws.ok) return ws;
   const { db } = ws.ctx;
-  await updateWorkspaceSettings(db, { wiseApiToken: null, wiseProfileId: null, wiseLastSyncAt: null, ...(await reportedWithout(db, "wise")) });
+  await disconnectBank(db, "wise", { wiseApiToken: null, wiseProfileId: null, wiseLastSyncAt: null });
   revalidateBooks();
   await noteWeb(ws.ctx, "Disconnected Wise", "its token was deleted; booked transactions stay");
   return { ok: true };
@@ -337,7 +381,9 @@ export async function saveSimplefinToken(
   const claimed = await simplefin.claim(parsed.data.token);
   if (!claimed.ok) return claimed;
   try {
-    await updateWorkspaceSettings(db, { simplefinAccessUrl: claimed.accessUrl, simplefinLastSyncAt: null, simplefinLastError: null });
+    // The last attempt's time goes too: the first sync would otherwise rest
+    // on the old connection's (lib/syncWorkspace.ts → simplefinRests).
+    await updateWorkspaceSettings(db, { simplefinAccessUrl: claimed.accessUrl, simplefinLastSyncAt: null, simplefinLastAttemptAt: null, simplefinLastError: null });
   } catch (e) {
     // The token is spent and the connection wasn't kept: say so, or the next
     // try with the same token reads as "already used" with no reason given.
@@ -358,7 +404,7 @@ export async function disconnectSimplefin(
   const { db } = ws.ctx;
   // The links stay: the days the feed booked are still its own when a
   // statement is imported later, and a reconnect picks up where it was.
-  await updateWorkspaceSettings(db, { simplefinAccessUrl: null, simplefinLastSyncAt: null, ...(await reportedWithout(db, "simplefin")) });
+  await disconnectBank(db, "simplefin", { simplefinAccessUrl: null, simplefinLastSyncAt: null });
   revalidateBooks();
   await noteWeb(ws.ctx, "Disconnected SimpleFIN", "its connection was deleted; booked transactions stay");
   return { ok: true };
@@ -430,7 +476,7 @@ function importInBackground(db: WorkspaceDb, target: SyncTarget) {
 }
 
 /** Still importing: answered after the time budget, while the sync carries on. */
-export type StillSyncing = { ok: true; background: true };
+type StillSyncing = { ok: true; background: true };
 
 export async function runSync(
   workspaceId: string,

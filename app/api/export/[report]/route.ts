@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { fiscalStartMonth } from "@/lib/settings";
 import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
 import { basisOf } from "@/lib/accrual";
-import { BOM, claimExport, ExportRefused, exportReport, isAsOfReport, isExportReport, streamedReport } from "@/lib/exports";
+import { BOM, claimExport, ExportRefused, exportReport, exportStream, isAsOfReport, isExportReport, streamedReport } from "@/lib/exports";
 import { resolveAsOf, resolvePeriod } from "@/lib/period";
 import { comparedAs } from "@/lib/compare";
 import { companyNow } from "@/lib/companyClock";
@@ -18,20 +18,20 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request, { params }: { params: Promise<{ report: string }> }) {
   const { report } = await params;
   if (!isExportReport(report)) return new NextResponse("Unknown report", { status: 404 });
-  const { db, workspace, demo } = await requireWorkspace();
+  const { db, workspace, userId, demo } = await requireWorkspace();
   // One export runs per company at a time (lib/exports.ts): a demo visitor's would hold everyone else's up.
   if (demo) return new NextResponse(DEMO_ONLY, { status: 403 });
 
   const sp = new URL(req.url).searchParams;
-  const rendered = sp.get("ws");
-  if (rendered && rendered !== workspace.id) {
+  // Required, as every page's link carries it: a link without one can't say whose books it meant.
+  if (sp.get("ws") !== workspace.id) {
     return new NextResponse(
       `You've switched to ${workspace.name} in another tab. Reload the report page, then export again.`,
       { status: 409 }
     );
   }
-  // One export per company at a time, and a few in all (lib/exports.ts).
-  const slot = claimExport(workspace.id);
+  // One export per company and per person at a time, and a few in all (lib/exports.ts).
+  const slot = claimExport({ workspaceId: workspace.id, userId });
   if (!slot.ok) return new NextResponse(slot.error, { status: 429 });
   let handedOff = false;
   try {
@@ -57,30 +57,26 @@ export async function GET(req: Request, { params }: { params: Promise<{ report: 
     if (streamed) {
       const enc = new TextEncoder();
       let first = true;
-      const body = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          try {
-            const next = await streamed.chunks.next();
-            if (next.done) {
-              slot.release();
-              return controller.close();
-            }
-            controller.enqueue(enc.encode((first ? BOM : "") + next.value));
-            first = false;
-          } catch (e) {
+      const body = exportStream({
+        async next() {
+          const next = await streamed.chunks.next();
+          if (next.done) {
             slot.release();
-            console.error(`[export] ${report}:`, e);
-            controller.error(e);
+            return null;
           }
+          const text = (first ? BOM : "") + next.value;
+          first = false;
+          return [enc.encode(text)];
         },
-        // The download was abandoned: the slot goes back once its snapshot has ended.
-        async cancel() {
+        // Abandoned or failed: the slot goes back once its snapshot has ended.
+        async stop() {
           try {
             await streamed.chunks.return(undefined);
           } finally {
             slot.release();
           }
         },
+        rationed: () => true,
       });
       handedOff = true;
       return new NextResponse(body, {

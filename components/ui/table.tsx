@@ -1,5 +1,5 @@
 import * as React from "react"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 
 // With an `aria-label`, the scroll container is a named, focusable region, so
 // a keyboard user can scroll the Amount/Balance columns into view at a narrow
@@ -7,7 +7,9 @@ import { cn } from "cn"
 // from the author, so an unlabelled one was a tab stop announced as nothing
 // (R-M49) — label the tables that can be wider than their card. No "use
 // client": nothing here needs the browser, and as a client component every
-// row and cell of a 20,000-line ledger was hydrated (sweep S20).
+// row and cell of a 20,000-line ledger was hydrated (sweep S20). The table
+// takes the same name, so a screen reader's list of tables doesn't show it as
+// unnamed.
 function Table({ className, "aria-label": ariaLabel, ...props }: React.ComponentProps<"table">) {
   return (
     <div
@@ -20,6 +22,7 @@ function Table({ className, "aria-label": ariaLabel, ...props }: React.Component
     >
       <table
         data-slot="table"
+        aria-label={ariaLabel}
         className={cn("w-full caption-bottom text-sm", className)}
         {...props}
       />
@@ -99,14 +102,18 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
   )
 }
 
-function TableCaption({
-  className,
-  ...props
-}: React.ComponentProps<"caption">) {
+// The cell that names its row (an account, a customer, a month), so moving
+// down a column of figures says which row each one belongs to. It looks like
+// any other cell: a th is bold and centred unless told otherwise.
+function TableRowHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
-    <caption
-      data-slot="table-caption"
-      className={cn("mt-4 text-sm text-muted-foreground", className)}
+    <th
+      scope="row"
+      data-slot="table-row-head"
+      className={cn(
+        "p-2 text-left align-middle font-normal whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        className
+      )}
       {...props}
     />
   )
@@ -120,5 +127,5 @@ export {
   TableHead,
   TableRow,
   TableCell,
-  TableCaption,
+  TableRowHead,
 }

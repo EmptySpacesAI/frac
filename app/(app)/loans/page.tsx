@@ -14,6 +14,7 @@ import { companyToday } from "@/lib/companyClock";
 import { formatRate } from "@/lib/loanMath";
 import { loanStandings } from "@/lib/loans";
 import { formatDate, formatMonthYear, toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import LoanDialog from "./LoanDialog";
 
 export const dynamic = "force-dynamic";
@@ -23,13 +24,15 @@ export const metadata = { title: "Loans" };
 const HEAD = "h-9 text-xs font-medium text-muted-foreground";
 
 export default async function LoansPage() {
-  const { db, workspace } = await requireWorkspace();
+  const { db, workspace, role } = await requireWorkspace();
+  const canEdit = mayEdit(role);
   const today = await companyToday(db);
   const [standings, accounts] = await Promise.all([
     loanStandings(db, today),
-    db.account.findMany({ where: { isArchived: false, type: { in: ["LIABILITY", "EXPENSE"] } }, orderBy: { code: "asc" } }),
+    // The form's accounts, for someone who can use it.
+    canEdit ? db.account.findMany({ where: { isArchived: false, type: { in: ["LIABILITY", "EXPENSE"] } }, orderBy: { code: "asc" } }) : [],
   ]);
-  const add = (
+  const add = canEdit && (
     <LoanDialog workspaceId={workspace.id} accounts={accounts.filter((a) => !isReservedCode(a.code)).map(accountOption)} today={toInputDate(today)}>
       <Button>
         <Plus />
@@ -40,7 +43,7 @@ export default async function LoansPage() {
 
   return (
     <div>
-      <PageHeader title="Loans" subtitle={standings.length ? `${standings.length} on the books` : undefined} actions={standings.length ? add : undefined} />
+      <PageHeader title="Loans" subtitle={standings.length ? `${standings.length} on the books` : undefined} actions={standings.length && add ? add : undefined} />
       <ReportIntro>
         The bank only reports a loan payment as one amount. Part of it is interest, which is an expense, and the rest pays
         down what you owe. Add a loan&apos;s terms and its payments are split for you.
@@ -55,7 +58,7 @@ export default async function LoansPage() {
               <EmptyTitle>No loans yet</EmptyTitle>
               <EmptyDescription>Have the loan agreement at hand: the amount, the rate, the term and the first payment date.</EmptyDescription>
             </EmptyHeader>
-            <EmptyContent>{add}</EmptyContent>
+            {add && <EmptyContent>{add}</EmptyContent>}
           </Empty>
         </Card>
       ) : (

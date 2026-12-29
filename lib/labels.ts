@@ -55,9 +55,9 @@ export async function labelCounts(db: TenantDb): Promise<Map<string, number>> {
 
 // ── The lists ───────────────────────────────────────────────────────────────
 
-export const LABEL_NAME_MAX = 60;
+const LABEL_NAME_MAX = 60;
 /** Of one kind, archived ones aside: a picker's worth, and a P&L's worth of columns. */
-export const MAX_LABELS_PER_KIND = 200;
+const MAX_LABELS_PER_KIND = 200;
 
 function cleanName(raw: string): string {
   const name = raw.replace(/\s+/g, " ").trim();
@@ -68,11 +68,17 @@ function cleanName(raw: string): string {
 
 const isNameClash = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 
-/** The refusal for a name already taken: an archived one is brought back, not made again. */
-async function nameTaken(db: TenantDb, kind: LabelKind, name: string): Promise<{ ok: false; error: string }> {
-  const same = (await db.label.findMany({ where: { kind }, select: { name: true, isArchived: true } })).find(
+type SameName = { name: string; isArchived: boolean } | undefined;
+
+/** The one of this kind already called `name`, whatever the capitals; `exceptId` is the one being renamed. */
+async function sameName(db: TenantDb, kind: LabelKind, name: string, exceptId?: string): Promise<SameName> {
+  return (await db.label.findMany({ where: { kind, ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { name: true, isArchived: true } })).find(
     (l) => l.name.toLowerCase() === name.toLowerCase()
   );
+}
+
+/** The refusal for a name already taken: an archived one is brought back, not made again. */
+function nameTaken(kind: LabelKind, name: string, same: SameName): { ok: false; error: string } {
   const word = LABEL_WORDS[kind].one;
   return {
     ok: false,
@@ -95,7 +101,7 @@ export async function createLabel(
       const made = await db.label.create({ data: { kind: input.kind, name }, select: { id: true } });
       return { ok: true, id: made.id, name };
     } catch (e) {
-      if (isNameClash(e)) return await nameTaken(db, input.kind, name);
+      if (isNameClash(e)) return nameTaken(input.kind, name, await sameName(db, input.kind, name));
       throw e;
     }
   } catch (e) {
@@ -103,16 +109,26 @@ export async function createLabel(
   }
 }
 
-/** A new name everywhere at once, reports of closed years included: the amounts stay where they were. */
-export async function renameLabel(db: WorkspaceDb, id: string, raw: string): Promise<Result> {
+/**
+ * A new name everywhere at once, reports of closed years included: the amounts
+ * stay where they were. On a `tx` as well, for a caller making it one change
+ * with another: a refusal there is the caller's to throw, to roll both back.
+ */
+export async function renameLabel(db: TenantDb, id: string, raw: string): Promise<Result> {
   try {
     const name = cleanName(raw);
     const label = await db.label.findUnique({ where: { id }, select: { kind: true } });
     if (!label) throw new Refused("That one is gone. Reload the page.");
+    const kind = asKind(label.kind);
+    // Looked for before the write, not once it has failed: inside a
+    // transaction a refused write leaves nothing more that can be asked.
+    const same = await sameName(db, kind, name, id);
+    if (same) return nameTaken(kind, name, same);
     try {
       await db.label.update({ where: { id }, data: { name } });
     } catch (e) {
-      if (isNameClash(e)) return await nameTaken(db, asKind(label.kind), name);
+      // Taken in the moment since the look.
+      if (isNameClash(e)) return nameTaken(kind, name, undefined);
       throw e;
     }
     return { ok: true };
@@ -124,9 +140,9 @@ export async function renameLabel(db: WorkspaceDb, id: string, raw: string): Pro
 /**
  * Archived: out of the pickers, still on the transactions and the reports that
  * have it. There is no delete, which would silently move a year's money to
- * Unassigned.
+ * Unassigned. On a `tx` as well, as renameLabel is.
  */
-export async function archiveLabel(db: WorkspaceDb, id: string, archived: boolean): Promise<Result> {
+export async function archiveLabel(db: TenantDb, id: string, archived: boolean): Promise<Result> {
   try {
     const { count } = await db.label.updateMany({ where: { id }, data: { isArchived: archived } });
     if (count === 0) throw new Refused("That one is gone. Reload the page.");
@@ -138,7 +154,7 @@ export async function archiveLabel(db: WorkspaceDb, id: string, archived: boolea
 
 // ── On the transactions ─────────────────────────────────────────────────────
 
-export type LabelChange = {
+type LabelChange = {
   transactionIds: string[];
   /** Undefined leaves it, null takes it off. */
   classId?: string | null;

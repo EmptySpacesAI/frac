@@ -8,10 +8,10 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { LINK_MINUTES, PASSWORD_MAX_LENGTH, RESET_PAGE } from "@/lib/auth/constants";
-import { authClient, authErrorMessage } from "./authClient";
+import { answered, authClient, authErrorMessage } from "./authClient";
 import { BRAND } from "@/lib/brand";
 
-export type EmailMode = "sign-in" | "sign-up" | "forgot";
+type EmailMode = "sign-in" | "sign-up" | "forgot";
 
 const MESSAGES: Record<string, string> = {
   INVALID_EMAIL_OR_PASSWORD: "That email and password don't match. If you signed up with Google, use that button.",
@@ -82,12 +82,14 @@ export default function EmailSignIn({
     // assistant's OAuth connect (a `next`) survives a sign-up (S66). Not a
     // set-password link: the server drops it there, since anyone can ask for
     // one to someone else's inbox (R-M5).
-    const { error } =
+    const password = String(new FormData(e.currentTarget).get("password") ?? "");
+    const { error } = await answered(() =>
       mode === "sign-in"
-        ? await authClient.signIn.email({ email: address, password: String(new FormData(e.currentTarget).get("password") ?? "") })
+        ? authClient.signIn.email({ email: address, password })
         : mode === "sign-up"
-          ? await authClient.$fetch("/sign-up/start", { method: "POST", body: { email: address, next: callbackURL } })
-          : await authClient.requestPasswordReset({ email: address, redirectTo: RESET_PAGE });
+          ? authClient.$fetch("/sign-up/start", { method: "POST", body: { email: address, next: callbackURL } })
+          : authClient.requestPasswordReset({ email: address, redirectTo: RESET_PAGE })
+    );
     if (error) {
       setPending(false);
       const forgot = canEmail && (error as { code?: string }).code === "INVALID_EMAIL_OR_PASSWORD" ? " Forgotten it? Use “Forgot password?”." : "";
@@ -193,7 +195,16 @@ export default function EmailSignIn({
         )}
         <Button type="submit" size="lg" className="w-full" aria-disabled={pending}>
           {pending && <Spinner />}
-          {mode === "sign-in" ? "Sign in" : mode === "sign-up" ? "Email me a sign-up link" : "Email me a link"}
+          {/* The label says it is working: the spinner alone is silent to a screen reader. */}
+          {pending
+            ? mode === "sign-in"
+              ? "Signing in…"
+              : "Sending…"
+            : mode === "sign-in"
+              ? "Sign in"
+              : mode === "sign-up"
+                ? "Email me a sign-up link"
+                : "Email me a link"}
         </Button>
         {canEmail && (
           <p className="text-center text-sm text-muted-foreground">

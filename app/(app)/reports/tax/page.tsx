@@ -7,7 +7,7 @@ import ReportIntro from "@/components/ReportIntro";
 import YearNav from "@/components/YearNav";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { companyNow } from "@/lib/companyClock";
 import { fiscalYearChoice, fiscalYearDays, fiscalYearLabel } from "@/lib/fiscalYear";
@@ -107,10 +107,10 @@ export default async function TaxReportPage({ searchParams }: { searchParams: SP
                   {report.unassigned.map((a) => (
                     <TableRow key={a.id}>
                       <TableCell className="pl-4 text-warning">No line</TableCell>
-                      <TableCell className="whitespace-normal">
+                      <TableRowHead className="whitespace-normal">
                         <AccountLink row={a} href={ledger(a)} />
                         <span className="text-muted-foreground"> · {a.kind === "INCOME" ? "income" : "expense"}</span>
-                      </TableCell>
+                      </TableRowHead>
                       <TableCell className="pr-4 text-right font-mono">
                         <Money cents={a.amountCents} />
                       </TableCell>
@@ -120,7 +120,7 @@ export default async function TaxReportPage({ searchParams }: { searchParams: SP
               )}
               <TableRow className="border-t-2 font-medium hover:bg-transparent">
                 <TableCell className="pl-4" />
-                <TableCell className="whitespace-normal">Net income, as on the profit &amp; loss</TableCell>
+                <TableRowHead className="font-[weight:inherit] whitespace-normal">Net income, as on the profit &amp; loss</TableRowHead>
                 <TableCell className="pr-4 text-right font-mono">
                   <Money cents={report.netIncome} />
                 </TableCell>
@@ -131,11 +131,11 @@ export default async function TaxReportPage({ searchParams }: { searchParams: SP
                   {report.notBooked.map((n) => (
                     <TableRow key={n.what}>
                       <TableCell className="pl-4">{n.line.replace(/^line/, "Line")}</TableCell>
-                      <TableCell className="whitespace-normal">
+                      <TableRowHead className="whitespace-normal">
                         <Link href={`/${n.what}?year=${days.first.getFullYear()}`} className="hover:underline">
                           {n.label}
                         </Link>
-                      </TableCell>
+                      </TableRowHead>
                       <TableCell className="pr-4 text-right font-mono">
                         <Money cents={n.amountCents} />
                       </TableCell>
@@ -164,9 +164,10 @@ export default async function TaxReportPage({ searchParams }: { searchParams: SP
 
 const SectionRow = ({ children }: { children: React.ReactNode }) => (
   <TableRow className="bg-muted/50 hover:bg-muted/50">
-    <TableCell colSpan={3} className="py-1.5 pl-4 text-xs font-medium text-muted-foreground">
+    {/* A header for the rows under it, so a screen reader says which part of the form a figure is in. */}
+    <TableHead colSpan={3} scope="colgroup" className="h-auto py-1.5 pl-4 text-xs text-muted-foreground">
       {children}
-    </TableCell>
+    </TableHead>
   </TableRow>
 );
 
@@ -214,7 +215,7 @@ function LineRows({
     <>
       <TableRow className="font-medium hover:bg-transparent">
         <TableCell className="pl-4 align-top">{place}</TableCell>
-        <TableCell className="whitespace-normal">{title}</TableCell>
+        <TableRowHead className="font-[weight:inherit] whitespace-normal">{title}</TableRowHead>
         <TableCell className="pr-4 text-right align-top font-mono">
           <Money cents={amountCents} />
         </TableCell>
@@ -222,9 +223,9 @@ function LineRows({
       {accounts.map((a) => (
         <TableRow key={a.id} className="border-t-0">
           <TableCell />
-          <TableCell className="pl-6 whitespace-normal text-muted-foreground">
+          <TableRowHead className="pl-6 whitespace-normal text-muted-foreground">
             <AccountLink row={a} href={ledger(a)} />
-          </TableCell>
+          </TableRowHead>
           <TableCell className="pr-4 text-right font-mono text-muted-foreground">
             <Money cents={a.amountCents} />
           </TableCell>

@@ -4,6 +4,7 @@ import { useRef, useState, useTransition } from "react";
 import { MessageSquare, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
+import { announce } from "@/components/Announcer";
 import { formatDateTime } from "@/lib/period";
 import {
   AlertDialog,
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { FieldError } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { addNote, deleteNote } from "./noteActions";
@@ -53,6 +55,8 @@ export default function NotesButton({
   canWrite: boolean;
 }) {
   const [text, setText] = useState("");
+  // Set once Add note was pressed on an empty box: the box then says so.
+  const [empty, setEmpty] = useState(false);
   const [saving, startSaving] = useTransition();
   const [removing, startRemoving] = useTransition();
   const field = useRef<HTMLTextAreaElement>(null);
@@ -61,9 +65,17 @@ export default function NotesButton({
 
   // Both actions revalidate; the response carries the fresh thread (M37).
   function add() {
-    if (saving || !text.trim()) return;
+    if (saving) return;
+    // Not a button that does nothing and never says why.
+    if (!text.trim()) {
+      setEmpty(true);
+      field.current?.focus();
+      return;
+    }
     startSaving(async () => {
       const r = await runAction(() => addNote({ transactionId, text }));
+      // The thread grows above the box without a word otherwise.
+      if (r.ok) announce("Note added.");
       // The field stays open while it saves: what was typed since is the next note.
       if (r.ok) setText((now) => (now === text ? "" : now.startsWith(text) ? now.slice(text.length).trimStart() : now));
       field.current?.focus();
@@ -157,16 +169,22 @@ export default function NotesButton({
             <Textarea
               ref={field}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                setText(e.target.value);
+                setEmpty(false);
+              }}
               aria-label="New note"
+              aria-invalid={empty || undefined}
+              aria-describedby={empty ? `note-${transactionId}-error` : undefined}
               placeholder="Ask a question, or say what this was for"
               maxLength={2000}
               rows={3}
             />
+            {empty && <FieldError id={`note-${transactionId}-error`}>Write the note first.</FieldError>}
             <div className="flex justify-end">
-              <Button type="submit" aria-disabled={saving || !text.trim()}>
+              <Button type="submit" aria-disabled={saving}>
                 {saving && <Spinner />}
-                Add note
+                {saving ? "Adding…" : "Add note"}
               </Button>
             </div>
           </form>

@@ -30,6 +30,8 @@ import { createJournalEntry, lockForEdit, validateJournalLines } from "@/lib/jou
 import { rebuildJournalEntries } from "@/lib/rebuild";
 import { pairTransfer, transferCandidatesFor, unpairTransfer, autoMatchTransfers } from "@/lib/transfers";
 import { booksLock, booksLockedThrough, closeBooks, isLocked, lockError, setBooksLock } from "@/lib/lock";
+import { listWhere, viewCounts, VIEWS, type ListFilter } from "@/lib/transactionViews";
+import { NO_LABEL } from "@/lib/labelKinds";
 import { companyNow, companyToday } from "@/lib/companyClock";
 import { learnFromRecategorization, teachRule } from "@/lib/categorize/rules";
 import { CASH_ON_HAND_CODE, categorySide, isCashAccount, pickBankLine, signedBalanceCents } from "@/lib/accounts";
@@ -38,7 +40,8 @@ import { recategorizeUncategorized } from "@/lib/categorize/recategorize";
 import { bookReversal, deleteEntry, reclassifyLine, recategorizeLine, reverseEntry, splitTransaction, undoRecategorization } from "@/lib/journalEdits";
 import { reclassifiedTo } from "@/lib/reclassify";
 import { addTransaction, createManualEntry } from "@/lib/manual";
-import { createAccount, updateAccount } from "@/lib/accountEdits";
+import { createAccount, removeAccount, updateAccount } from "@/lib/accountEdits";
+import { loadKnowledge } from "@/lib/categorize";
 import { overviewFigures } from "@/lib/overview";
 import { overviewSetup, unfinishedSetup } from "@/lib/setup";
 import { attachDocument } from "@/lib/documents";
@@ -55,6 +58,7 @@ import { updateWorkspaceSettings, workspaceSettings, workspaceSettingsForDisplay
 import { CHART_VERSION, ensureDefaultAccounts } from "@/lib/workspaces";
 import { decryptSecret, encryptSecret, isEncrypted, resetDataKeyCache } from "@/lib/crypto";
 import { assertLocalDatabase } from "./localOnly";
+import { ledgerBalances as balanced } from "./kit";
 import { needsReview } from "@/lib/transactions";
 import { idleFeedAccountIds } from "@/lib/setup";
 import { bookResidual, closeChecks } from "@/lib/close";
@@ -271,18 +275,18 @@ async function main() {
   const wireLine = await db.journalLine.findFirstOrThrow({ where: { journalEntryId: wireOut.journalEntryId!, accountId: uncat.id } });
   const generic = await recategorizeLine(db, wireLine.id, software.id);
   check("a generic description ('Wire out') is moved but not learned (M22)", generic.ok && !generic.learned && /generic/.test(generic.reason ?? ""), JSON.stringify(generic));
-  check("no rule exists for either", (await db.categoryRule.count({ where: { matchKey: { in: ["wire out", "meow technologies inc"] } } })) === 0);
+  check("no rule exists for either", (await db.categoryRule.count({ where: { matchKey: { in: ["wire out", "meow technologies inc", "technologies inc"] } } })) === 0);
   const wireBankLine = await db.journalLine.findFirstOrThrow({ where: { journalEntryId: wireOut.journalEntryId!, accountId: brexCash.id } });
   const bankMove = await recategorizeLine(db, wireBankLine.id, software.id);
   check("the entry's own bank line cannot be re-categorised", !bankMove.ok && /bank side/.test(err(bankMove)), err(bankMove));
   const directLearn = await db.$tx((tx) =>
-    learnFromRecategorization(tx, { id: wireLine.id, accountId: card.id }, { source: "BREX_CASH", description: "Some Vendor Ltd", amountCents: -100 }, null, db.workspaceId)
+    learnFromRecategorization(tx, { id: wireLine.id, accountId: card.id }, { source: "BREX_CASH", description: "Some Vendor Ltd", amountCents: -100 }, null, { people: [] })
   );
   // A card paid from Wise teaches a rule onto the card (S6); only a bank is refused.
   check("learnFromRecategorization learns onto a liability (a card paid from another bank)", directLearn.learned);
   await db.categoryRule.deleteMany({ where: { matchKey: "some vendor ltd" } });
   const bankLearn = await db.$tx((tx) =>
-    learnFromRecategorization(tx, { id: wireLine.id, accountId: meow.id }, { source: "BREX_CASH", description: "Some Vendor Ltd", amountCents: -100 }, null, db.workspaceId)
+    learnFromRecategorization(tx, { id: wireLine.id, accountId: meow.id }, { source: "BREX_CASH", description: "Some Vendor Ltd", amountCents: -100 }, null, { people: [] })
   );
   check("…but never onto a bank (H4)", !bankLearn.learned);
 
@@ -506,10 +510,18 @@ async function main() {
   const pairLocked = await pairTransfer(db, lateOut.id, lateIn.id);
   check("pairing inside the closed period is refused", !pairLocked.ok && /closed/.test(pairLocked.error), pairLocked.ok ? "paired" : pairLocked.error);
   const lateLine = await db.journalLine.findFirstOrThrow({ where: { journalEntryId: lateAcme.journalEntryId!, accountId: uncat.id } });
-  check("re-categorising inside the closed period is refused", !(await recategorizeLine(db, lateLine.id, software.id)).ok);
-  check("splitting inside the closed period is refused", !(await splitTransaction(db, lateAcme.id, [{ accountId: software.id, amountCents: 1 }, { accountId: taxes.id, amountCents: 0 }])).ok);
-  check("deleting inside the closed period is refused", !(await deleteEntry(db, lateAcme.journalEntryId!)).ok);
-  check("adding inside the closed period is refused", !(await addTransaction(db, { direction: "OUT", date: new Date("2025-03-01"), description: "Late", amountCents: 100, fundsAccountId: brexCash.id, categoryAccountId: software.id })).ok);
+  // Each for being closed, in those words: refused for another reason, the
+  // check would go on passing with the closed-period rule gone.
+  const closedFor = (r: { ok: boolean; error?: string }) => !r.ok && /closed through Mar 31, 2025/.test(r.error ?? "");
+  const recatLocked = await recategorizeLine(db, lateLine.id, software.id);
+  check("re-categorising inside the closed period is refused", closedFor(recatLocked), err(recatLocked));
+  // Two parts that total the row and would be a fine split in open books.
+  const splitLocked = await splitTransaction(db, lateOut.id, [{ accountId: software.id, amountCents: 30000 }, { accountId: taxes.id, amountCents: 40000 }]);
+  check("splitting inside the closed period is refused", closedFor(splitLocked) && (await linesOf(lateOut.journalEntryId!)).length === 2, err(splitLocked));
+  const deleteLocked = await deleteEntry(db, lateAcme.journalEntryId!);
+  check("deleting inside the closed period is refused", closedFor(deleteLocked), err(deleteLocked));
+  const addLocked = await addTransaction(db, { direction: "OUT", date: new Date("2025-03-01"), description: "Late", amountCents: 100, fundsAccountId: brexCash.id, categoryAccountId: software.id });
+  check("adding inside the closed period is refused", closedFor(addLocked), err(addLocked));
   check("reversing an entry inside the closed period is allowed (dated today)", (await reverseEntry(db, lateAcme.journalEntryId!)).ok);
   const pass1 = await recategorizeUncategorized(db);
   check("the post-sync pass leaves the closed period alone", pass1.recategorized === 0, String(pass1.recategorized));
@@ -1052,7 +1064,8 @@ async function main() {
   const totals = tb.csv.trim().split("\r\n").pop()!.split(",");
   check("trial balance totals agree", totals[3] === totals[4], totals.join(","));
   const gl = await exportReport(db, SLUG, "general-ledger", { from, to });
-  check("general ledger opens and closes every account", (gl.csv.match(/Opening balance/g)?.length ?? 0) === (gl.csv.match(/Closing balance/g)?.length ?? 0));
+  const glOpens = gl.csv.match(/Opening balance/g)?.length ?? 0;
+  check("general ledger opens and closes every account", glOpens > 0 && glOpens === (gl.csv.match(/Closing balance/g)?.length ?? 0), String(glOpens));
   // Walking the ledger a few accounts at a time changes nothing in the file (S91).
   const glChunks: string[] = [];
   const glWhole: string[] = [];
@@ -1343,15 +1356,130 @@ async function main() {
   await recategorizeUncategorized(db);
   check("…and so does the post-sync pass", (await db.journalLine.findUniqueOrThrow({ where: { id: dupeLine.id } })).accountId === uncat.id);
 
+  // Rows made by the sections below are taken out again, so the counts further down see none of them.
+  const dropRows = async (rows: Array<{ id: string; journalEntryId: string | null }>) => {
+    for (const t of rows) {
+      await db.transaction.delete({ where: { id: t.id } });
+      if (t.journalEntryId) await db.journalEntry.delete({ where: { id: t.journalEntryId } });
+    }
+  };
+
+  console.log("\n— a bank account SimpleFIN feeds is a connected bank —");
+  {
+    const linked = await db.account.create({ data: { code: "1165", name: "ZZ Linked Bank", type: "ASSET", normalBalance: "DEBIT", isCash: true } });
+    const link = (on: boolean) =>
+      db.workspaceSettings.updateMany({
+        data: on
+          ? { simplefinAccessUrl: "connected-for-test", simplefinAccounts: { "zz|1": { name: "Checking", bank: "ZZ Bank", currency: "USD", accountId: linked.id, decided: true } } }
+          : { simplefinAccessUrl: null, simplefinAccounts: {} },
+      });
+    const toLinked = await feedTxn("sf-1", "ZZLINK HOLDINGS", -5000, "2026-09-06");
+    const toLinkedLine = (await linesOf(toLinked.journalEntryId!)).find((l) => l.accountId === uncat.id)!;
+    const before = await db.$tx((tx) => teachRule(tx, { counterparty: "ZZLINK EARLIER", direction: "OUT", accountId: linked.id }, null));
+    await link(true);
+    const pick = await recategorizeLine(db, toLinkedLine.id, linked.id);
+    check("a row isn't filed onto it: its own feed books that side", !pick.ok && /Match transfer/.test(err(pick)), err(pick));
+    const taughtLinked = await db.$tx((tx) => teachRule(tx, { counterparty: "ZZLINK HOLDINGS", direction: "OUT", accountId: linked.id }, null));
+    check("…nor is a rule taught onto it", !taughtLinked.ok && /connected bank/.test(err(taughtLinked)), err(taughtLinked));
+    check("…and one taught before it was linked is ignored", before.ok && !(await loadKnowledge(db, ws.id)).rules.has("OUT:zzlink earlier"));
+    const byHand = await addTransaction(db, { direction: "OUT", date: new Date("2026-09-06"), description: "To the linked bank by hand", amountCents: 5000, fundsAccountId: brexCash.id, categoryAccountId: linked.id });
+    check("…nor is a move into it typed by hand", !byHand.ok && /Match transfer/.test(err(byHand)), err(byHand));
+    const unmark = await updateAccount(db, { id: linked.id, code: "1165", name: linked.name, bank_account: false });
+    const archive = await removeAccount(db, linked.id);
+    check("it can't be unmarked as a bank or removed while it is linked", !unmark.ok && /SimpleFIN/.test(err(unmark)) && !archive.ok && /SimpleFIN/.test(err(archive)), `${err(unmark)} / ${err(archive)}`);
+    await link(false);
+    check("unlinked, it is a bank like any other without a feed", (await loadKnowledge(db, ws.id)).rules.has("OUT:zzlink earlier") && (await recategorizeLine(db, toLinkedLine.id, linked.id, { learn: false })).ok);
+    await db.categoryRule.deleteMany({ where: { accountId: linked.id } });
+    await dropRows([toLinked]);
+    await db.account.delete({ where: { id: linked.id } });
+  }
+
+  console.log("\n— a rule's sweep reads which way a row was booked, not its sign —");
+  {
+    // A deposit waiting in 4990, and the same counterparty's card refund: money
+    // in, but booked on 6900 as a purchase undone.
+    const deposit = await feedTxn("sweep-in", "ZZREFUND SUPPLY", 9000, "2026-09-07");
+    const refund = await feedTxn("sweep-refund", "ZZREFUND SUPPLY", 2500, "2026-09-08", { category: uncat });
+    const purchase = await feedTxn("sweep-out", "ZZREFUND SUPPLY", -4000, "2026-09-09");
+    const refundLine = (await linesOf(refund.journalEntryId!)).find((l) => l.accountId === uncat.id)!;
+    const depositLine = (await linesOf(deposit.journalEntryId!)).find((l) => l.accountId === uncatIn.id)!;
+    const filedIn = await recategorizeLine(db, depositLine.id, safe.id);
+    check(
+      "filing the deposit teaches money in, and leaves the refund on the expense side",
+      filedIn.ok && filedIn.learned && filedIn.siblingsFixed === 0 && (await db.journalLine.findUniqueOrThrow({ where: { id: refundLine.id } })).accountId === uncat.id,
+      JSON.stringify(filedIn)
+    );
+    const purchaseLine = (await linesOf(purchase.journalEntryId!)).find((l) => l.accountId === uncat.id)!;
+    const filedOut = await recategorizeLine(db, purchaseLine.id, software.id);
+    check(
+      "filing the purchase takes the refund with it",
+      filedOut.ok && filedOut.siblingsFixed === 1 && (await db.journalLine.findUniqueOrThrow({ where: { id: refundLine.id } })).accountId === software.id,
+      JSON.stringify(filedOut)
+    );
+    await db.categoryRule.deleteMany({ where: { matchKey: "zzrefund supply" } });
+    await dropRows([deposit, refund, purchase]);
+  }
+
+  console.log("\n— a line a person put back in Uncategorized waits there —");
+  {
+    const asked = await feedTxn("kept-1", "GITHUB INC", -1200, "2026-09-10");
+    const fresh = await feedTxn("kept-2", "GITHUB INC", -1300, "2026-09-11");
+    const askedLine = (await linesOf(asked.journalEntryId!)).find((l) => l.accountId === uncat.id)!;
+    const freshLine = (await linesOf(fresh.journalEntryId!)).find((l) => l.accountId === uncat.id)!;
+    await recategorizeLine(db, askedLine.id, software.id, { learn: false });
+    const putBack = await recategorizeLine(db, askedLine.id, uncat.id, { learn: false });
+    await recategorizeUncategorized(db);
+    const after = async (id: string) => (await db.journalLine.findUniqueOrThrow({ where: { id } })).accountId;
+    check(
+      "the post-sync pass files a row nobody has looked at, and leaves the one put back",
+      putBack.ok && (await after(freshLine.id)) !== uncat.id && (await after(askedLine.id)) === uncat.id,
+      err(putBack)
+    );
+    await recategorizeLine(db, askedLine.id, software.id, { learn: false });
+    check("…until a person files it", (await after(askedLine.id)) === software.id && !(await db.journalLine.findUniqueOrThrow({ where: { id: askedLine.id } })).keptUncategorized);
+    await dropRows([asked, fresh]);
+  }
+
+  console.log("\n— a reference sent again with something else is refused —");
+  {
+    const rent = { direction: "OUT" as const, date: new Date("2026-09-12"), description: "ZZ rent", amountCents: 120_000, fundsAccountId: founders.id, categoryAccountId: software.id, clientReference: "zz-rent" };
+    const first = await addTransaction(db, rent);
+    const again = await addTransaction(db, rent);
+    check("the same request again is the one already added", first.ok && again.ok && again.repeated === true && again.id === first.id, `${err(first)} / ${err(again)}`);
+    const nextMonth = await addTransaction(db, { ...rent, date: new Date("2026-09-13") });
+    const otherAmount = await addTransaction(db, { ...rent, amountCents: 125_000 });
+    const otherAccount = await addTransaction(db, { ...rent, categoryAccountId: taxes.id });
+    check(
+      "another day, amount or account under that reference is refused, and nothing is booked",
+      [nextMonth, otherAmount, otherAccount].every((r) => !r.ok && /already used for something else/.test(err(r))) && (await db.transaction.count({ where: { description: "ZZ rent" } })) === 1,
+      [nextMonth, otherAmount, otherAccount].map(err).join(" / ")
+    );
+    const lines = [{ accountId: software.id, debitCents: 700, creditCents: 0 }, { accountId: founders.id, debitCents: 0, creditCents: 700 }];
+    const asEntry = await createManualEntry(db, { date: new Date("2026-09-12"), memo: "ZZ accrual", clientReference: "zz-rent", lines });
+    check("a transaction's reference isn't answered as a journal entry already added", !asEntry.ok && /used by a transaction/.test(err(asEntry)), err(asEntry));
+    const entry = await createManualEntry(db, { date: new Date("2026-09-12"), memo: "ZZ accrual", clientReference: "zz-accrual", lines });
+    const entryAgain = await createManualEntry(db, { date: new Date("2026-09-12"), memo: "ZZ accrual", clientReference: "zz-accrual", lines: [...lines].reverse() });
+    const entryOther = await createManualEntry(db, { date: new Date("2026-09-12"), memo: "ZZ accrual", clientReference: "zz-accrual", lines: lines.map((l) => ({ ...l, debitCents: l.debitCents && 800, creditCents: l.creditCents && 800 })) });
+    check(
+      "a journal entry's reference: the same lines again are it, other amounts are refused",
+      entry.ok && entryAgain.ok && entryAgain.repeated === true && entryAgain.id === entry.id && !entryOther.ok && /already used for something else/.test(err(entryOther)),
+      `${err(entry)} / ${err(entryAgain)} / ${err(entryOther)}`
+    );
+    const imported = await createManualEntry(db, { date: new Date("2026-09-12"), memo: "ZZ moved over", clientReference: "qbo:1042", lines });
+    check("a reference like an imported ledger's is reserved", !imported.ok && /reserved/.test(err(imported)), err(imported));
+    if (first.ok) await dropRows([await txnById(first.id)]);
+    if (entry.ok) await db.journalEntry.delete({ where: { id: entry.id } });
+  }
+
   console.log("\n— payments by payee, for 1099s (S85) —");
   const contractors = await acct("5300");
   await feedTxn("c-1", "ACH JANE DOE 0412", -40_000, "2024-04-12", { category: contractors });
   await feedTxn("c-2", "ACH JANE DOE 0517", -35_000, "2024-05-17", { category: contractors });
   await feedTxn("c-3", "ACH SAM ROE 0601", -20_000, "2024-06-01", { category: contractors });
   const payees2024 = await paymentsByPayee(db, new Date(2024, 0, 1), endOfDay(new Date(2024, 11, 31)));
-  const jane = payees2024.find((p) => p.payee === "ach jane doe");
+  const jane = payees2024.find((p) => p.payee === "jane doe");
   check("one payee across months, totalled, largest first", !!jane && jane.totalCents === 75_000 && jane.payments === 2 && payees2024[0] === jane, JSON.stringify(payees2024));
-  check("…and one under $600 is listed too, smaller", payees2024.some((p) => p.payee === "ach sam roe" && p.totalCents === 20_000));
+  check("…and one under $600 is listed too, smaller", payees2024.some((p) => p.payee === "sam roe" && p.totalCents === 20_000));
   // A payment reversed later nets out under its own payee, in its own year;
   // a card payment isn't counted at all (R-M22).
   const roeTwice = await feedTxn("c-3b", "ACH SAM ROE 0602", -20_000, "2024-06-02", { category: contractors });
@@ -1361,12 +1489,12 @@ async function main() {
   check(
     "a reversed payment nets out under its payee in its year, and a card payment isn't counted toward $600 (R-M22)",
     roeTwiceUndone.ok &&
-      payeesAfter.find((p) => p.payee === "ach sam roe")?.totalCents === 20_000 &&
+      payeesAfter.find((p) => p.payee === "sam roe")?.totalCents === 20_000 &&
       !payeesAfter.some((p) => /reversal/.test(p.payee) || /upwork/.test(p.payee)),
     JSON.stringify(payeesAfter)
   );
   const payeeCsv = await exportReport(db, SLUG, "payees", { from: new Date(2024, 0, 1), to: endOfDay(new Date(2024, 11, 31)) });
-  check("…and exports, flagging 2024's $600 or more", /ach jane doe,ACH JANE DOE 0412,5300,2,750\.00,yes/.test(payeeCsv.csv), payeeCsv.csv);
+  check("…and exports, flagging 2024's $600 or more", /jane doe,ACH JANE DOE 0412,5300,2,750\.00,yes/.test(payeeCsv.csv), payeeCsv.csv);
   // Filed wrong in a closed year and reclassified: the correction counts under
   // the payee, not its "Reclassified: …" memo, and in the year of the payment
   // it moves, not the year it was booked — and so does its reversal
@@ -1377,7 +1505,7 @@ async function main() {
   const roeFix = await reclassifyLine(db, (await linesOf(lateRoe.journalEntryId!)).find((l) => l.accountId === uncat.id)!.id, contractors.id);
   const thisYear = new Date().getFullYear();
   const roeIn = async (year: number) =>
-    (await paymentsByPayee(db, new Date(year, 0, 1), endOfDay(new Date(year, 11, 31)))).find((p) => p.payee === "ach sam roe")?.totalCents ?? 0;
+    (await paymentsByPayee(db, new Date(year, 0, 1), endOfDay(new Date(year, 11, 31)))).find((p) => p.payee === "sam roe")?.totalCents ?? 0;
   const [roe2024, roeNow] = [await roeIn(2024), await roeIn(thisYear)];
   check(
     "a reclassified payment counts under its payee, in the year it was paid",
@@ -1429,11 +1557,14 @@ async function main() {
   const checks1 = await closeChecks(db, new Date("2027-06-01"), new Date("2027-06-30"));
   const clearingCheck = checks1.find((c) => c.id === "clearing");
   check("a non-zero 1090 is on the checklist with a one-click fix", !!clearingCheck?.residual && clearingCheck.status === "todo", JSON.stringify(checks1.map((c) => c.id)));
-  // These books run into 2027; the clock is set past them.
+  // These books run into 2027; the clock is set past them — and, for the day
+  // still to come, before it: the real clock passes 2027-06-30 one day.
   const pastThem = new Date("2028-01-15T12:00:00Z");
+  const beforeIt = await bookResidual(db, clearing1090.id, new Date("2027-06-30"), new Date("2027-06-15T12:00:00Z"));
   check(
     "a residual isn't booked on a day still to come (R-H9)",
-    !(await bookResidual(db, clearing1090.id, new Date("2027-06-30"))).ok
+    !beforeIt.ok && /hasn't come yet/.test(beforeIt.error),
+    JSON.stringify(beforeIt)
   );
   const booked1090 = await bookResidual(db, clearing1090.id, new Date("2027-06-30"), pastThem);
   check(
@@ -1753,12 +1884,59 @@ async function main() {
       (await linesOf(heldSibling.journalEntryId!)).some((l) => l.accountId === uncat.id),
     JSON.stringify(pickHeld)
   );
-  check("the trial balance proves out", await balanced(db));
-}
+  // ── The Transactions page's counts: one statement, the list's own filter ──
+  // Each view's count must be what the list would show: the SQL in
+  // lib/transactionViews.ts against Prisma's reading of the same filter, over
+  // everything this suite has booked (transfers, reversals, pending charges,
+  // rows still in Uncategorized).
+  const everything = { from: new Date("2000-01-01"), to: new Date("2100-01-01"), lockedThrough: null };
+  const narrowings: Array<[string, ListFilter]> = [
+    ["nothing narrowed", everything],
+    ["one bank's list", { ...everything, accountId: meow.id, bankView: true }],
+    ["another bank's list", { ...everything, accountId: brexCash.id, bankView: true }],
+    ["a category's list", { ...everything, accountId: software.id }],
+    ["a search for words", { ...everything, q: "figma" }],
+    ["a search with a wildcard in it", { ...everything, q: "100%_" }],
+    ["a search for an amount", { ...everything, q: "15.00" }],
+    ["the books closed part-way", { ...everything, lockedThrough: new Date("2026-06-30") }],
+    ["one year", { from: new Date("2025-01-01"), to: new Date("2025-12-31"), lockedThrough: null }],
+    ["no class", { ...everything, classId: NO_LABEL }],
+    ["a tag nothing has", { ...everything, tagId: "no-such-tag" }],
+  ];
+  for (const [name, f] of narrowings) {
+    const counted = await viewCounts(db, f);
+    const listed: Record<string, number> = { all: await db.transaction.count({ where: listWhere(f, null) }) };
+    for (const v of VIEWS) listed[v] = await db.transaction.count({ where: listWhere(f, v) });
+    check(
+      `the views' counts are what each would list: ${name}`,
+      (["all", ...VIEWS] as const).every((v) => counted[v] === listed[v]),
+      `counted ${JSON.stringify(counted)}, listed ${JSON.stringify(listed)}`
+    );
+  }
+  const wholeBooks = await viewCounts(db, everything);
+  check(
+    "…and there was something of every kind to count",
+    wholeBooks.all > 0 && wholeBooks.review > 0 && wholeBooks.in > 0 && wholeBooks.out > 0,
+    JSON.stringify(wholeBooks)
+  );
 
-async function balanced(db: ReturnType<typeof workspaceDb>): Promise<boolean> {
-  const s = await db.journalLine.aggregate({ _sum: { debitCents: true, creditCents: true } });
-  return s._sum.debitCents === s._sum.creditCents;
+  console.log("\n— a transfer a person unmatched stays unmatched —");
+  {
+    const sent = await feedTxn("rej-out", "TRANSFER TO SAVINGS", -31_337, "2025-11-20", { bank: meow, source: "MEOW_CHECKING" });
+    const got = await feedTxn("rej-in", "TRANSFER FROM CHECKING", 31_337, "2025-11-21");
+    await autoMatchTransfers(db);
+    const joined = await txnById(sent.id);
+    check("the matcher pairs the two", joined.transferPairId !== null && joined.transferPairId === (await txnById(got.id)).transferPairId);
+    check("a person unmatches them", (await unpairTransfer(db, got.id)).ok && (await txnById(sent.id)).transferPairId === null);
+    await autoMatchTransfers(db);
+    check("…and the next sync's matching leaves them apart", (await txnById(got.id)).transferPairId === null && (await txnById(sent.id)).transferPairId === null);
+    check("matching them by hand is still allowed", (await pairTransfer(db, sent.id, got.id)).ok);
+    check("…and takes the rejection back, until they are unmatched again", (await db.transferRejection.count({ where: { OR: [{ lowId: sent.id }, { highId: sent.id }] } })) === 0 && (await unpairTransfer(db, sent.id)).ok && (await db.transferRejection.count({ where: { OR: [{ lowId: sent.id }, { highId: sent.id }] } })) === 1);
+    await autoMatchTransfers(db);
+    check("the matcher still leaves them apart, whichever half they were unmatched from", (await txnById(sent.id)).transferPairId === null);
+  }
+
+  check("the trial balance proves out", await balanced(db));
 }
 
 main()

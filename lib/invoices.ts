@@ -2,12 +2,12 @@ import { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { NORMAL_BALANCE } from "@/lib/accounts";
 import { companyToday } from "@/lib/companyClock";
-import { ageing, invoiceTotals, MAX_DOCUMENT_CENTS, MAX_QUANTITY_MILLI, stateOf, type Aged, type DocumentState, type Share } from "@/lib/documentMath";
+import { ageing, invoiceNumber, invoiceTotals, MAX_DOCUMENT_CENTS, MAX_LINES, MAX_QUANTITY_MILLI, nextFreeNumber, stateOf, type Aged, type DocumentState } from "@/lib/documentMath";
 import * as payments from "@/lib/documentPayments";
-import { paidOn, refuseArchived, type DocumentKind } from "@/lib/documentPayments";
+import { checkDates, paidOn, refuseArchived, refuseChangedSince, settledFor, trimmed, type DocumentKind } from "@/lib/documentPayments";
 import { itemsOn, returnStock, syncInvoiceStock } from "@/lib/inventory";
 import { booksLockedThrough, isLocked, lockError } from "@/lib/lock";
-import { manualDateError } from "@/lib/manual";
+import { likeText } from "@/lib/likeText";
 import { formatUSD } from "@/lib/money";
 import { Refused, fail, type Result } from "@/lib/result";
 import { INVOICE_PAYMENT_PREFIX } from "@/lib/ownEntries";
@@ -18,12 +18,11 @@ import { invoiceSettlements, invoiceShares, paidByDocument } from "@/lib/settlem
 // invoice is paid by pointing it at a deposit the books already have. See
 // docs/invoices.md; what a payment is worth is lib/settlements.ts.
 
-export const MAX_LINES = 50;
-export const PREFIX_PATTERN = /^[A-Za-z0-9#/_-]{0,10}$/;
+const PREFIX_PATTERN = /^[A-Za-z0-9#/_-]{0,10}$/;
 
 // ── Customers ───────────────────────────────────────────────────────────────
 
-export type CustomerInput = { name: string; email: string | null; address: string | null };
+type CustomerInput = { name: string; email: string | null; address: string | null };
 
 const EMAIL = /^[^\s@<>"(),:;\\[\]]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
 
@@ -38,16 +37,26 @@ function cleanCustomer(input: CustomerInput): CustomerInput {
   return { name, email, address };
 }
 
-export async function saveCustomer(db: WorkspaceDb, input: CustomerInput, id?: string): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+/** `clientReference`: the form's own name for a new customer, so a retry whose first answer was lost changes that one and adds no second. */
+export async function saveCustomer(db: WorkspaceDb, input: CustomerInput & { clientReference?: string }, id?: string): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  const { clientReference, ...fields } = input;
+  const again = async () => {
+    if (!clientReference || id) return null;
+    const before = await db.customer.findFirst({ where: { clientReference }, select: { id: true } });
+    return before && saveCustomer(db, fields, before.id);
+  };
   try {
-    const data = cleanCustomer(input);
+    const data = cleanCustomer(fields);
     if (id) {
       if ((await db.customer.updateMany({ where: { id }, data })).count === 0) throw new Refused("Customer not found.");
       return { ok: true, id };
     }
-    return { ok: true, id: (await db.customer.create({ data, select: { id: true } })).id };
+    const before = await again();
+    if (before) return before;
+    return { ok: true, id: (await db.customer.create({ data: { ...data, clientReference: clientReference ?? null }, select: { id: true } })).id };
   } catch (e) {
-    return fail(e);
+    const raced = e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002" ? await again() : null;
+    return raced ?? fail(e);
   }
 }
 
@@ -71,8 +80,12 @@ export async function removeCustomer(db: WorkspaceDb, id: string): Promise<{ ok:
 }
 
 export async function restoreCustomer(db: WorkspaceDb, id: string): Promise<Result> {
-  const r = await db.customer.updateMany({ where: { id }, data: { isArchived: false } });
-  return r.count ? { ok: true } : { ok: false, error: "Customer not found." };
+  try {
+    const r = await db.customer.updateMany({ where: { id }, data: { isArchived: false } });
+    return r.count ? { ok: true } : { ok: false, error: "Customer not found." };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 // ── What a new invoice starts from ──────────────────────────────────────────
@@ -100,18 +113,12 @@ export async function invoiceDefaults(db: TenantDb): Promise<InvoiceDefaults> {
   );
 }
 
-const trimmed = (s: string | null | undefined, max: number, what: string): string | null => {
-  const t = s?.trim() || null;
-  if (t && t.length > max) throw new Refused(`${what} is too long: ${max.toLocaleString("en-US")} characters at most.`);
-  return t;
-};
-
 /**
  * The owner's own payment page: an https address and nothing else, since it
  * becomes a button a customer presses. No user:password@ in it, which is how
  * a link is dressed up as another site's.
  */
-export function cleanPaymentUrl(raw: string | null | undefined): string | null {
+function cleanPaymentUrl(raw: string | null | undefined): string | null {
   const s = raw?.trim();
   if (!s) return null;
   let url: URL;
@@ -157,12 +164,15 @@ async function takeNumber(tx: TenantDb): Promise<string> {
   await tx.$executeRaw`INSERT INTO "InvoiceSettings" ("workspaceId") VALUES (current_workspace_id()) ON CONFLICT DO NOTHING`;
   const [row] = await tx.$queryRaw<Array<{ prefix: string; nextNumber: number }>>`
     SELECT "prefix", "nextNumber" FROM "InvoiceSettings" FOR UPDATE`;
-  for (let n = row.nextNumber; ; n++) {
-    const number = `${row.prefix}${String(n).padStart(4, "0")}`;
-    if (await tx.invoice.findFirst({ where: { number }, select: { id: true } })) continue;
-    await tx.invoiceSettings.updateMany({ data: { nextNumber: n + 1 } });
-    return number;
-  }
+  // Every number under the prefix in one read: with the next number set back
+  // to 1 over thousands of invoices, asking for them one at a time outlasts
+  // the transaction.
+  const used = new Set(
+    (await tx.invoice.findMany({ where: { number: { startsWith: likeText(row.prefix) } }, select: { number: true } })).map((i) => i.number)
+  );
+  const n = nextFreeNumber(row.prefix, row.nextNumber, used);
+  await tx.invoiceSettings.updateMany({ data: { nextNumber: n + 1 } });
+  return invoiceNumber(row.prefix, n);
 }
 
 /**
@@ -194,7 +204,7 @@ async function salesTaxAccount(tx: TenantDb): Promise<string> {
 
 // ── Writing an invoice ──────────────────────────────────────────────────────
 
-export type InvoiceLineInput = {
+type InvoiceLineInput = {
   description: string;
   quantityMilli: number;
   unitPriceCents: number;
@@ -204,7 +214,7 @@ export type InvoiceLineInput = {
   itemId?: string | null;
 };
 
-export type InvoiceInput = {
+type InvoiceInput = {
   customerId: string;
   date: Date;
   dueDate: Date;
@@ -217,16 +227,9 @@ export type InvoiceInput = {
   clientReference?: string;
 };
 
-function checkDates(date: Date, dueDate: Date): void {
-  const bad = manualDateError(date);
-  if (bad) throw new Refused(bad);
-  if (Number.isNaN(dueDate.getTime()) || dueDate.getTime() < date.getTime()) throw new Refused("The due date can't be before the invoice's own date.");
-  if (dueDate.getTime() - date.getTime() > 5 * 366 * 86_400_000) throw new Refused("That due date is more than five years away. Check the year.");
-}
-
 /** The columns and lines an invoice is written with, checked. */
 async function prepared(tx: TenantDb, input: InvoiceInput, keepCustomer?: string) {
-  checkDates(input.date, input.dueDate);
+  checkDates("invoice", input.date, input.dueDate, await companyToday(tx));
   if (input.lines.length === 0) throw new Refused("Add at least one line.");
   if (input.lines.length > MAX_LINES) throw new Refused(`An invoice takes ${MAX_LINES} lines at most.`);
   const lines = input.lines.map((l, i) => {
@@ -276,7 +279,7 @@ async function lockInvoice(tx: TenantDb, id: string) {
   const invoice = await tx.invoice.findUnique({
     where: { id },
     select: {
-      id: true, number: true, status: true, date: true, customerId: true, totalCents: true, taxCents: true, taxAccountId: true,
+      id: true, number: true, status: true, date: true, customerId: true, totalCents: true, taxCents: true, taxAccountId: true, updatedAt: true,
       customer: { select: { name: true, address: true } },
       lines: { orderBy: { position: "asc" }, select: { accountId: true, amountCents: true } },
     },
@@ -346,9 +349,11 @@ type Saved = { ok: true; id: string; number: string | null } | { ok: false; erro
  * had and the day it gets are open and it stays at or above what has been paid.
  *
  * `wasIssued`: what the page it was changed on believed. A draft somebody
- * else has issued since isn't rewritten under its customer.
+ * else has issued since isn't rewritten under its customer. `seen`: the
+ * invoice's `updatedAt` as that page loaded it, so a change somebody else
+ * saved in between isn't written over unread.
  */
-export async function saveInvoice(db: WorkspaceDb, input: InvoiceInput, opts: { id?: string; issue?: boolean; wasIssued?: boolean } = {}): Promise<Saved> {
+export async function saveInvoice(db: WorkspaceDb, input: InvoiceInput, opts: { id?: string; issue?: boolean; wasIssued?: boolean; seen?: Date } = {}): Promise<Saved> {
   // A second press, or a retry whose first answer was lost: the invoice is
   // already there, so this is a change to it, with whatever was corrected
   // (and Issue pressed) in between.
@@ -364,6 +369,7 @@ export async function saveInvoice(db: WorkspaceDb, input: InvoiceInput, opts: { 
       const old = opts.id ? await lockInvoice(tx, opts.id) : null;
       if (old?.status === "VOID") throw new Refused("A void invoice can't be changed. Write a new one.");
       if (old && opts.wasIssued === false && old.status === "ISSUED") throw new Refused(`It has been issued since you opened it, as ${old.number}. Reload to see it, then change that.`);
+      if (old) refuseChangedSince("invoice", old.updatedAt, opts.seen);
       const p = await prepared(tx, input, old?.customerId);
       if (old?.status === "ISSUED") {
         const locked = await lockError(tx, old.date, input.date);
@@ -466,7 +472,7 @@ export const invoicePayments = (db: TenantDb, id: string) => payments.paymentsOn
 
 // ── Reading them ────────────────────────────────────────────────────────────
 
-export type InvoiceRow = {
+type InvoiceRow = {
   id: string;
   number: string | null;
   customerId: string;
@@ -479,18 +485,22 @@ export type InvoiceRow = {
   state: DocumentState;
 };
 
-/** Every invoice with what it is owed, newest first. */
-export async function listInvoices(db: TenantDb, where: Prisma.InvoiceWhereInput = {}): Promise<InvoiceRow[]> {
-  const [today, rows, settlements] = await Promise.all([
+/**
+ * Every invoice with what it is owed, newest first; with `page`, that many of
+ * them. Narrowed by `where` or to a page, only those invoices' payments are
+ * read: one invoice's page mustn't cost the company's whole history.
+ */
+export async function listInvoices(db: TenantDb, where: Prisma.InvoiceWhereInput = {}, page?: { skip: number; take: number }): Promise<InvoiceRow[]> {
+  const [today, rows] = await Promise.all([
     companyToday(db),
     db.invoice.findMany({
       where,
-      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+      ...page,
       select: { id: true, number: true, status: true, date: true, dueDate: true, totalCents: true, customerId: true, billToName: true, customer: { select: { name: true } } },
     }),
-    invoiceSettlements(db),
   ]);
-  const paid = paidByDocument(settlements);
+  const paid = paidByDocument(await settledFor(INVOICE, db, rows, page !== undefined || Object.keys(where).length > 0));
   return rows.map((r) => {
     const paidCents = paid.get(r.id) ?? 0;
     const state = stateOf({ ...r, paidCents }, today);
@@ -502,13 +512,47 @@ export async function listInvoices(db: TenantDb, where: Prisma.InvoiceWhereInput
   });
 }
 
-/** What is still unpaid, by customer and by how late: the Who owes you page, and list_invoices. */
-export async function invoicesOwed(db: TenantDb, where: Prisma.InvoiceWhereInput = {}): Promise<Aged> {
-  const [rows, today] = await Promise.all([listInvoices(db, { ...where, status: "ISSUED" }), companyToday(db)]);
+/** The figures above the list: how many there are, and what the issued ones still owe. Only issued invoices are read for it. */
+export async function invoiceSummary(db: TenantDb, where: Prisma.InvoiceWhereInput = {}): Promise<{ count: number; drafts: number; openCents: number; overdueCents: number }> {
+  const [count, drafts, issued] = await Promise.all([
+    db.invoice.count({ where }),
+    db.invoice.count({ where: { ...where, status: "DRAFT" } }),
+    listInvoices(db, { ...where, status: "ISSUED" }),
+  ]);
+  return {
+    count,
+    drafts,
+    openCents: issued.reduce((s, r) => s + r.openCents, 0),
+    overdueCents: issued.filter((r) => r.state === "overdue").reduce((s, r) => s + r.openCents, 0),
+  };
+}
+
+/** How many invoices each customer has, and what they still owe: the Customers page. */
+export async function customerSums(db: TenantDb): Promise<Map<string, { n: number; open: number }>> {
+  const [counts, issued] = await Promise.all([
+    db.invoice.groupBy({ by: ["customerId"], _count: { _all: true } }),
+    listInvoices(db, { status: "ISSUED" }),
+  ]);
+  const sums = new Map(counts.map((c) => [c.customerId, { n: c._count._all, open: 0 }]));
+  for (const r of issued) {
+    const s = sums.get(r.customerId);
+    if (s) s.open += r.openCents;
+  }
+  return sums;
+}
+
+/** Rows already read, by customer and by how late: a caller that has listed them needn't read them again. */
+export function ageInvoices(rows: InvoiceRow[], today: Date): Aged {
   return ageing(
     rows.filter((r) => r.openCents > 0).map((r) => ({ party: r.customer, partyId: r.customerId, dueDate: r.dueDate, openCents: r.openCents })),
     today
   );
+}
+
+/** What is still unpaid, by customer and by how late: the Who owes you page, and list_invoices. */
+export async function invoicesOwed(db: TenantDb, where: Prisma.InvoiceWhereInput = {}): Promise<Aged> {
+  const [rows, today] = await Promise.all([listInvoices(db, { ...where, status: "ISSUED" }), companyToday(db)]);
+  return ageInvoices(rows, today);
 }
 
 /** What an invoice says, on the page, the public link and the PDF: nothing of the books behind it. */

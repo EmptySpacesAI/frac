@@ -139,7 +139,8 @@ const Split = z.object({
         amountCents: z.number().int().positive().max(Number.MAX_SAFE_INTEGER, "That amount is too large."),
       })
     )
-    .min(1),
+    .min(1)
+    .max(200, "A transaction can be split 200 ways at most."),
 });
 
 export async function splitTransaction(raw: unknown): Promise<Result> {

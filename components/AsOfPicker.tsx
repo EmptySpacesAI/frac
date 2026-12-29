@@ -59,7 +59,7 @@ export default function AsOfPicker({
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
-      <DatePicker value={toInputDate(date)} onChange={go} className="h-7" aria-label="As of date" />
+      <DatePicker value={toInputDate(date)} onChange={go} className="h-8" aria-label="As of date" />
     </div>
   );
 }

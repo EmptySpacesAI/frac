@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { systemDb, workspaceDb, type WorkspaceDb } from "@/lib/db";
 import type { Role } from "@/lib/roles";
 import { BRAND } from "@/lib/brand";
+import { addressBucket } from "@/lib/oauthHttp";
 import { slidingWindow } from "@/lib/slidingWindow";
 
 // Bearer tokens for the MCP endpoint — how a member's AI assistant gets into
@@ -35,7 +36,7 @@ export function newTokenSecret(prefix = TOKEN_PREFIX): string {
   return prefix + randomBytes(32).toString("base64url");
 }
 
-export type ApiTokenRow = {
+type ApiTokenRow = {
   id: string;
   name: string;
   access: ApiTokenAccess;
@@ -180,22 +181,31 @@ export async function authenticateApiToken(
   // Every guess costs a hash and a lookup, and the per-token limits start only
   // once a token is known: so many unknown ones from one address, and the next
   // minute is refused before the database is asked, a real token from there too.
-  if (from) {
-    // Is there room, counting nothing: only a token that fails is counted.
-    if (!wrongTokens.take(from)) return { ok: false, limited: true, error: "Too many unknown tokens from here. Wait a minute and try again." };
-    wrongTokens.refund(from);
+  const bucket = from ? addressBucket(from) : null;
+  if (bucket) {
+    // Is there room, counting nothing: only an unknown token is counted.
+    if (!wrongTokens.take(bucket)) return { ok: false, limited: true, error: "Too many unknown tokens from here. Wait a minute and try again." };
+    wrongTokens.refund(bucket);
   }
-  const r = await lookUp(secret);
-  if (!r.ok && from) wrongTokens.take(from);
+  const { known, ...r } = await lookUp(secret);
+  // A token that was found and then refused (expired, its owner disabled or
+  // removed) is not a guess: its holder had a real one. A hosted assistant
+  // calls for many customers from a few addresses, and each of their access
+  // tokens expires hourly; counted, thirty of those in a minute shut out every
+  // customer behind that address.
+  if (!r.ok && !known && bucket) wrongTokens.take(bucket);
   return r;
 }
 
-/** Unknown, expired or refused tokens an address may present in a minute. */
+/** Unknown tokens an address may present in a minute. */
 export const WRONG_TOKENS_PER_MINUTE = 30;
 const wrongTokens = slidingWindow(WRONG_TOKENS_PER_MINUTE, 60_000);
 
-async function lookUp(secret: string): Promise<{ ok: true; ctx: ApiTokenContext } | { ok: false; error: string }> {
-  if (!secret.startsWith(TOKEN_PREFIX)) return { ok: false, error: "Unknown token." };
+/** `known`: the secret named a row here, whatever came of it. */
+async function lookUp(
+  secret: string
+): Promise<{ ok: true; known: true; ctx: ApiTokenContext } | { ok: false; known: boolean; error: string }> {
+  if (!secret.startsWith(TOKEN_PREFIX)) return { ok: false, known: false, error: "Unknown token." };
   const now = new Date();
   const token = await systemDb.apiToken.findUnique({
     where: { tokenHash: hashToken(secret) },
@@ -211,22 +221,23 @@ async function lookUp(secret: string): Promise<{ ok: true; ctx: ApiTokenContext 
       workspace: { select: { id: true, name: true, slug: true } },
     },
   });
-  if (!token) return { ok: false, error: "Unknown token — it may have been revoked." };
+  if (!token) return { ok: false, known: false, error: "Unknown token — it may have been revoked." };
   if (token.expiresAt && token.expiresAt.getTime() <= now.getTime()) {
     return {
       ok: false,
+      known: true,
       error: token.clientId
         ? "The access token has expired. Use the refresh token for a new one."
         : `This token has expired. Create a new one on ${BRAND.name}'s MCP page.`,
     };
   }
-  if (token.user.isDisabled) return { ok: false, error: "This account is disabled." };
+  if (token.user.isDisabled) return { ok: false, known: true, error: "This account is disabled." };
   const membership = await systemDb.membership.findUnique({
     where: { userId_workspaceId: { userId: token.user.id, workspaceId: token.workspace.id } },
     select: { role: true },
   });
   if (!membership) {
-    return { ok: false, error: `The token's owner is no longer a member of ${token.workspace.name}.` };
+    return { ok: false, known: true, error: `The token's owner is no longer a member of ${token.workspace.name}.` };
   }
 
   if (!token.lastUsedAt || now.getTime() - token.lastUsedAt.getTime() > TOUCH_EVERY_MS) {
@@ -238,6 +249,7 @@ async function lookUp(secret: string): Promise<{ ok: true; ctx: ApiTokenContext 
 
   return {
     ok: true,
+    known: true,
     ctx: {
       tokenId: token.id,
       tokenName: token.client?.name ?? token.name,

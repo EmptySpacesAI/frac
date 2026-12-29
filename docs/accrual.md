@@ -44,9 +44,9 @@ which wouldn't end on the same figure.
 
 Closed books hold for both. An invoice or a bill dated in a closed period can't be added,
 changed or deleted, and voiding one there takes it off the day you void it. A payment that
-bounced stays on it, since the closed months had it as paid. Matching an old
-payment to an old invoice is still allowed, because it changes no cash figure; it does
-correct the accrual figures of those days.
+bounced stays on it, since the closed months had it as paid. A payment dated in a closed
+period can't be matched to an invoice or a bill, or taken off one: it would change no cash
+figure, but it would move the accrual figures of days that are closed.
 
 An assistant asks for it with `basis: "accrual"` on `get_profit_and_loss`,
 `get_balance_sheet` and `get_trial_balance` ([AI access](mcp.md)).

@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { z } from "zod/v4";
 import { ApiError } from "@/lib/api/errors";
-import { afterCursor, DEFAULT_LIMIT, keysetPage, listPage, NEWEST_FIRST } from "@/lib/api/paging";
+import { afterCursor, afterName, DEFAULT_LIMIT, keysetPage, listPage, namePage, NEWEST_FIRST } from "@/lib/api/paging";
 import * as S from "@/lib/api/schemas";
 import type { ApiTokenContext } from "@/lib/apiTokens";
 import { isCashAccount, UNCATEGORIZED_CODES } from "@/lib/accounts";
@@ -636,15 +636,18 @@ export const OPERATIONS: Operation[] = [
     query: S.CustomersQuery,
     response: S.Customers,
     run: async ({ db }, { query }) => {
-      const all = await db.customer.findMany({
+      const limit = query.limit ?? DEFAULT_LIMIT;
+      const found = await db.customer.findMany({
         where: {
           ...(query.includeArchived ? {} : { isArchived: false }),
           ...(query.search ? { name: { contains: likeText(query.search), mode: "insensitive" } } : {}),
+          ...afterName(query.cursor),
         },
         orderBy: [{ name: "asc" }, { id: "asc" }],
+        take: limit + 1,
         select: { id: true, name: true, email: true, address: true, isArchived: true },
       });
-      const { rows, nextCursor } = listPage(all, query.cursor, query.limit ?? DEFAULT_LIMIT);
+      const { rows, nextCursor } = namePage(found, limit);
       return { data: rows, nextCursor };
     },
   }),

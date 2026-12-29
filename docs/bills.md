@@ -18,7 +18,8 @@ ticked for you when the payment is still uncategorized.
 
 **Record a payment** is for money no connected bank or card will show: cash, or an owner
 who paid personally. That one writes a transaction, and taking it off deletes it. It is
-refused from a connected bank, whose own payment will arrive.
+refused from a connected bank, or a card whose own feed is connected: its own payment
+will arrive.
 
 A line can also bring an item into [stock](inventory.md): say which, and how many.
 
@@ -28,7 +29,10 @@ A line can also bring an item into [stock](inventory.md): say which, and how man
   stock, a deposit. Sales tax you were charged is part of the cost.
 - The same number from the same vendor is refused while the first is still there: a bill
   typed in twice is a bill paid twice.
-- A bill can be changed while its day is open, but not below what has been paid.
+- A bill can be changed while its day is open, but not below what has been paid. Saving
+  one somebody else changed while you had it open is refused: reload first.
+- A payment that also paid something else, an owner back for one, can still be filed by
+  the bill's lines: only the part that was for the bill is moved.
 - With nothing paid on it, it can be deleted. Dated in a closed period it is voided
   instead: it stays listed, and comes off the accrual reports on the day you void it. One
   that was paid early, in a period since closed, by a payment that bounced is voided too.

@@ -6,7 +6,9 @@ import { CircleAlert, CircleCheck, Plus, Trash2, TriangleAlert } from "lucide-re
 import { toast } from "sonner";
 import { runAction } from "@/lib/runAction";
 import { createManualEntry } from "./manualActions";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { amountOrZero, formatUSD } from "@/lib/money";
+import { badAmount } from "./amountField";
+import { useDraftReference } from "./draftReference";
 import { calendarDay } from "@/lib/period";
 import type { AccountType } from "@/lib/types";
 import AccountCombobox, { type AccountOption } from "@/components/AccountCombobox";
@@ -53,12 +55,6 @@ function newLine(): LineDraft {
   };
 }
 
-// 0 for an empty or malformed amount; the field is marked (L3).
-function parseAmount(s: string): number {
-  return parseMoneyInput(s) ?? 0;
-}
-const badAmount = (s: string) => s.trim() !== "" && parseMoneyInput(s) === null;
-
 export default function NewEntryButton({ accounts }: { accounts: AccountOption[] }) {
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
@@ -73,10 +69,9 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
   // Set once Post was pressed with something missing: from then on each
   // gap says so beside its field.
   const [tried, setTried] = useState(false);
-  // This draft's own reference, made on its first try and kept until it is
-  // posted: a retry after a response that never arrived gets the first entry
-  // back instead of posting it twice (lib/manual.ts, S70).
-  const reference = useRef<string | null>(null);
+  // A retry after a response that never arrived gets the first entry back
+  // instead of posting it twice; changed since, the server says the first landed.
+  const reference = useDraftReference();
   const linesRef = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
 
@@ -88,14 +83,14 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
     [accounts]
   );
 
-  const debitTotal = lines.reduce((s, l) => s + parseAmount(l.debit), 0);
-  const creditTotal = lines.reduce((s, l) => s + parseAmount(l.credit), 0);
+  const debitTotal = lines.reduce((s, l) => s + amountOrZero(l.debit), 0);
+  const creditTotal = lines.reduce((s, l) => s + amountOrZero(l.credit), 0);
   const drift = debitTotal - creditTotal;
   const balanced = debitTotal > 0 && drift === 0;
   // What each line still lacks; a malformed amount says so on its own.
   const lineGaps = lines.map((l) => ({
     account: !l.accountId,
-    amount: !badAmount(l.debit) && !badAmount(l.credit) && (parseAmount(l.debit) > 0) === (parseAmount(l.credit) > 0),
+    amount: !badAmount(l.debit) && !badAmount(l.credit) && (amountOrZero(l.debit) > 0) === (amountOrZero(l.credit) > 0),
   }));
   const allLinesValid = lines.every((l, i) => !lineGaps[i].account && !lineGaps[i].amount && !badAmount(l.debit) && !badAmount(l.credit));
   const canPost = balanced && !!memo.trim() && allLinesValid;
@@ -122,7 +117,7 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
     setLines([newLine(), newLine()]);
     setError(null);
     setTried(false);
-    reference.current = null;
+    reference.clear();
   }
 
   function submit() {
@@ -146,8 +141,7 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
       return;
     }
     setError(null);
-    reference.current ??= crypto.randomUUID();
-    const clientReference = reference.current;
+    const clientReference = reference.current();
     start(async () => {
       const r = await runAction(
         () =>
@@ -156,14 +150,15 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
             memo,
             lines: lines.map((l) => ({
               accountId: l.accountId,
-              debitCents: parseAmount(l.debit),
-              creditCents: parseAmount(l.credit),
+              debitCents: amountOrZero(l.debit),
+              creditCents: amountOrZero(l.credit),
             })),
             clientReference,
           }),
         { quiet: true }
       );
       if (!r.ok) {
+        reference.refused(r.error);
         setError(r.error);
         return;
       }
@@ -252,9 +247,15 @@ export default function NewEntryButton({ accounts }: { accounts: AccountOption[]
                         onChange={(accountId) => updateLine(l.key, { accountId })}
                         aria-label={`Line ${i + 1} account`}
                         aria-required
+                        aria-invalid={tried && lineGaps[i].account}
+                        aria-describedby={tried && lineGaps[i].account ? `new-entry-${l.key}-account-error` : undefined}
                         className="w-full"
                       />
-                      {tried && lineGaps[i].account && <FieldError className="mt-1 text-xs">Pick an account.</FieldError>}
+                      {tried && lineGaps[i].account && (
+                        <FieldError id={`new-entry-${l.key}-account-error`} className="mt-1 text-xs">
+                          Pick an account.
+                        </FieldError>
+                      )}
                     </TableCell>
                     <TableCell>
                       <InputGroup>

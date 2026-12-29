@@ -7,14 +7,9 @@
 // local database (CI's db-check has one); it is deleted afterwards. That a
 // visitor reads it and changes nothing is verify:auth's, against a running app.
 import { demoRows, ensureDemoCompany } from "@/lib/demoCompany";
+import { checker, local } from "./kit";
 
-let pass = 0;
-let fail = 0;
-function check(name: string, ok: boolean, detail = "") {
-  if (ok) pass++;
-  else fail++;
-  console.log(`  ${ok ? "ok  " : "FAIL"} ${name}${ok || !detail ? "" : `\n       ${detail}`}`);
-}
+const { counts, check } = checker();
 
 const DAY = 86_400_000;
 const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d));
@@ -51,6 +46,10 @@ function pure() {
 }
 
 async function withDatabase() {
+  // Before anything is read or written: this half builds a public demo company
+  // and deletes the placeholder owner's workspaces, in whatever it is pointed at.
+  const { assertLocalDatabase } = await import("./localOnly");
+  await assertLocalDatabase("verify:demo");
   const { systemDb, workspaceDb } = await import("@/lib/db");
   const { deleteWorkspace } = await import("@/lib/workspaces");
   const { trialBalance } = await import("@/lib/reports");
@@ -61,7 +60,11 @@ async function withDatabase() {
     return owner ? systemDb.workspace.findMany({ where: { createdByUserId: owner.id }, select: { id: true } }) : [];
   };
   if ((await demos()).length > 0) {
-    console.log("\n(a demo company already lives in this database: left alone, database checks skipped)");
+    // On a laptop someone's own demo is left alone. Where the database half
+    // must run (REQUIRE_DB), not running it is a failure, not a pass.
+    if (process.env.REQUIRE_DB === "1") check("no demo company is in the way of building one", false, "a demo company already lives in this database");
+    else console.log("\n(a demo company already lives in this database: left alone, database checks skipped)");
+    await systemDb.$disconnect();
     return;
   }
   const bystander = await systemDb.workspace.create({ data: { name: "Demo", slug: `demo-bystander-${Date.now()}` }, select: { id: true } });
@@ -112,10 +115,10 @@ async function withDatabase() {
 
 async function main() {
   pure();
-  if (process.env.APP_DATABASE_URL || process.env.DATABASE_URL) await withDatabase();
-  else console.log("\n(no database: the company itself is checked in CI's db-check)");
-  console.log(`\n${pass} passed, ${fail} failed`);
-  if (fail > 0) process.exit(1);
+  if (local()) await withDatabase();
+  else console.log("\n— database: skipped (APP_DATABASE_URL isn't local; the company itself is checked in CI's db-check) —");
+  console.log(`\n${counts.pass} passed, ${counts.fail} failed`);
+  if (counts.fail > 0) process.exit(1);
 }
 
 main().catch((e) => {

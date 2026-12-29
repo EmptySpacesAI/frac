@@ -10,6 +10,10 @@
 //   pnpm workspace remove-member <slug> <email>
 //   pnpm workspace disable <email>      # locks them out of every workspace
 //   pnpm workspace enable <email>
+//
+// `list` prints every member's email beside their company: it is for a
+// terminal, not for a job whose output is kept or public. A command that
+// changed nothing (the only owner, someone who wasn't a member) exits 1.
 import { systemDb } from "../lib/db";
 import type { Role } from "../lib/roles";
 import { addMember, createWorkspace, removeMember, setUserDisabled, soleOwnerOf } from "../lib/workspaces";
@@ -59,6 +63,7 @@ async function main(argv: string[]) {
     const [slug, email] = rest;
     const role = rest[2] ? ROLE_FLAGS[rest[2]] : "MEMBER";
     const grant = await addMember(await workspaceId(slug), email, role);
+    if (grant === "last owner") process.exitCode = 1;
     console.log(
       grant === "role-updated"
         ? `${email} is now ${role} of ${slug}.`
@@ -71,6 +76,7 @@ async function main(argv: string[]) {
   if (cmd === "remove-member" && rest.length === 2) {
     const [slug, email] = rest;
     const result = await removeMember(await workspaceId(slug), email);
+    if (result !== "removed" && result !== "uninvited") process.exitCode = 1;
     console.log(
       result === "removed"
         ? `${email} is no longer a member of ${slug}.`

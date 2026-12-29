@@ -263,7 +263,7 @@ function Preview() {
         {figures.map((f) => (
           <div key={f.label} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 px-5 py-4 sm:px-6">
             <dt className="font-medium">{f.label}</dt>
-            <dd aria-hidden className="row-span-2 font-mono text-lg text-muted-foreground/60">
+            <dd aria-hidden className="row-span-2 font-mono text-lg text-muted-foreground">
               $—
             </dd>
             <dd className="mt-0.5 text-sm text-muted-foreground">{f.detail}</dd>
@@ -275,7 +275,7 @@ function Preview() {
         <svg viewBox="0 0 300 48" preserveAspectRatio="none" className="h-12 w-full text-muted-foreground/40">
           <line x1="0" y1="40" x2="300" y2="40" stroke="currentColor" strokeWidth="2" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
         </svg>
-        <div className="mt-1 flex justify-between text-xs text-muted-foreground/70">
+        <div className="mt-1 flex justify-between text-xs text-muted-foreground">
           <span>12 months ago</span>
           <span>Today</span>
         </div>

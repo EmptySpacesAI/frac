@@ -3,6 +3,7 @@ import PageHeader from "@/components/PageHeader";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { companyToday } from "@/lib/companyClock";
 import { toInputDate } from "@/lib/period";
+import { mayEdit } from "@/lib/roles";
 import { single } from "@/lib/searchParams";
 import BillForm from "../BillForm";
 import { billFormChoices } from "../formData";
@@ -12,7 +13,7 @@ export const metadata = { title: "Add a bill" };
 
 export default async function NewBillPage({ searchParams }: { searchParams: Promise<{ vendor?: string }> }) {
   const { db, workspace, role } = await requireWorkspace();
-  if (role === "VIEWER") redirect("/bills");
+  if (!mayEdit(role)) redirect("/bills");
   const sp = single(await searchParams);
   const [choices, today] = await Promise.all([billFormChoices(db), companyToday(db)]);
   const day = toInputDate(today);

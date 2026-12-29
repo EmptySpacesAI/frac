@@ -6,6 +6,7 @@
 // The arithmetic is worked by hand in the first company; the second is filled
 // with whatever a seed makes of it, and only what must always hold is checked.
 // They need a local database (CI's db-check has one); the pure half doesn't.
+import { local } from "./kit";
 import { account, bankRow, cashBooks, checker, on, seeded } from "./documentsKit";
 import { postingsOf } from "@/lib/accrual";
 import type { Settlement } from "@/lib/settlements";
@@ -68,7 +69,6 @@ function pure() {
   check("a payout moved to clearing after its books closed leaves the sale to the import", [...sums.values()].every((c) => c === 0), [...sums]);
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUGS = ["zz-basis-a", "zz-basis-b"];
 const OWNER = "zz-accrual-verify@example.invalid";
 

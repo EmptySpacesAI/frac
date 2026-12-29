@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { withNext } from "@/lib/auth/constants";
 import type { SignInProvider } from "@/lib/auth/server";
-import { authClient } from "./authClient";
+import { answered, authClient } from "./authClient";
 
 const LABELS: Record<SignInProvider, string> = {
   google: "Continue with Google",
@@ -40,14 +40,16 @@ export default function SignInButtons({
     // Redirects to the provider on success; the provider sends the browser back
     // to /api/auth/callback/<provider>, which lands on callbackURL (or on
     // /login?error=... when it fails).
-    const { error } = await authClient.signIn.social({
-      provider,
-      callbackURL,
-      // Back to /login with where they were going, so a cancelled or failed
-      // attempt can be retried without losing it — an assistant's OAuth
-      // connect is a `next` (S66).
-      errorCallbackURL: withNext("/login", callbackURL),
-    });
+    const { error } = await answered(() =>
+      authClient.signIn.social({
+        provider,
+        callbackURL,
+        // Back to /login with where they were going, so a cancelled or failed
+        // attempt can be retried without losing it — an assistant's OAuth
+        // connect is a `next` (S66).
+        errorCallbackURL: withNext("/login", callbackURL),
+      })
+    );
     if (error) {
       setPending(null);
       setError(error.message ?? "Couldn't start sign-in. Try again.");

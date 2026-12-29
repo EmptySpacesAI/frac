@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { fiscalYearDays, fiscalYearOf, form1099Year } from "@/lib/fiscalYear";
 import { fiscalStartMonth } from "@/lib/settings";
 import { DEMO_ONLY, requireWorkspace } from "@/lib/auth/workspace";
-import { BOM, claimExport, documentRegisters, exportReport, snapshotParts, streamedReport, type ExportReport } from "@/lib/exports";
+import { BOM, claimExport, documentRegisters, exportReport, exportStream, snapshotParts, streamedReport, type ExportReport } from "@/lib/exports";
 import { endOfDay, FAR_PAST, toInputDate } from "@/lib/period";
+import { companyNow } from "@/lib/companyClock";
 import { billFile } from "@/lib/bills";
 import { documentFile } from "@/lib/documents";
 import { ZIP_MAX_BYTES, ZIP_MAX_ENTRIES, ZipWriter } from "@/lib/zip";
@@ -14,7 +15,8 @@ export const dynamic = "force-dynamic";
 // The year-end package as one download (sweep S26): the statements a tax
 // preparer asks for, as CSVs, and every receipt attached to a transaction
 // dated in the year, filed by date — one ZIP, streamed a file at a time.
-// `ws` guards against a company switched in another tab, as for one CSV.
+// `ws` is required and guards against a company switched in another tab, as
+// for one CSV: a link without one could hand over the wrong company's books.
 const REPORTS: Array<{ report: ExportReport; asOf: boolean }> = [
   { report: "pnl", asOf: false },
   { report: "pnl-by-month", asOf: false },
@@ -31,11 +33,10 @@ const REPORTS: Array<{ report: ExportReport; asOf: boolean }> = [
 const BUNDLE_SNAPSHOT_MS = 240_000;
 
 export async function GET(req: Request) {
-  const { db, workspace, demo } = await requireWorkspace();
+  const { db, workspace, userId, demo } = await requireWorkspace();
   if (demo) return new NextResponse(DEMO_ONLY, { status: 403 });
   const sp = new URL(req.url).searchParams;
-  const rendered = sp.get("ws");
-  if (rendered && rendered !== workspace.id) {
+  if (sp.get("ws") !== workspace.id) {
     return new NextResponse(`You've switched to ${workspace.name} in another tab. Reload the page, then download again.`, {
       status: 409,
     });
@@ -45,23 +46,30 @@ export async function GET(req: Request) {
   const all = sp.get("year") === "all";
   const year = Number(sp.get("year"));
   // The company's fiscal year of that name (lib/fiscalYear.ts), as the Year-end page links it.
-  const fiscalStart = await fiscalStartMonth(db);
-  const now = new Date();
-  if (!all && (!Number.isInteger(year) || year < 2000 || year > fiscalYearOf(now, fiscalStart))) {
+  // On the company's clock, as the page is: on the server's, the morning of
+  // January 1 in Sydney was still last year, and the year the page offered was
+  // refused here.
+  const [fiscalStart, now] = await Promise.all([fiscalStartMonth(db), companyNow(db)]);
+  const current = fiscalYearOf(now, fiscalStart);
+  if (!all && (!Number.isInteger(year) || year < 2000 || year > current)) {
     return new NextResponse("Pick a year.", { status: 400 });
   }
   const days = all ? null : fiscalYearDays(year, fiscalStart);
   const from = days ? days.first : FAR_PAST;
+  // The year in progress stops at today, as the page's own files do: run to
+  // its last day, the balance sheet was named for a date still to come and the
+  // P&L by month had empty months after this one. All time runs through
+  // tomorrow, for an entry dated a day ahead of the company's clock.
   const to = days
-    ? endOfDay(days.last)
-    : endOfDay(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)));
+    ? endOfDay(year === current && now < days.last ? now : days.last)
+    : endOfDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
   // The payees file is the 1099 list, and 1099s go by calendar year whatever
   // the fiscal year: the same calendar year the Year-end page lists and links
   // (lib/fiscalYear.ts → form1099Year). The fiscal year itself on a calendar one.
   const payeeYear = all ? null : form1099Year(year, fiscalStart);
   const payeeRange = payeeYear === null ? { from, to } : { from: new Date(payeeYear, 0, 1), to: endOfDay(new Date(payeeYear, 11, 31)) };
-  // One export per company at a time, and a few in all (lib/exports.ts).
-  const slot = claimExport(workspace.id);
+  // One export per company and per person at a time, and a few in all (lib/exports.ts).
+  const slot = claimExport({ workspaceId: workspace.id, userId });
   if (!slot.ok) return new NextResponse(slot.error, { status: 429 });
   let handedOff = false;
   try {
@@ -132,38 +140,40 @@ export async function GET(req: Request) {
       })
     );
 
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
+    // The slot is for the statements: their snapshot holds a connection and
+    // their text waits in memory. The receipts after them are fetched one at a
+    // time as the reader takes them, so the slot goes back before the first,
+    // and a long download of receipts keeps nobody else's export waiting.
+    let held = true;
+    let finished = false;
+    const letGo = () => {
+      held = false;
+      slot.release();
+    };
+    const stream = exportStream({
+      async next() {
+        if (held) {
           const statement = await statements.next();
-          if (!statement.done) {
-            for (const c of zip.add(statement.value.name, statement.value.data)) controller.enqueue(c);
-            return;
-          }
-          for (let next = receipts.shift(); next; next = receipts.shift()) {
-            const chunks = await next();
-            if (chunks) {
-              for (const c of chunks) controller.enqueue(c);
-              return;
-            }
-          }
-          controller.enqueue(zip.finish());
-          controller.close();
-          slot.release();
-        } catch (e) {
-          slot.release();
-          console.error("[export] year-end bundle:", e);
-          controller.error(e);
+          if (!statement.done) return zip.add(statement.value.name, statement.value.data);
+          letGo();
         }
+        for (let next = receipts.shift(); next; next = receipts.shift()) {
+          const chunks = await next();
+          if (chunks) return chunks;
+        }
+        if (finished) return null;
+        finished = true;
+        return [zip.finish()];
       },
-      // The download was abandoned: the slot goes back once the snapshot has ended.
-      async cancel() {
+      // Abandoned or failed: the slot goes back once the snapshot has ended.
+      async stop() {
         try {
           await statements.return(undefined);
         } finally {
-          slot.release();
+          letGo();
         }
       },
+      rationed: () => held,
     });
     handedOff = true;
     return new NextResponse(stream, {

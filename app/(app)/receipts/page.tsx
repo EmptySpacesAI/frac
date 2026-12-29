@@ -10,6 +10,7 @@ import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatUSD } from "@/lib/money";
 import { bankDay, formatDate } from "@/lib/period";
 import { listReceipts } from "@/lib/receipts";
+import { mayEdit } from "@/lib/roles";
 import { pageParam, single } from "@/lib/searchParams";
 import { companyTimeZone } from "@/lib/settings";
 import AddReceipt from "./AddReceipt";
@@ -26,7 +27,7 @@ export default async function ReceiptsPage({ searchParams }: { searchParams: Pro
 
   return (
     <div>
-      <PageHeader title="Receipts" subtitle={total ? `${total} waiting for ${total === 1 ? "its transaction" : "their transactions"}` : undefined} actions={role !== "VIEWER" && <AddReceipt workspaceId={workspace.id} />} />
+      <PageHeader title="Receipts" subtitle={total ? `${total} waiting for ${total === 1 ? "its transaction" : "their transactions"}` : undefined} actions={mayEdit(role) && <AddReceipt workspaceId={workspace.id} />} />
       {total === 0 ? (
         <Card>
           <Empty>
@@ -52,11 +53,11 @@ export default async function ReceiptsPage({ searchParams }: { searchParams: Pro
                   <Link href={`/receipts/${r.id}`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                     {r.contentType === "application/pdf" ? <FileText className="size-4 shrink-0 text-muted-foreground" /> : <ImageIcon className="size-4 shrink-0 text-muted-foreground" />}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm">
+                      <span className="block truncate text-sm" title={r.amountCents !== null ? undefined : r.filename}>
                         {r.amountCents !== null ? <span className="font-mono">{formatUSD(r.amountCents)}</span> : r.filename}
                         {r.date && ` · ${formatDate(r.date)}`}
                       </span>
-                      <span className="block truncate text-xs text-muted-foreground">
+                      <span className="block truncate text-xs text-muted-foreground" title={r.amountCents !== null ? r.filename : undefined}>
                         {r.amountCents !== null && `${r.filename} · `}Added {formatDate(bankDay(r.createdAt, timeZone))}
                       </span>
                     </span>

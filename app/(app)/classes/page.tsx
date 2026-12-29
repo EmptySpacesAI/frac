@@ -4,6 +4,7 @@ import ReportIntro from "@/components/ReportIntro";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import { labelCounts, listLabels } from "@/lib/labels";
 import { LABEL_KINDS, LABEL_WORDS, type LabelKind, type LabelOption } from "@/lib/labelKinds";
+import { mayEdit } from "@/lib/roles";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import AddLabelForm from "./AddLabelForm";
@@ -22,7 +23,9 @@ const EXAMPLE: Record<LabelKind, string> = { CLASS: "Catering", LOCATION: "Downt
 const PARAM: Record<LabelKind, string> = { CLASS: "class", LOCATION: "location", TAG: "tag" };
 
 export default async function ClassesPage() {
-  const { db, workspace } = await requireWorkspace();
+  const { db, role, workspace } = await requireWorkspace();
+  // A viewer, the demo's visitor included, reads the lists: nothing to add, rename or archive.
+  const canEdit = mayEdit(role);
   const [labels, counts] = await Promise.all([listLabels(db, { archived: true }), labelCounts(db)]);
   const active = (kind: LabelKind) => labels.filter((l) => l.kind === kind && !l.isArchived).length;
 
@@ -45,7 +48,7 @@ export default async function ClassesPage() {
       </ReportIntro>
       <div className="grid items-start gap-4 lg:grid-cols-3">
         {LABEL_KINDS.map((kind) => (
-          <Section key={kind} kind={kind} workspaceId={workspace.id} labels={labels.filter((l) => l.kind === kind)} counts={counts} />
+          <Section key={kind} kind={kind} workspaceId={workspace.id} labels={labels.filter((l) => l.kind === kind)} counts={counts} canEdit={canEdit} />
         ))}
       </div>
     </div>
@@ -57,11 +60,13 @@ function Section({
   workspaceId,
   labels,
   counts,
+  canEdit,
 }: {
   kind: LabelKind;
   workspaceId: string;
   labels: LabelOption[];
   counts: Map<string, number>;
+  canEdit: boolean;
 }) {
   // The archived ones last: still on their transactions, so still findable.
   const rows = [...labels.filter((l) => !l.isArchived), ...labels.filter((l) => l.isArchived)];
@@ -90,13 +95,17 @@ function Section({
                     "Not used yet"
                   )}
                 </span>
-                <LabelActions id={l.id} kind={kind} name={l.name} isArchived={l.isArchived} />
+                {canEdit && <LabelActions id={l.id} kind={kind} name={l.name} isArchived={l.isArchived} />}
               </li>
             );
           })}
         </ul>
       )}
-      <AddLabelForm workspaceId={workspaceId} kind={kind} example={EXAMPLE[kind]} />
+      {canEdit ? (
+        <AddLabelForm workspaceId={workspaceId} kind={kind} example={EXAMPLE[kind]} />
+      ) : (
+        rows.length === 0 && <p className="px-4 py-3 text-sm text-muted-foreground">None yet.</p>
+      )}
     </Card>
   );
 }

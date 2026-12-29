@@ -18,7 +18,7 @@ The other direction, your own assistant reading and keeping the books, is
 included; a demo visitor can't. It looks things up, then answers, with links under the
 answer to the pages it came from.
 
-- **It can only read.** The model is given 17 of the [MCP server's](mcp.md) read-only
+- **It can only read.** The model is given 19 of the [MCP server's](mcp.md) read-only
   tools, named one by one in `lib/ai/chat.ts → CHAT_TOOLS`, and none that writes, sends or
   fetches anything. They run over the workspace's own database client, so row-level
   security keeps it to the one company.
@@ -26,8 +26,8 @@ answer to the pages it came from.
   model is told to quote only what they returned. It can still misread one, which is why
   the links are there. They are worked out from the lookups that ran
   (`lib/ai/chatSources.ts`), not written by the model, so they can't point anywhere else.
-- **It ends.** One question gets at most 8 calls to the model, 16 lookups, 3 minutes and a
-  fixed amount of reading. A result too long to read whole is refused, never cut, and the
+- **It ends.** One question gets at most 8 calls to the model, 16 lookups (three running
+  at a time), 3 minutes and a fixed amount of reading. A result too long to read whole is refused, never cut, and the
   model asks for less.
 - **Nothing is kept.** The conversation lives in the open page, is sent along with each
   next question, and is gone when the page is left.
@@ -62,7 +62,7 @@ Anthropic:
 
 | For a question | |
 |---|---|
-| Sent | The question, the conversation so far, the day, and what the lookups return: balances, reports, transactions and entries with their amounts, descriptions and people's names, rules, the names of attached files, which banks are connected and how their last sync went |
+| Sent | The question, the conversation so far, the day, and what the lookups return: balances, reports, transactions and entries with their amounts, descriptions and people's names, invoices and bills with their numbers, dates, amounts and who they are for or from, inventory items with what is in stock and what it cost, rules, classes, locations and tags, the names of attached files, which banks are connected and how their last sync went |
 | Not sent | Who is asking, bank credentials, what is in attached files, what people wrote in notes on transactions, the activity log |
 
 | For suggestions | |
@@ -87,18 +87,32 @@ case, with a model that does what the line says.
 
 ## What it costs
 
-Anthropic bills the key's owner for what is used. One company can use at most
-`AI_DAILY_CALLS` calls (200) and `AI_DAILY_TOKENS` tokens (500,000) in a day, counted in
-`AiUsage` and starting again at midnight UTC. A call is counted before it is made with
-the most it could use, then corrected, so many at once can't slip past together
-(`lib/ai/usage.ts`). Past the limit the app says so and sends nothing. Reading cached
-text counts a tenth.
+Anthropic bills the key's owner for what is used. Three limits stand between that bill and
+whoever is asking, each for a day that starts again at midnight UTC:
 
-A question is usually two to four calls. The limit is per company. If anyone can sign up to your server, also set a spending
-limit on the key in the [Claude Console](https://platform.claude.com).
+| Limit | Calls | Tokens | Set with | Counted in |
+|---|---|---|---|---|
+| One company | 200 | 500,000 | `AI_DAILY_CALLS`, `AI_DAILY_TOKENS` | `AiUsage` |
+| One person, over every company they are in | 600 | 1,500,000 | `AI_USER_DAILY_CALLS`, `AI_USER_DAILY_TOKENS` | `AiUserUsage` |
+| The whole server | 10,000 | 25,000,000 | `AI_SERVER_DAILY_CALLS`, `AI_SERVER_DAILY_TOKENS` | `AiServerUsage` |
+
+A call is counted before it is made with the most it could use, then corrected, so many
+at once can't slip past together, and against all three or none (`lib/ai/usage.ts`). Past
+a limit the app says which and sends nothing. Reading cached text counts a tenth.
+
+A company's count is deleted with the company. The other two are global tables tied to
+nothing that can be deleted, so deleting a company and making another doesn't start
+anyone's day again. On top of the day's limits one person gets 12 questions and 6 presses
+of **Suggest categories** a minute.
+
+A question is usually two to four calls. The server's limit is where the bill stops if
+anyone can sign up to your server and makes accounts to get round the other two: set it
+to what you are willing to spend in a day, and set a spending limit on the key in the
+[Claude Console](https://platform.claude.com) as well.
 
 `AI_MODEL` picks the model; the default is `claude-opus-5-5`. Any Claude model from 4.5 on
-should do, and a smaller one costs less and guesses worse. When the model's own safety checks decline a request, Anthropic
+should do, and a smaller one costs less and guesses worse. Before changing how `lib/ai/`
+calls the API, read the installed `@anthropic-ai/sdk`: the calls here are its beta ones. When the model's own safety checks decline a request, Anthropic
 answers it with another of its models where the model chosen allows that
 (`lib/ai/client.ts → fallbackFor`).
 

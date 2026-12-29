@@ -48,6 +48,8 @@ export default function AccountCombobox({
   id,
   "aria-label": ariaLabel,
   "aria-required": ariaRequired,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
 }: {
   accounts: AccountOption[];
   value: string;
@@ -71,6 +73,13 @@ export default function AccountCombobox({
   "aria-label"?: string;
   /** For a picker a form can't be sent without. */
   "aria-required"?: boolean;
+  /**
+   * What FormField hands its control: the trigger is marked when the choice is
+   * missing or wrong, and tied to its hint and its error, so a form can focus
+   * it and a screen reader says why.
+   */
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -120,6 +129,8 @@ export default function AccountCombobox({
           aria-expanded={open}
           aria-label={ariaLabel ? `${ariaLabel}: ${spoken}` : undefined}
           aria-required={ariaRequired || undefined}
+          aria-invalid={ariaInvalid || undefined}
+          aria-describedby={ariaDescribedBy}
           disabled={disabled}
           className={cn(
             "justify-between font-normal",

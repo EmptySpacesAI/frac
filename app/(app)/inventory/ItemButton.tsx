@@ -1,16 +1,16 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CircleAlert, Pencil, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { FormField } from "@/components/FormDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { parseMoneyInput } from "@/lib/money";
+import { dollarsInput, parseMoneyInput } from "@/lib/money";
 import { runAction } from "@/lib/runAction";
 import { saveItem } from "./actions";
 
@@ -22,6 +22,12 @@ export default function ItemButton({ workspaceId, item }: { workspaceId: string;
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  // What Save found wrong with one field: said beside it, and the field takes focus.
+  const [problem, setProblem] = useState<{ field: "name" | "price"; message: string } | null>(null);
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (problem) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [problem]);
   const [name, setName] = useState("");
   const [sku, setSku] = useState("");
   const [price, setPrice] = useState("");
@@ -32,17 +38,20 @@ export default function ItemButton({ workspaceId, item }: { workspaceId: string;
     setOpen(o);
     if (!o) return;
     setError(null);
+    setProblem(null);
     setName(item?.name ?? "");
     setSku(item?.sku ?? "");
-    setPrice(item ? (item.unitPriceCents / 100).toFixed(2) : "");
+    setPrice(item ? dollarsInput(item.unitPriceCents) : "");
     reference.current = null;
   }
 
   function submit() {
     if (pending) return;
-    const unitPriceCents = price.trim() ? parseMoneyInput(price) : 0;
-    if (unitPriceCents === null) return setError("Enter a price like 1,234.50.");
     setError(null);
+    if (!name.trim()) return setProblem({ field: "name", message: "Give the item a name." });
+    const unitPriceCents = price.trim() ? parseMoneyInput(price) : 0;
+    if (unitPriceCents === null) return setProblem({ field: "price", message: "Enter a price like 1,234.50." });
+    setProblem(null);
     if (!item) reference.current ??= crypto.randomUUID();
     start(async () => {
       const r = await runAction(() => saveItem({ workspaceId, id: item?.id, name, sku: sku || null, unitPriceCents, clientReference: reference.current ?? undefined }), { quiet: true });
@@ -67,26 +76,24 @@ export default function ItemButton({ workspaceId, item }: { workspaceId: string;
           <DialogDescription>{item ? "Invoices already written keep the price they have." : "Something you buy to sell. What you have of it comes next."}</DialogDescription>
         </DialogHeader>
         <form
+          ref={form}
+          noValidate
           className="contents"
           onSubmit={(e) => {
             e.preventDefault();
             submit();
           }}
         >
-          <Field>
-            <FieldLabel htmlFor="item-name">Name</FieldLabel>
-            <Input id="item-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} required autoComplete="off" placeholder="Soy candle, 8 oz" />
-          </Field>
+          <FormField label="Name" required error={problem?.field === "name" ? problem.message : null}>
+            {(a) => <Input {...a} value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoComplete="off" placeholder="Soy candle, 8 oz" />}
+          </FormField>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="item-sku">SKU</FieldLabel>
-              <Input id="item-sku" value={sku} onChange={(e) => setSku(e.target.value)} maxLength={60} autoComplete="off" placeholder="Optional" />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="item-price">Sells for</FieldLabel>
-              <Input id="item-price" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0.00" className="font-mono" autoComplete="off" />
-              <FieldDescription>What an invoice line starts from.</FieldDescription>
-            </Field>
+            <FormField label="SKU">
+              {(a) => <Input {...a} value={sku} onChange={(e) => setSku(e.target.value)} maxLength={60} autoComplete="off" placeholder="Optional" />}
+            </FormField>
+            <FormField label="Sells for" hint="What an invoice line starts from." error={problem?.field === "price" ? problem.message : null}>
+              {(a) => <Input {...a} inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0.00" className="font-mono" autoComplete="off" />}
+            </FormField>
           </div>
           {error && (
             <Alert variant="destructive">
@@ -98,7 +105,7 @@ export default function ItemButton({ workspaceId, item }: { workspaceId: string;
             <Button type="button" variant="outline" onClick={() => change(false)} aria-disabled={pending}>Cancel</Button>
             <Button type="submit" aria-disabled={pending}>
               {pending && <Spinner />}
-              {item ? "Save" : "Add item"}
+              {pending ? (item ? "Saving…" : "Adding…") : item ? "Save" : "Add item"}
             </Button>
           </DialogFooter>
         </form>

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { requireWorkspace } from "@/lib/auth/workspace";
+import { mayEdit } from "@/lib/roles";
 import { formatDate, toInputDate } from "@/lib/period";
 import { dayBeforeStatement, statementWork } from "@/lib/statements";
 import ChangedItems from "../ChangedItems";
@@ -32,7 +33,7 @@ export default async function StatementPage({ params }: { params: Params }) {
   const work = await statementWork(db, (await params).id);
   if (!work) notFound();
   const { account } = work;
-  const edits = role !== "VIEWER";
+  const edits = mayEdit(role);
   const money = (cents: number) => <Money cents={cents} currency={account.currency} />;
 
   const older = work.items.slice(0, Math.max(0, work.items.length - LISTED));

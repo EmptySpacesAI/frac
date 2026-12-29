@@ -46,11 +46,11 @@ export function searchText(description: string): string {
   return normalizeText(wise ? wise[1] : stripped);
 }
 
-// Keys a rule must not be made from: descriptions the bank writes for a whole
-// class of payments. Learning "OUT:wire out → Contractors" would sweep every
-// wire ever sent to that account and fire on every future one (deep review
-// M22). A key is generic when every word of it is in this set.
-export const GENERIC_WORDS = new Set([
+// Words the bank writes for a whole class of payments, never a counterparty's
+// own: what a key must not be made of. Learning "OUT:wire out → Contractors"
+// would sweep every wire ever sent to that account and fire on every future
+// one (deep review M22).
+const GENERIC_WORDS = new Set([
   "wire", "wires", "ach", "transfer", "transfers", "payment", "payments", "deposit",
   "deposits", "withdrawal", "withdrawals", "outgoing", "incoming", "out", "in", "to",
   "from", "online", "purchase", "pos", "debit", "credit", "card", "check", "cheque",
@@ -60,30 +60,72 @@ export const GENERIC_WORDS = new Set([
   "instant", "pending", "settlement", "refund", "reversal", "adjustment", "interest",
 ]);
 
-/**
- * The counterparty behind a description, as a short stable key: lower-case,
- * punctuation and reference numbers gone, repeated words folded, at most four
- * words. "NORTHWIND TRADE S.L.U. - QX7PLM2RT08ZK4419B3WDHFN1 ACME AIINC" and
- * next month's payment from the same customer land on the same key. Empty
- * when nothing survives (a description that was only a reference number).
- */
-export function merchantKey(description: string): string {
-  const text = searchText(description);
+// How the money travelled, beyond GENERIC_WORDS: never a person's name.
+const RAIL_WORDS = new Set(["zelle", "venmo", "paypal", "autopay", "recurring", "scheduled", "paid", "pay", "cashed", "cleared", "number", "no", "ref", "conf"]);
+
+// Everything a bank opens a description with before it names anyone: the two
+// sets above, and the words of "RECURRING PAYMENT AUTHORIZED ON 03/15 …". One
+// set for where a key starts (merchantKey) and for whether a key says anything
+// at all (isGenericKey), so the two can't disagree.
+const BOILERPLATE_WORDS = new Set([...GENERIC_WORDS, ...RAIL_WORDS, "authorized", "on"]);
+
+// The words among them that are as often a company's own name ("Mercury
+// Insurance", "Bank of America", "US Postal Service"): boilerplate when a key
+// is nothing else, but never dropped from the front of one.
+const ALSO_NAMES = new Set(["brex", "meow", "wise", "ramp", "mercury", "bank", "us"]);
+
+/** A key no rule can be learned from, or be followed by: bank boilerplate and nothing else. */
+export function isGenericKey(key: string): boolean {
+  const words = normalizeText(key).split(" ").filter(Boolean);
+  return words.length === 0 || words.every((w) => BOILERPLATE_WORDS.has(w));
+}
+
+/** A description's words worth keying on, in order, each once. */
+function keyWords(description: string): string[] {
   const seen = new Set<string>();
   const words: string[] = [];
-  for (const w of text.split(" ")) {
+  for (const w of searchText(description).split(" ")) {
     // Reference numbers, dates, amounts, card suffixes: anything with two
     // digits in it. Single letters are initials and noise ("S.L.U.").
     if (w.length < 2 || /\d.*\d/.test(w) || seen.has(w)) continue;
     seen.add(w);
     words.push(w);
   }
+  return words;
+}
+
+/**
+ * The counterparty behind a description, as a short stable key: lower-case,
+ * punctuation and reference numbers gone, repeated words folded, the bank's
+ * own opening words dropped, at most four words. "NORTHWIND TRADE S.L.U. -
+ * QX7PLM2RT08ZK4419B3WDHFN1 ACME AIINC" and next month's payment from the
+ * same customer land on the same key. Empty when nothing survives (a
+ * description that was only a reference number).
+ *
+ * The opening words go before the four are counted: "RECURRING PAYMENT
+ * AUTHORIZED ON 03/15 ADOBE" and the same wording for an insurer are "adobe"
+ * and "state farm", not one key made of the bank's sentence that a single
+ * pick would then file every such payment under; and "Zelle payment to Jane
+ * Doe" is "jane doe", not a key Jane Smith shares. A description that is
+ * boilerplate throughout keeps its words — a key isGenericKey refuses.
+ */
+export function merchantKey(description: string): string {
+  const words = keyWords(description);
+  const named = words.findIndex((w) => !BOILERPLATE_WORDS.has(w) || ALSO_NAMES.has(w));
+  // Nothing but boilerplate after it either ("Mercury payment"): the whole description, as before.
+  const key = named === -1 ? words : words.slice(named);
+  return (key.every((w) => BOILERPLATE_WORDS.has(w)) ? words : key).slice(0, 4).join(" ");
+}
+
+/**
+ * The key rules were saved under before the opening words were dropped: the
+ * first four words, boilerplate included, unless all four were generic. Only
+ * for finding a rule taught then (lib/categorize/decide.ts → ruleFor);
+ * nothing new is saved under it.
+ */
+export function earlierMerchantKey(description: string): string {
+  const words = keyWords(description);
   const first = words.slice(0, 4);
-  // Bank boilerplate first — "INCOMING WIRE TRANSFER FROM ACME CORP" — fills
-  // the four words with a key nothing can be learned from, and every such
-  // deposit stayed in Uncategorized for good. Only then is the key taken
-  // from the words after it; a key that already names someone stays exactly
-  // as the rules were learned under it (A4-25).
   if (first.length > 0 && first.every((w) => GENERIC_WORDS.has(w))) {
     const named = words.filter((w) => !GENERIC_WORDS.has(w)).slice(0, 4);
     if (named.length > 0) return named.join(" ");
@@ -91,8 +133,21 @@ export function merchantKey(description: string): string {
   return first.join(" ");
 }
 
-// How the money travelled, beyond GENERIC_WORDS: never a person's name.
-const RAIL_WORDS = new Set(["zelle", "venmo", "paypal", "autopay", "recurring", "scheduled", "paid", "pay", "cashed", "cleared", "number", "no", "ref", "conf"]);
+/**
+ * The keys a rule for this description may be saved under, the one to try
+ * first leading: today's, then the earlier one when it differs and still
+ * names somebody. An earlier key that is only the bank's wording ("recurring
+ * payment authorized on") is left out, so a rule taught under it stops
+ * filing unrelated payees together.
+ */
+export function ruleKeysOf(description: string): string[] {
+  const key = merchantKey(description);
+  const earlier = earlierMerchantKey(description);
+  const keys = key ? [key] : [];
+  if (earlier && earlier !== key && !isGenericKey(earlier)) keys.push(earlier);
+  return keys;
+}
+
 // These are, as often as not (Bill, April), so only a description with nothing else is nobody's.
 const MAYBE_NAMES = new Set(["bill", "invoice", "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december"]);
 

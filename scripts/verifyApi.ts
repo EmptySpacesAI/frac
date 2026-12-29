@@ -10,12 +10,18 @@
 //
 // Every answer here is held to the schema the OpenAPI document gives it, and
 // strictly: a field nobody described fails, so nothing slips out unnoticed.
+import { local } from "./kit";
 import { readFileSync } from "node:fs";
 import type { z } from "zod/v4";
 import { openApiDocument } from "@/lib/api/openapi";
 import { OPERATIONS } from "@/lib/api/operations";
 import { ERROR_CODES, type ErrorCode } from "@/lib/api/errors";
 import { ErrorBody } from "@/lib/api/schemas";
+import { afterName, namePage } from "@/lib/api/paging";
+import { MAX_ENTRY_LINES, unstorableAt } from "@/lib/api/input";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { PartlyDone, registrar, TOOL_CALLS_PER_MINUTE, type McpContext } from "@/lib/mcp/shared";
+import { Refused } from "@/lib/result";
 import { account, ago, bankRow, checker } from "./documentsKit";
 
 delete process.env.RESEND_API_KEY;
@@ -26,6 +32,51 @@ type Doc = {
   paths: Record<string, Record<string, { operationId: string; parameters: Array<{ name: string; in: string }>; responses: Record<string, unknown>; requestBody?: unknown }>>;
   components: { schemas: Record<string, unknown> };
 };
+
+type ToolAnswer = { isError?: boolean; content: Array<{ text?: string }> };
+
+/** The MCP tools' own half of what both refuse: tools declared on a stand-in server, and called as it would call them. */
+async function toolsRefuse() {
+  console.log("\n— what the assistant's tools refuse before they run —");
+  let refreshed = 0;
+  const calls = new Map<string, (args: unknown) => Promise<ToolAnswer>>();
+  const server = { registerTool: (name: string, _def: unknown, run: (args: unknown) => Promise<ToolAnswer>) => calls.set(name, run) } as unknown as McpServer;
+  const as = (tokenId?: string) =>
+    registrar(server, { userId: "u1", email: "someone@example.invalid", workspace: { id: "w1", name: "Alder & Co", slug: "alder" }, role: "OWNER", access: "WRITE", db: {} as McpContext["db"], tokenId, onWrite: () => { refreshed++; } });
+  const status = ["Looking…", "Looked"] as const;
+  let ran = 0;
+  const declare = (tokenId?: string) => {
+    as(tokenId)("look", { title: "Look", description: "", input: {}, kind: "read", status }, async () => ({ n: ++ran }));
+    as(tokenId)("two_steps", { title: "Two steps", description: "", input: {}, kind: "write", status, logged: false }, async (a: { how?: string }) => {
+      if (a.how === "partly") throw new PartlyDone("It was renamed to North.", new Refused("That one is gone. Reload the page."));
+      throw new Refused("Nothing was done.");
+    });
+  };
+  const call = async (name: string, args: unknown = {}) => {
+    const r = await calls.get(name)!(args);
+    return { error: r.isError === true, text: r.content[0]?.text ?? "" };
+  };
+
+  declare("token-a");
+  const bad = await call("look", { q: { deep: "a\0b" } });
+  check("a tool is not run on text that can't be stored, and says where it is", bad.error && bad.text.startsWith("q.deep: ") && /can't be kept/.test(bad.text) && ran === 0, bad);
+  const refused = await call("two_steps");
+  check("a write refused whole refreshes nothing", refused.error && refused.text === "Nothing was done." && refreshed === 0, refused);
+  const partly = await call("two_steps", { how: "partly" });
+  check("one stopped part way says what stands, then why, and the pages refresh", partly.error && partly.text === "It was renamed to North. Then it stopped: That one is gone. Reload the page." && refreshed === 1, [partly, refreshed]);
+
+  declare("token-b");
+  let fine = 0;
+  for (let i = 0; i < TOOL_CALLS_PER_MINUTE; i++) if (!(await call("look")).error) fine++;
+  const over = await call("look");
+  check(`a token's tool calls are counted one by one: ${TOOL_CALLS_PER_MINUTE} in a minute, then refused`, fine === TOOL_CALLS_PER_MINUTE && over.error && /tool calls in a minute/.test(over.text), [fine, over]);
+  declare("token-c");
+  check("…each token for itself", !(await call("look")).error);
+  declare(undefined);
+  let unlimited = 0;
+  for (let i = 0; i < TOOL_CALLS_PER_MINUTE + 5; i++) if (!(await call("look")).error) unlimited++;
+  check("the in-app chat, which has no token, is bounded by its own lookups and not by this", unlimited === TOOL_CALLS_PER_MINUTE + 5);
+}
 
 function pure() {
   console.log("\n— the document —");
@@ -65,6 +116,18 @@ function pure() {
   walk("", doc);
   check("no amount in it is anything but whole cents, by name", odd.length === 0, odd);
 
+  console.log("\n— a list paged by name —");
+  const people = [{ name: "Alder", id: "c1" }, { name: "Alder", id: "c2" }, { name: "Birch", id: "c0" }];
+  const first = namePage(people, 2);
+  check("a page of limit + 1 rows is the page, and where the next begins", first.rows.length === 2 && first.nextCursor !== null && namePage(people, 3).nextCursor === null);
+  check("…which is after the last name seen, or the same name and a later id", JSON.stringify(afterName(first.nextCursor ?? undefined)) === JSON.stringify({ OR: [{ name: { gt: "Alder" } }, { name: "Alder", id: { gt: "c2" } }] }) && JSON.stringify(afterName(undefined)) === "{}");
+  const refused = (cursor: string) => { try { afterName(cursor); return false; } catch { return true; } };
+  check("a cursor it never gave is refused", ["nonsense", Buffer.from(JSON.stringify(["c1", 3])).toString("base64url"), Buffer.from(JSON.stringify(["a\0", "c1"])).toString("base64url")].every(refused));
+
+  console.log("\n— what both the API and the assistant's tools refuse —");
+  check("text that can't be stored is found, with where it is", unstorableAt({ memo: "fine", lines: [{ memo: "a\0b" }] })?.join(".") === "lines.0.memo" && unstorableAt({ q: "\ud800" })?.join() === "q" && unstorableAt({ memo: "fine 😀", n: 3, deep: [null, { ok: "é" }] }) === null);
+  check("an entry's lines have one ceiling, and the API's schema is held to it", MAX_ENTRY_LINES === 500 && JSON.stringify(doc).includes(`"maxItems":${MAX_ENTRY_LINES}`));
+
   const page = readFileSync("docs/api.md", "utf8");
   const left = OPERATIONS.filter((op) => !page.includes(`\`${op.method} ${op.path}\``)).map((o) => `${o.method} ${o.path}`);
   check("docs/api.md names every operation", left.length === 0, left);
@@ -74,7 +137,6 @@ function pure() {
   check("…and every error code", codes.length === 0, codes);
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUGS = ["zz-api-a", "zz-api-b"];
 const [OWNER, VIEWER] = ["zz-api-owner@example.invalid", "zz-api-viewer@example.invalid"];
 const BASE = "http://frac.test/api/v1";
@@ -109,6 +171,10 @@ async function withDatabase() {
     const [a, b] = [await createWorkspace({ slug: SLUGS[0], name: "Alder & Co", ownerEmail: OWNER }), await createWorkspace({ slug: SLUGS[1], name: "Birch Ltd", ownerEmail: OWNER })];
     await systemDb.membership.createMany({ data: [a, b].map((w) => ({ userId: owner.id, workspaceId: w.id, role: "OWNER" })), skipDuplicates: true });
     const [db, other] = [workspaceDb(a.id), workspaceDb(b.id)];
+    // The fixtures are dated by the UTC day (documentsKit's `ago`), and the API's
+    // default "as of" is the company's own day: in New York, the default zone,
+    // the two differ every evening, and today's rows would be tomorrow's.
+    for (const w of [db, other]) await w.workspaceSettings.updateMany({ data: { timeZone: "UTC" } });
         const token = async (workspaceId: string, access: "READ" | "WRITE", userId = owner.id, expiresAt: Date | null = null) =>
       createApiToken({ userId, workspaceId, name: `Sales site ${access}`, access, expiresAt });
     let writes = 0;
@@ -201,8 +267,9 @@ async function withDatabase() {
       lines: [{ accountCode: "5000", debitCents: 90_000, memo: "Laptop" }, { accountCode: "2600", creditCents: 90_000 }],
     });
     check("a journal entry", entry.status === 201, entry);
-    const entry2 = await good(W, "POST", "/journal-entries", { date: day(2), memo: "Owner's laptop", clientReference: "laptop", lines: [{ accountCode: "5000", debitCents: 1 }, { accountCode: "2600", creditCents: 1 }] });
+    const entry2 = await good(W, "POST", "/journal-entries", { date: day(2), memo: "Owner's laptop", clientReference: "laptop", lines: [{ accountCode: "5000", debitCents: 90_000, memo: "Laptop" }, { accountCode: "2600", creditCents: 90_000 }] });
     check("…once", entry2.repeated && entry2.id === entry.body.id, entry2);
+    no("…and its reference sent with other amounts is refused, not answered as done", await call(W, "POST", "/journal-entries", { date: day(2), memo: "Owner's laptop", clientReference: "laptop", lines: [{ accountCode: "5000", debitCents: 1 }, { accountCode: "2600", creditCents: 1 }] }), "refused");
     const e1 = await good(W, "GET", `/journal-entries/${entry.body.id}`);
     check("…as its debits and credits", e1.lines[0].debitCents === 90_000 && e1.lines[0].memo === "Laptop" && e1.lines[1].creditCents === 90_000 && e1.transactionId === null, e1);
 
@@ -358,6 +425,10 @@ async function withDatabase() {
     const oneBill = await good(W, "GET", `/bills/${bill}`);
     check("…and what paid it", oneBill.payments.length === 1 && oneBill.payments[0].amountCents === 1_500 && oneBill.lines[0].accountCode === "5000", oneBill);
     check("customers, and archived ones only when asked for", (await good(W, "GET", "/customers")).data.length === 1 && (await good(W, "GET", "/customers?includeArchived=true")).data.some((c: any) => c.id === oldOne.id));
+    const firstPage = await good(W, "GET", "/customers?includeArchived=true&limit=1");
+    const secondPage = await good(W, "GET", `/customers?includeArchived=true&limit=1&cursor=${firstPage.nextCursor}`);
+    check("…a page at a time, by name, each once", firstPage.data.length === 1 && secondPage.data.length === 1 && secondPage.nextCursor === null && [firstPage.data[0].name, secondPage.data[0].name].join() === (await good(W, "GET", "/customers?includeArchived=true")).data.map((c: any) => c.name).join(), [firstPage, secondPage]);
+    no("…and not from a cursor of another list's", await call(W, "GET", `/customers?cursor=${Buffer.from(JSON.stringify(["c1", 3])).toString("base64url")}`), "invalid_request", (e) => e.param === "cursor");
     for (const path of [`/invoices/${invoiceIds[0]}`, `/bills/${bill}`]) no(`another company's ${path.split("/")[1]}`, await call(birch, "GET", path), "not_found");
     check("…nor in its lists", (await good(birch, "GET", "/invoices")).data.length + (await good(birch, "GET", "/bills")).data.length + (await good(birch, "GET", "/customers?includeArchived=true")).data.length === 0);
 
@@ -409,6 +480,12 @@ async function withDatabase() {
     const fresh = (await token(a.id, "READ")).secret;
     const many = await Promise.all(Array.from({ length: WRONG_TOKENS_PER_MINUTE + 5 }, () => fromHere(fresh, "198.51.100.9")));
     check("good tokens, all at once, aren't counted against their address", many.every((r) => r.status === 200) && (await fromHere("rbk_one_wrong", "198.51.100.9")).status === 401, many.map((r) => r.status));
+    // A hosted assistant's many customers share an address, and each one's access token expires hourly.
+    const lapsed = (await token(a.id, "READ", owner.id, new Date(Date.now() - 1000))).secret;
+    const stale: number[] = [];
+    for (let i = 0; i < WRONG_TOKENS_PER_MINUTE + 5; i++) stale.push((await fromHere(lapsed, "198.51.100.11")).status);
+    check("an expired token is refused each time, and is not a guess", stale.every((s) => s === 401), stale);
+    check("…so a good one from the same address is still answered", (await fromHere(everything, "198.51.100.11")).status === 200);
 
     const unheard = OPERATIONS.filter((o) => !seen.has(o.id)).map((o) => o.id);
     check("every operation answered as the document says it does", unheard.length === 0, unheard);
@@ -421,7 +498,8 @@ async function withDatabase() {
 }
 
 pure();
-withDatabase()
+toolsRefuse()
+  .then(withDatabase)
   .catch((e) => {
     counts.fail++;
     console.error(e);

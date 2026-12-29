@@ -7,12 +7,13 @@ import { workspaceDb } from "@/lib/db";
 import { formatDate } from "@/lib/period";
 import { formatUSD } from "@/lib/money";
 import { displayCents } from "@/lib/feedSigns";
+import { single } from "@/lib/searchParams";
 import { readUploadToken } from "@/lib/uploadLinks";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Attach a file", robots: { index: false } };
 
-type SP = Promise<{ done?: string; error?: string }>;
+type SP = Promise<{ done?: string | string[]; error?: string | string[] }>;
 
 const ERRORS: Record<string, string> = {
   size: "That file is over 10 MB.",
@@ -25,7 +26,7 @@ const ERRORS: Record<string, string> = {
 // (lib/uploadLinks.ts, S73). The link is the authority: no sign-in. A plain
 // form, so it works on a phone with nothing but a file picker.
 export default async function UploadPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: SP }) {
-  const [{ token }, sp] = await Promise.all([params, searchParams]);
+  const [{ token }, sp] = await Promise.all([params, searchParams.then(single)]);
   const claim = await readUploadToken(token);
   const txn = claim.ok
     ? await workspaceDb(claim.workspaceId).transaction.findUnique({
@@ -77,15 +78,25 @@ export default async function UploadPage({ params, searchParams }: { params: Pro
           )}
           {claim.ok && txn && (
             <form action={`/api/documents/upload/${token}`} method="post" encType="multipart/form-data" className="space-y-3">
-              <input
-                type="file"
-                name="file"
-                accept="application/pdf,image/png,image/jpeg,image/webp"
-                required
-                aria-label="The file"
-                aria-describedby={error ? "upload-error" : undefined}
-                className="block w-full text-sm"
-              />
+              {/* What is taken is said before a file is picked, not only after one is refused. */}
+              <div className="space-y-1.5">
+                <label htmlFor="upload-file" className="block font-medium">
+                  File
+                </label>
+                <input
+                  id="upload-file"
+                  type="file"
+                  name="file"
+                  accept="application/pdf,image/png,image/jpeg,image/webp"
+                  required
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? "upload-hint upload-error" : "upload-hint"}
+                  className="block w-full text-sm"
+                />
+                <p id="upload-hint" className="text-xs text-muted-foreground">
+                  A PDF, PNG, JPEG or WebP, up to 10 MB.
+                </p>
+              </div>
               <Button type="submit" className="w-full">
                 Attach
               </Button>

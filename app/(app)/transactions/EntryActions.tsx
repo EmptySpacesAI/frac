@@ -34,7 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { editEntryMemo, reverseEntry, deleteJournalEntry } from "./journalActions";
@@ -49,6 +49,7 @@ export default function EntryActions({
   isTransfer = false,
   notes = 0,
   canRecur = false,
+  locked = false,
   label,
 }: {
   entryId: string;
@@ -61,6 +62,12 @@ export default function EntryActions({
   notes?: number;
   /** Written by hand, so it can be booked again and again (lib/recurring.ts → canRecur). */
   canRecur?: boolean;
+  /**
+   * Dated in a closed period (lib/lock.ts). Its memo and the entry itself stay
+   * as filed, but Reverse is still offered: the mirror is dated today, and
+   * that is how something in a closed period is cancelled (docs/bookkeeping.md).
+   */
+  locked?: boolean;
   /** What the entry is, for the menu button's accessible name. */
   label?: string;
 }) {
@@ -85,6 +92,9 @@ export default function EntryActions({
     [keep]
   );
   const [draft, setDraft] = useState(memo ?? "");
+  // Set once Save was pressed on an empty memo: the field then says so.
+  const [memoMissing, setMemoMissing] = useState(false);
+  const memoInput = useRef<HTMLInputElement>(null);
   const [pending, start] = useTransition();
 
   // Never let a dialog close underneath a running server action.
@@ -94,6 +104,13 @@ export default function EntryActions({
 
   function saveMemo() {
     if (pending) return;
+    // Not a disabled Save that never says why: the gap is named beside the
+    // field, and the field takes focus.
+    if (!draft.trim()) {
+      setMemoMissing(true);
+      memoInput.current?.focus();
+      return;
+    }
     start(async () => {
       const r = await runAction(() => editEntryMemo({ entryId, memo: draft }));
       if (!r.ok) return;
@@ -123,7 +140,7 @@ export default function EntryActions({
   }
 
   const canReverse = !alreadyReversed && !isReversal;
-  const canDelete = !alreadyReversed && !isTransfer;
+  const canDelete = !alreadyReversed && !isTransfer && !locked;
 
   return (
     <>
@@ -137,13 +154,15 @@ export default function EntryActions({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">
           <DropdownMenuItem
+            disabled={locked}
             onSelect={() => {
               setDraft(memo ?? "");
+              setMemoMissing(false);
               openPane("memo");
             }}
           >
             <Pencil />
-            Edit memo
+            {locked ? "Reopen the books to edit the memo" : "Edit memo"}
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={!canReverse || pending}
@@ -167,7 +186,13 @@ export default function EntryActions({
             onSelect={() => openPane("delete")}
           >
             <Trash2 />
-            {alreadyReversed ? "Delete the reversal first" : isTransfer ? "Unmatch before deleting" : "Delete entry"}
+            {alreadyReversed
+              ? "Delete the reversal first"
+              : isTransfer
+                ? "Unmatch before deleting"
+                : locked
+                  ? "Reopen the books to delete"
+                  : "Delete entry"}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -178,7 +203,7 @@ export default function EntryActions({
             className="grid gap-4"
             onSubmit={(e) => {
               e.preventDefault();
-              if (draft.trim()) saveMemo();
+              saveMemo();
             }}
           >
             <DialogHeader>
@@ -190,24 +215,31 @@ export default function EntryActions({
                 <FieldLabel htmlFor={`memo-${entryId}`}>Memo</FieldLabel>
                 <Input
                   id={`memo-${entryId}`}
+                  ref={memoInput}
                   autoFocus
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
+                  required
+                  aria-required
+                  aria-invalid={(memoMissing && !draft.trim()) || undefined}
+                  aria-describedby={memoMissing && !draft.trim() ? `memo-${entryId}-error` : undefined}
                   // The server's limit, here rather than as a refusal (R-L70).
                   maxLength={200}
                   // Read-only, not disabled, while it saves: Enter submits
                   // from here, and a disabled field drops focus (R-M60).
                   readOnly={pending}
                 />
+                {memoMissing && !draft.trim() && <FieldError id={`memo-${entryId}-error`}>Enter a memo.</FieldError>}
               </Field>
             </FieldGroup>
             <DialogFooter>
               <Button type="button" variant="outline" aria-disabled={pending} onClick={() => !pending && setPane(null)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={!draft.trim()} aria-disabled={pending}>
+              {/* Never disabled: pressed on an empty memo it says what's missing. */}
+              <Button type="submit" aria-disabled={pending}>
                 {pending && <Spinner />}
-                Save
+                {pending ? "Saving…" : "Save"}
               </Button>
             </DialogFooter>
           </form>

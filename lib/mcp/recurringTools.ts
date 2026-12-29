@@ -58,8 +58,16 @@ export function registerRecurringTools(tool: Registrar, { db }: McpContext) {
     async ({ recurring_id, due_on, skip }) => {
       const on = parseDay(due_on);
       unwrap(await (skip ? skipOne : bookOne)(db, recurring_id, on));
-      const [left] = await recurringStandings(db, await companyToday(db), recurring_id);
-      return { [skip ? "skipped" : "booked"]: day(on), still_due: left.due.map((d) => day(d.date)) };
+      const settled = { [skip ? "skipped" : "booked"]: day(on) };
+      // It is in the books by now. A failure reading what is left must not
+      // say it isn't: that is an extra, and list_recurring has it.
+      try {
+        const [left] = await recurringStandings(db, await companyToday(db), recurring_id);
+        return { ...settled, still_due: left.due.map((d) => day(d.date)) };
+      } catch (e) {
+        console.error("[mcp] book_recurring: reading what is still due:", e);
+        return settled;
+      }
     }
   );
 }

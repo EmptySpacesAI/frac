@@ -3,7 +3,7 @@ import Money from "@/components/Money";
 import { requireWorkspace } from "@/lib/auth/workspace";
 import ReportIntro from "@/components/ReportIntro";
 import { foreignCashNote } from "@/lib/accounts";
-import { formatUSD } from "@/lib/money";
+import { formatUSD, parseMoneyInput } from "@/lib/money";
 import { formatDate } from "@/lib/period";
 import { companyNow } from "@/lib/companyClock";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  TableRowHead,
 } from "@/components/ui/table";
 import RunwayForm from "./RunwayForm";
 import { single } from "@/lib/searchParams";
@@ -49,14 +50,17 @@ type SP = Promise<{
   monthlyRevenue?: string;
 }>;
 
-// A dollar figure typed into the what-if form, in cents. Anything unparseable,
-// negative or absurd ("1e400") is 0 (L21).
+// A dollar figure typed into the what-if form, in cents, read as every money
+// field is: a link edited by hand to "5000abc" is no amount, not 5000.
+// Anything unparseable, negative or absurd is 0 (L21).
 function centsParam(s: string | undefined): number {
-  const v = parseFloat(s ?? "0");
-  return Number.isFinite(v) && v > 0 && v < 1e12 ? Math.round(v * 100) : 0;
+  const cents = parseMoneyInput(s ?? "");
+  return cents !== null && cents > 0 && cents < 1e14 ? cents : 0;
 }
 
-const outOfCash = (r: Runway) => (r.kind === "months" ? formatDate(r.outDate) : r.kind === "out" ? "Now" : "—");
+// Past the longest runway shown there is no date to name, only how far off it is.
+const outOfCash = (r: Runway) =>
+  r.kind === "months" ? (r.outDate ? formatDate(r.outDate) : formatRunway(r)) : r.kind === "out" ? "Now" : "—";
 
 export default async function RunwayPage({ searchParams }: { searchParams: SP }) {
   const { db } = await requireWorkspace();
@@ -132,7 +136,7 @@ export default async function RunwayPage({ searchParams }: { searchParams: SP })
           <TableBody>
             {scenarios.map((s) => (
               <TableRow key={s.id}>
-                <TableCell className="py-2.5 pl-4">{BASELINE_LABEL[s.id]}</TableCell>
+                <TableRowHead className="py-2.5 pl-4">{BASELINE_LABEL[s.id]}</TableRowHead>
                 <TableCell className="py-2.5 text-right font-mono">
                   {s.burnPerMonth === null ? "—" : <Money cents={s.burnPerMonth} />}
                 </TableCell>
@@ -182,7 +186,7 @@ export default async function RunwayPage({ searchParams }: { searchParams: SP })
         <p className="sr-only" aria-live="polite">
           {adjusted.kind === "unknown"
             ? "Adjusted runway can't be worked out yet."
-            : `Adjusted runway ${formatRunway(adjusted)}${adjusted.kind === "months" ? `, out of cash ${formatDate(adjusted.outDate)}` : ""}.`}
+            : `Adjusted runway ${formatRunway(adjusted)}${adjusted.kind === "months" && adjusted.outDate ? `, out of cash ${formatDate(adjusted.outDate)}` : ""}.`}
         </p>
         {/* gap-px over bg-border draws the dividers between cells at any column count. */}
         <div className="grid grid-cols-2 gap-px bg-border lg:grid-cols-4">

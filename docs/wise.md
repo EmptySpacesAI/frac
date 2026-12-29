@@ -106,6 +106,10 @@ So `wise.findBalances` finds them another way: the multi-currency account's ID,
 the ~50 currencies it can hold, and for each currency a one-day statement by
 account and currency, which names the balance it read (`request.balanceId`) and
 closes on its amount — or answers 422 when no balance holds that currency.
+A balance closed since the last sync reads the same as one never opened, so
+when the books still hold money in a currency Wise shows no balance for, the
+sync says so on the connection's row (its last rows can't be pulled any more)
+and drops the balance Wise last reported for it.
 About 2–3 s for 51 currencies at six at a time. The statement pull is then the
 documented by-balance call as before, under the same IDs, so `externalId`s
 (`wise_<balanceId>_<ref>`) did not change — checked against a production

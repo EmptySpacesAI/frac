@@ -39,7 +39,7 @@ function netOf(m: Pay["money"], taxes: 1 | -1, deductions: 1 | -1): number {
 export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choices = {}): ToolFileResult {
   const opened = openFile(tool, file, choices);
   if (!opened.ok) return opened;
-  const { headings, preset, body, columns, mapping, cell } = opened;
+  const { headings, preset, body, columns, mapping, cell, rowOf } = opened;
   const typedDay = !mapping.date && choices.payDay ? toolDay(choices.payDay) : null;
 
   const out: ToolFile = {
@@ -87,7 +87,7 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     const start = (r.find((c) => c.trim() !== "") ?? "").trim();
     const named = cell(r, "employee");
     if (!start) return;
-    const where = `row ${i + 1}`;
+    const where = `row ${rowOf(i)}`;
     const money = {} as Pay["money"];
     let bad = "";
     for (const role of MONEY) {
@@ -138,7 +138,7 @@ export function readPayrollFile(tool: ToolDef, file: string[][], choices: Choice
     starts.add(start);
     const day = typedDay ?? toolDay(lastDay, order);
     if (!day) return void undated.push(where);
-    rows.push({ n: i + 1, day, who, money });
+    rows.push({ n: rowOf(i), day, who, money });
     for (const s of [all, since]) {
       s.rows++;
       s.gross += money.gross;

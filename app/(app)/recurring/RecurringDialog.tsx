@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -11,9 +12,10 @@ import { FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { amountOrZero as cents, dollarsInput, formatUSD } from "@/lib/money";
 import { formatDate, ledgerDay, toInputDate } from "@/lib/period";
 import { canBeMonthEnd, carriedOver, FREQUENCIES, nextAfter, outstanding, type Frequency, type Progress, type Schedule } from "@/lib/recurrence";
+import { badAmount as malformed } from "../transactions/amountField";
 import { saveRecurring } from "./actions";
 
 type Line = { accountId: string; debitCents: number; creditCents: number; memo?: string | null };
@@ -32,7 +34,8 @@ type Kind = "OUT" | "IN" | "ENTRY";
 /** One line as typed. For money out or in, what is typed is `debit`: the side follows from the direction. */
 type Row = { key: string; accountId: string; debit: string; credit: string; memo: string | null };
 
-const dollars = (cents: number) => (cents ? (cents / 100).toFixed(2) : "");
+// A side with nothing on it starts empty, not "0.00".
+const dollars = (cents: number) => (cents ? dollarsInput(cents) : "");
 const row = (l?: Line): Row => ({
   key: Math.random().toString(36).slice(2),
   accountId: l?.accountId ?? "",
@@ -40,8 +43,6 @@ const row = (l?: Line): Row => ({
   credit: dollars(l?.creditCents ?? 0),
   memo: l?.memo ?? null,
 });
-const cents = (s: string) => parseMoneyInput(s) ?? 0;
-const malformed = (s: string) => s.trim() !== "" && parseMoneyInput(s) === null;
 
 export default function RecurringDialog({
   workspaceId,
@@ -51,6 +52,9 @@ export default function RecurringDialog({
   today,
   closedThrough,
   startOpen,
+  open,
+  onOpenChange,
+  onCloseAutoFocus,
   children,
 }: {
   workspaceId: string;
@@ -61,8 +65,14 @@ export default function RecurringDialog({
   today: string;
   /** The last closed day: what is due by it waits, whatever is ticked here. */
   closedThrough: string | null;
+  /** Open as the page loads, for a link that asks for the form. Closed, it clears the link. */
   startOpen?: boolean;
-  children: React.ReactNode;
+  /** For one opened from a row's menu (RowMenu.tsx), which has no button of its own. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
+  /** The button that opens it, where it has one. */
+  children?: React.ReactNode;
 }) {
   const router = useRouter();
   const seed = () => {
@@ -143,6 +153,9 @@ export default function RecurringDialog({
       submitLabel={draft?.id ? "Save" : "Add"}
       wide
       startOpen={startOpen}
+      open={open}
+      onOpenChange={onOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       // The link that opened it has done its work: a reload shouldn't open it again.
       onClosed={startOpen ? () => router.replace("/recurring") : undefined}
       onOpen={() => {
@@ -187,9 +200,9 @@ export default function RecurringDialog({
         <ToggleGroupItem value="IN">Money in</ToggleGroupItem>
         <ToggleGroupItem value="ENTRY">Journal entry</ToggleGroupItem>
       </ToggleGroup>
-      <TextField label="Name" value={f.name} onChange={set("name")} placeholder={entry ? "Month-end accrual" : "Workshop rent"} maxLength={200} error={tried ? wrong.name : null} hint="Each one it books is called this." />
+      <TextField required label="Name" value={f.name} onChange={set("name")} placeholder={entry ? "Month-end accrual" : "Workshop rent"} maxLength={200} error={tried ? wrong.name : null} hint="Each one it books is called this." />
       {!entry && (
-        <FormField label={f.kind === "OUT" ? "Paid from" : "Received into"} error={tried ? wrong.through : null} hint="A bank or card that isn't connected. A connected one sends its own payments.">
+        <FormField required label={f.kind === "OUT" ? "Paid from" : "Received into"} error={tried ? wrong.through : null} hint="A bank or card that isn't connected. A connected one sends its own payments.">
           {(a) => (
             <AccountCombobox {...a} accounts={funds} groups={FUNDS} value={f.through} onChange={set("through")} placeholder="Which account…" aria-label={f.kind === "OUT" ? "Paid from" : "Received into"} className="w-full" />
           )}
@@ -215,7 +228,7 @@ export default function RecurringDialog({
             </Select>
           )}
         </FormField>
-        <DateField label="First date" value={f.firstOn} onChange={set("firstOn")} />
+        <DateField required label="First date" value={f.firstOn} onChange={set("firstOn")} />
       </div>
       {monthEnds && <CheckField label="Always on the month's last day" hint={`Off, it stays on the ${firstOn.getUTCDate()}th.`} checked={f.monthEnd} onChange={set("monthEnd")} />}
       <CheckField label="It ends" checked={f.ends} onChange={set("ends")} />
@@ -244,7 +257,16 @@ const FUNDS = [
 function Rows({ rows, onChange, entry, accounts, wrong }: { rows: Row[]; onChange: (rows: Row[]) => void; entry: boolean; accounts: AccountOption[]; wrong: (r: Row) => string | null }) {
   const id = useId();
   const least = entry ? 2 : 1;
+  const list = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
   const patch = (key: string, p: Partial<Row>) => onChange(rows.map((r) => (r.key === key ? { ...r, ...p } : r)));
+  function remove(key: string, i: number) {
+    flushSync(() => onChange(rows.filter((x) => x.key !== key)));
+    // The pressed button is gone: focus the one now in its place, or the
+    // button that adds a line once none are left, not the top of the dialog (R-M60).
+    const left = list.current?.querySelectorAll<HTMLButtonElement>("[data-remove]") ?? [];
+    (left[Math.min(i, left.length - 1)] ?? addButton.current)?.focus();
+  }
   const amount = (r: Row, i: number, side: "debit" | "credit", label: string, error: string | null) => (
     <Input
       className="w-full text-right font-mono"
@@ -259,7 +281,7 @@ function Rows({ rows, onChange, entry, accounts, wrong }: { rows: Row[]; onChang
     />
   );
   return (
-    <div className="grid gap-2" role="group" aria-label={entry ? "Debits and credits" : "What it is for"}>
+    <div ref={list} className="grid gap-2" role="group" aria-label={entry ? "Debits and credits" : "What it is for"}>
       <span className="text-sm leading-snug font-medium" aria-hidden="true">
         {entry ? "Debits and credits" : "What it is for"}
       </span>
@@ -268,13 +290,23 @@ function Rows({ rows, onChange, entry, accounts, wrong }: { rows: Row[]; onChang
         return (
           <div key={r.key}>
             <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-              <AccountCombobox accounts={accounts} value={r.accountId} onChange={(accountId) => patch(r.key, { accountId })} aria-label={`Line ${i + 1} account`} className="w-full min-w-0 sm:flex-1" />
+              <AccountCombobox
+                accounts={accounts}
+                value={r.accountId}
+                onChange={(accountId) => patch(r.key, { accountId })}
+                aria-label={`Line ${i + 1} account`}
+                aria-required
+                // The amount beside it is marked instead once an account is picked.
+                aria-invalid={!!error && !r.accountId}
+                aria-describedby={error && !r.accountId ? `${id}-${r.key}` : undefined}
+                className="w-full min-w-0 sm:flex-1"
+              />
               <div className="flex min-w-0 flex-1 gap-2 sm:w-56 sm:flex-none">
                 {amount(r, i, "debit", entry ? "Debit" : "Amount", error)}
                 {entry && amount(r, i, "credit", "Credit", error)}
               </div>
               {rows.length > least && (
-                <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`Remove line ${i + 1}`} onClick={() => onChange(rows.filter((x) => x.key !== r.key))}>
+                <Button type="button" variant="ghost" size="icon-sm" data-remove className="text-muted-foreground" aria-label={`Remove line ${i + 1}`} onClick={() => remove(r.key, i)}>
                   <Trash2 />
                 </Button>
               )}
@@ -287,7 +319,7 @@ function Rows({ rows, onChange, entry, accounts, wrong }: { rows: Row[]; onChang
           </div>
         );
       })}
-      <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => onChange([...rows, row()])}>
+      <Button ref={addButton} type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => onChange([...rows, row()])}>
         <Plus />
         {entry ? "Add line" : "Split it"}
       </Button>

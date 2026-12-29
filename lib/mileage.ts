@@ -49,7 +49,7 @@ const TRIP_SELECT = {
   milesTenths: true,
   journalEntryId: true,
 } satisfies Prisma.MileageTripSelect;
-export type Trip = Prisma.MileageTripGetPayload<{ select: typeof TRIP_SELECT }>;
+type Trip = Prisma.MileageTripGetPayload<{ select: typeof TRIP_SELECT }>;
 
 const inYear = (year: number) => ({ gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) });
 
@@ -58,7 +58,7 @@ const inYear = (year: number) => ({ gte: new Date(Date.UTC(year, 0, 1)), lt: new
  * business on their own return, or a partnership, deducts them; a corporation
  * pays back whoever drove, and it is the paying back that it deducts.
  */
-export type MileageKind = "DEDUCTION" | "REIMBURSEMENT";
+type MileageKind = "DEDUCTION" | "REIMBURSEMENT";
 // Read by itself: workspaceSettings would decrypt every bank's token for it.
 const entityTypeOf = async (db: TenantDb) => (await db.workspaceSettings.findFirst({ select: { entityType: true } }))?.entityType ?? null;
 const ownerOf = (entityType: string | null): { type: EntityType | null; inCode: string; kind: MileageKind } => {
@@ -74,29 +74,39 @@ export async function saveTrip(
   db: WorkspaceDb,
   input: TripInput,
   id?: string,
-  now = new Date()
+  now = new Date(),
+  opts: { clientReference?: string } = {}
 ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-  const r = await saveTrips(db, [input], id, now);
+  const r = await saveTrips(db, [input], id, now, opts);
   return r.ok ? { ok: true, id: r.ids[0] } : r;
 }
 
 /**
  * Adds trips, all or none; or rewrites the one named. `skipSame` leaves out a
  * trip that is there already, the same in everything: an assistant's call that
- * is sent again because its answer was lost.
+ * is sent again because its answer was lost. `clientReference` is the form's
+ * own id for the one trip it adds: sent again, it answers with the trip the
+ * first try made. A person's two trips alike in a day are both real, so the
+ * form can't use `skipSame`.
  */
 export async function saveTrips(
   db: WorkspaceDb,
   inputs: TripInput[],
   id?: string,
   now = new Date(),
-  opts: { skipSame?: boolean } = {}
+  opts: { skipSame?: boolean; clientReference?: string } = {}
 ): Promise<{ ok: true; ids: string[] } | { ok: false; error: string }> {
   const parsed = z.array(TripInput).safeParse(inputs);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the trip." };
+  const clientReference = !id && inputs.length === 1 ? opts.clientReference : undefined;
   try {
     const ids = await db.$tx(async (tx) => {
-      if (opts.skipSame) await oneAtATime(tx);
+      // One at a time, so the second of two sent together finds the first's row.
+      if (opts.skipSame || clientReference) await oneAtATime(tx);
+      if (clientReference) {
+        const first = await tx.mileageTrip.findFirst({ where: { clientReference }, select: { id: true } });
+        if (first) return [first.id];
+      }
       const today = await companyToday(tx, now);
       const rows = parsed.data.map((t) => {
         const date = startOfDay(t.date);
@@ -111,7 +121,7 @@ export async function saveTrips(
       }
       const there = new Set(opts.skipSame ? (await tx.mileageTrip.findMany({ where: { date: { in: rows.map((t) => t.date) } }, select: TRIP_SELECT })).map(sameAs) : []);
       const ids: string[] = [];
-      for (const data of opts.skipSame ? rows.filter((t) => !there.has(sameAs(t)) && there.add(sameAs(t))) : rows) ids.push((await tx.mileageTrip.create({ data, select: { id: true } })).id);
+      for (const data of opts.skipSame ? rows.filter((t) => !there.has(sameAs(t)) && there.add(sameAs(t))) : rows) ids.push((await tx.mileageTrip.create({ data: { ...data, clientReference }, select: { id: true } })).id);
       return ids;
     });
     return { ok: true, ids };
@@ -220,7 +230,7 @@ export async function undoBooking(db: WorkspaceDb, entryId: string): Promise<Res
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
-export type MileageYear = {
+type MileageYear = {
   year: number;
   kind: MileageKind;
   /** The account an owner's own money goes to, where the miles are booked. */
@@ -299,6 +309,16 @@ export async function mileageDeduction(db: TenantDb, year: number): Promise<Mile
     bookings,
     otherVehicleCents: Number(vehicle._sum.debitCents ?? 0) - Number(vehicle._sum.creditCents ?? 0),
   };
+}
+
+/**
+ * The year's mileage that isn't in the books: `notBookedCents` of
+ * mileageDeduction, for a figure that needs that alone and none of the rest it
+ * reads.
+ */
+export async function mileageNotBooked(db: TenantDb, year: number): Promise<number> {
+  const free = await db.mileageTrip.findMany({ where: { date: inYear(year), journalEntryId: null }, select: { date: true, milesTenths: true } });
+  return free.reduce((s, t) => s + (tripCents(t) ?? 0), 0);
 }
 
 /** The years there are trips in, newest first, with this one. */

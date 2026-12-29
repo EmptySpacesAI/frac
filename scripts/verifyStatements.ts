@@ -6,6 +6,7 @@
 //
 // The dates and the migration are pure and run in CI's `check`; the rest needs a
 // local database (CI's db-check has one). The workspace is deleted afterwards.
+import { local } from "./kit";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -36,7 +37,6 @@ async function pure() {
   check("both tables have their policy, and the lock wait is bounded", (sql.match(/ENABLE ROW LEVEL SECURITY/g) ?? []).length === 2 && (sql.match(/CREATE POLICY/g) ?? []).length === 2 && /SET lock_timeout/.test(sql));
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-statements-verify";
 const OWNER = "zz-statements-verify@example.invalid";
 
@@ -46,7 +46,8 @@ async function withDatabase() {
     return;
   }
   const { assertLocalDatabase } = await import("./localOnly");
-  await assertLocalDatabase("verify:statements");
+  // DATABASE_URL too: the years-of-rows check below runs ANALYZE as the owner.
+  await assertLocalDatabase("verify:statements", ["APP_DATABASE_URL", "DATABASE_URL"]);
   const { systemDb, workspaceDb } = await import("@/lib/db");
   const { createWorkspace, deleteWorkspace } = await import("@/lib/workspaces");
   const st = await import("@/lib/statements");

@@ -7,6 +7,7 @@
 // in CI's `check`. Creating a company of a kind, changing what one is and
 // editing a tax line need a local database (CI's db-check has one). Workspaces
 // are deleted afterwards.
+import { local, unbalancedEntries } from "./kit";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -132,7 +133,6 @@ function pure() {
 
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-company-verify";
 const OWNER = "zz-company-verify@example.invalid";
 
@@ -239,8 +239,8 @@ async function withDatabase() {
     check("the company is the new kind from here on", s2.entityType === "S_CORP" && s2.industry === "RETAIL");
     const again = await setCompanyProfile(db, { entityType: "S_CORP", industry: "RETAIL" });
     check("saying the same again changes nothing", again.added === 0 && again.renamed === 0, JSON.stringify(again));
-    const sums = await db.journalLine.aggregate({ _sum: { debitCents: true, creditCents: true } });
-    check("the books still balance", sums._sum.debitCents === sums._sum.creditCents);
+    const uneven = await unbalancedEntries(db);
+    check("the books still balance, entry by entry", uneven.length === 0, uneven.join(", "));
 
     console.log("\n— database: an owner's pay, filed by hand —");
     // An S corporation now: a transfer to the owner is a distribution, and her salary outside payroll is filed to 5210 by hand.

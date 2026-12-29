@@ -21,13 +21,14 @@
 // Workspaces are deleted afterwards.
 //
 // Run it after touching lib/ramp.ts or lib/syncRamp.ts.
+import { local } from "./kit";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { makeCategorizer } from "@/lib/categorize";
 import { directionOf, moneyWentOut } from "@/lib/feedSigns";
 import { pickBankLine } from "@/lib/accounts";
-import { nextStart } from "@/lib/ramp";
+import { nextStart, ramp } from "@/lib/ramp";
 import {
   bankLabel,
   paymentDescription,
@@ -124,11 +125,25 @@ async function pure() {
   console.log("\n— paging —");
   check("the cursor is read out of page.next, whatever its host", nextStart("https://demo-api.ramp.com/developer/v1/transactions?page_size=100&start=abc-123") === "abc-123");
   check("no next page ends the walk", nextStart(null) === null && nextStart("https://api.ramp.com/developer/v1/transactions?page_size=100") === null);
+  {
+    // Ramp says there is a next page, in a form this client can't follow.
+    const realFetch = globalThis.fetch;
+    let asked = 0;
+    globalThis.fetch = (async () => {
+      asked++;
+      return Response.json({ data: [], page: { next: "https://api.ramp.com/developer/v1/transactions?page_size=100&cursor=opaque" } });
+    }) as typeof fetch;
+    try {
+      const walked = await ramp.listTransactions("tok");
+      check("a next page with no cursor to read is truncated, so the sync holds its cursor rather than skip the rest", walked.truncated && asked === 1, JSON.stringify({ truncated: walked.truncated, asked }));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
 }
 
 // ── With a local database ────────────────────────────────────────────────────
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUG = "zz-ramp-verify";
 const OWNER = "zz-ramp-verify@example.invalid";
 

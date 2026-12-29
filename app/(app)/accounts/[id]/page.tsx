@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { fiscalStartMonth } from "@/lib/settings";
+import { fiscalStartMonth, mercuryIsLive } from "@/lib/settings";
 import { redirect } from "next/navigation";
 import { ArrowLeftRight, BookOpen, SearchX } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
@@ -10,7 +10,6 @@ import { requireWorkspace } from "@/lib/auth/workspace";
 import { formatUSD } from "@/lib/money";
 import Money from "@/components/Money";
 import { ACCOUNT_TYPE_LABEL, accountOption, bankOfAccount, isCashAccount, MERCURY_CHECKING_CODE } from "@/lib/accounts";
-import { mercuryIsLive } from "@/lib/settings";
 import OpeningBalanceButton from "../OpeningBalanceButton";
 import ImportStatementButton from "../ImportStatementButton";
 import { accountLedger } from "@/lib/reports";
@@ -26,6 +25,7 @@ import Search from "../../transactions/Search";
 import { pageParam, single } from "@/lib/searchParams";
 import { companyNow } from "@/lib/companyClock";
 import { idleFeedAccountIds } from "@/lib/setup";
+import { mayEdit } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
 
@@ -53,10 +53,14 @@ const PAGE_SIZE = 100;
 // this for every account at once; the figures are lib/reports.ts →
 // accountLedger, which get_account_ledger renders for the MCP too.
 export default async function AccountLedgerPage({ params, searchParams }: { params: Params; searchParams: SP }) {
-  const { db } = await requireWorkspace();
+  const { db, role } = await requireWorkspace();
+  // A viewer, the demo's visitor included, reads the ledger: no statement to match or import.
+  const canEdit = mayEdit(role);
   const { id } = await params;
   const sp = single(await searchParams);
-  const q = sp.q?.trim() || undefined;
+  // Without NUL bytes: Postgres refuses one in text, and a pasted ?q=%00 was
+  // the error page rather than no results.
+  const q = sp.q?.replace(/\0/g, "").trim() || undefined;
   const page = pageParam(sp.page);
 
   // Archived accounts still have a history — the general ledger lists them —
@@ -113,7 +117,7 @@ export default async function AccountLedgerPage({ params, searchParams }: { para
         actions={
           <>
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
-            {type === "ASSET" && isCashAccount(account) && account.currency === "USD" && !account.isArchived && (
+            {canEdit && type === "ASSET" && isCashAccount(account) && account.currency === "USD" && !account.isArchived && (
               <OpeningBalanceButton
                 accountId={account.id}
                 accountName={account.name}
@@ -121,7 +125,8 @@ export default async function AccountLedgerPage({ params, searchParams }: { para
               />
             )}
             {/* A bank with no feed (SVB, Chase…): its statement file (S28). */}
-            {type === "ASSET" &&
+            {canEdit &&
+              type === "ASSET" &&
               isCashAccount(account) &&
               account.currency === "USD" &&
               !account.isArchived &&
@@ -190,9 +195,8 @@ export default async function AccountLedgerPage({ params, searchParams }: { para
                   <TableCell className="pl-4 align-top">{formatDate(l.date)}</TableCell>
                   <TableCell className="align-top whitespace-normal">
                     <div>{l.memo ?? "—"}</div>
-                    <div className="max-w-64 truncate text-xs text-muted-foreground" title={l.contra.map((c) => c.name).join(", ")}>
-                      {l.contra.map((c) => c.name).join(", ")}
-                    </div>
+                    {/* Wrapped, not cut short: a title is only there for a mouse. */}
+                    <div className="max-w-64 text-xs wrap-break-word text-muted-foreground">{l.contra.map((c) => c.name).join(", ")}</div>
                   </TableCell>
                   <TableCell className="text-right align-top font-mono">
                     {l.debitCents > 0 ? formatUSD(l.debitCents) : ""}

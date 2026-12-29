@@ -13,7 +13,8 @@ import { bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
 import { RAMP_SOURCES } from "@/lib/feedSigns";
 import { bankDay } from "@/lib/period";
 import { companyTimeZone, updateWorkspaceSettings } from "@/lib/settings";
-import { existingExternalIds, loadAccountsAndCategorizer, type AccountRow, type SyncOptions } from "@/lib/sync";
+import { credentialChanged, existingExternalIds, loadAccountsAndCategorizer, type AccountRow, type SyncOptions } from "@/lib/sync";
+import { PAST_PULL_CAP } from "@/lib/http";
 import { RAMP_CARD_CODE, RAMP_CLEARING_CODE } from "@/lib/accounts";
 import { deleteEntry } from "@/lib/journalEdits";
 import { ensureDefaultAccountCodes } from "@/lib/workspaces";
@@ -53,7 +54,7 @@ export type RampSyncResult = {
   fetchedThrough: Date | null;
 };
 
-export type RampCredentials = { clientId: string; clientSecret: string; entityId?: string | null };
+type RampCredentials = { clientId: string; clientSecret: string; entityId?: string | null };
 
 /** What is stored as a Ramp row's rawPayload: which feed it came from, so a rebuild can replay it. */
 export type RampPayload =
@@ -372,7 +373,7 @@ export async function syncRamp(db: WorkspaceDb, creds: RampCredentials, opts: Sy
     res.errors.push(...r.value.rejected.map((x) => `${label} ${x}`));
     if (r.value.truncated) {
       res.fetchedThrough = null;
-      res.errors.push(`${label}: more than the pull cap; older rows were not fetched — sync again to continue.`);
+      res.errors.push(`${label}: ${PAST_PULL_CAP}`);
     }
     return r.value.items;
   }
@@ -431,6 +432,9 @@ export async function syncRamp(db: WorkspaceDb, creds: RampCredentials, opts: Sy
       res.errors.push(`${p.kind} ${id}: ${msg(e)}`);
     }
   }
+  // Before anything of this pull changes the books: the rows, and the failed
+  // payments taken out below.
+  if (await credentialChanged(opts, res, "Ramp credentials")) return res;
   const wrote = await bookFeedTransactions(db, bookings);
   res.created += wrote.created;
   // A row that may book next time (a busy database) holds the cursor (S11).

@@ -3,8 +3,8 @@ import { formatUSD } from "@/lib/money";
 import { toInputDate } from "@/lib/period";
 
 // Who changed the books, and how (sweep S87): a person in the app, or an
-// assistant over MCP, or a program over the REST API, with that person's token. Written after a change has
-// committed, so it never blocks one: a failure to record is logged, not
+// assistant over MCP, or a program over the REST API, with that person's
+// token. Written after a change has committed, so it never blocks one: a failure to record is logged, not
 // thrown. Read on the Activity page and by list_activity.
 
 export type Actor = {
@@ -51,16 +51,25 @@ export function webActor(ctx: { userId: string; session: { email: string; name?:
   return { userId: ctx.userId, who: ctx.session.name?.trim() || ctx.session.email, via: "web" };
 }
 
-/** A change made in the app, recorded as that person's. */
-export function noteWeb(
+/**
+ * A change made in the app, recorded as that person's. `detail` may be a
+ * function that reads its words from the books: it runs inside the same catch
+ * as the write, so a read that fails after the change committed costs the
+ * Activity row and not the action's result.
+ */
+export async function noteWeb(
   ctx: { db: TenantDb; userId: string; session: { email: string; name?: string | null } },
   action: string,
-  detail: string
+  detail: string | (() => Promise<string>)
 ): Promise<void> {
-  return recordActivity(ctx.db, webActor(ctx), action, detail);
+  try {
+    await writeActivity(ctx.db, webActor(ctx), action, typeof detail === "string" ? detail : await detail());
+  } catch (e) {
+    console.error("[activity] not recorded:", action, e);
+  }
 }
 
-export type ActivityRow = {
+type ActivityRow = {
   id: string;
   at: Date;
   who: string;

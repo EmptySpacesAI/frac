@@ -14,6 +14,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { FieldError } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { runAction } from "@/lib/runAction";
 import type { AccountType } from "@/lib/types";
@@ -42,10 +43,20 @@ export default function ReclassifyButton({
 }) {
   const [open, setOpen] = useState(false);
   const [to, setTo] = useState("");
+  // Set once Reclassify was pressed with no account picked: the picker then says so.
+  const [tried, setTried] = useState(false);
   const [pending, start] = useTransition();
+  const pickerId = `reclassify-${lineId}`;
 
   function submit() {
-    if (!to || pending) return;
+    if (pending) return;
+    // Not a disabled button that never says why: the gap is named under the
+    // picker, which takes focus.
+    if (!to) {
+      setTried(true);
+      document.getElementById(pickerId)?.focus();
+      return;
+    }
     start(async () => {
       const r = await runAction(() => reclassify({ lineId, accountId: to }));
       if (!r.ok) return;
@@ -62,6 +73,7 @@ export default function ReclassifyButton({
         // Each open starts empty: the last pick, already made, read as if
         // it were still to do (R-L72).
         if (o) setTo("");
+        if (o) setTried(false);
         setOpen(o);
       }}
     >
@@ -80,22 +92,28 @@ export default function ReclassifyButton({
           </DialogDescription>
         </DialogHeader>
         <AccountCombobox
+          id={pickerId}
           accounts={options.filter((o) => o.id !== current.id)}
           value={to}
           onChange={setTo}
           showCode={false}
           placeholder="Move it to…"
           aria-label="Move it to"
+          aria-required
+          aria-invalid={tried && !to}
+          aria-describedby={tried && !to ? `${pickerId}-error` : undefined}
           className="w-full"
         />
+        {tried && !to && <FieldError id={`${pickerId}-error`}>Pick the account to move it to.</FieldError>}
         <DialogFooter>
           <Button variant="outline" onClick={() => !pending && setOpen(false)} aria-disabled={pending}>
             Cancel
           </Button>
-          {/* Not disabled while it runs, so focus stays put if it's refused (R-M60). */}
-          <Button onClick={submit} disabled={!to} aria-disabled={pending}>
+          {/* Never disabled: while it runs focus stays put if it's refused
+              (R-M60), and pressed early it says what's missing. */}
+          <Button onClick={submit} aria-disabled={pending}>
             {pending && <Spinner />}
-            Reclassify
+            {pending ? "Reclassifying…" : "Reclassify"}
           </Button>
         </DialogFooter>
       </DialogContent>

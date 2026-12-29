@@ -4,7 +4,7 @@ import { companyToday } from "@/lib/companyClock";
 import { formatMoney } from "@/lib/currency";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { addMonths } from "@/lib/loanMath";
-import { formatDate, startOfDay } from "@/lib/period";
+import { addDays, formatDate, startOfDay } from "@/lib/period";
 import { Refused, fail, type Result } from "@/lib/result";
 
 // Reconciling an account against the statement its bank sent: a person ticks
@@ -47,7 +47,6 @@ function monthOn(d: Date, months: number): Date {
   const endsMonth = addDays(d, 1).getUTCDate() === 1;
   return endsMonth ? new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months + 1, 0)) : addMonths(d, months);
 }
-const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
 
 /** When the next statement likely ends: a month after the last, or the last month that is over. */
 export function nextStatementEnd(last: Date | null, today: Date): Date {
@@ -64,7 +63,7 @@ export const dayBeforeStatement = (end: Date): Date => monthOn(end, -1);
 
 // ── What is on an account ───────────────────────────────────────────────────
 
-export type StatementItem = {
+type StatementItem = {
   key: string;
   date: Date;
   description: string;
@@ -115,10 +114,16 @@ function itemsSql(a: StatementAccount): Prisma.Sql {
     )`;
 }
 
-/** Everything on the account that a statement could have, oldest first. */
-async function itemsOn(db: TenantDb, a: StatementAccount): Promise<StatementItem[]> {
+/**
+ * Everything on the account that a statement could have, oldest first; with
+ * `through`, only what is dated on or before that day, left out by the
+ * database rather than read and dropped here.
+ */
+async function itemsOn(db: TenantDb, a: StatementAccount, through?: Date): Promise<StatementItem[]> {
   const rows = await db.$queryRaw<Array<Omit<StatementItem, "amountCents"> & { amountCents: bigint }>>`
-    WITH ${itemsSql(a)} SELECT * FROM item ORDER BY "date", "key"`;
+    WITH ${itemsSql(a)} SELECT * FROM item
+    ${through ? Prisma.sql`WHERE "date" < ${dayAfter(through)}` : Prisma.empty}
+    ORDER BY "date", "key"`;
   return rows.map((r) => ({ ...r, amountCents: Number(r.amountCents) }));
 }
 
@@ -132,6 +137,13 @@ type Tick = { key: string; description: string; date: Date; amountCents: number;
 async function ticksOn(db: TenantDb, a: StatementAccount): Promise<Map<string, Tick>> {
   const recs = await db.statementReconciliation.findMany({ where: { accountId: a.id }, select: { id: true, endDate: true, finishedAt: true } });
   const lines = await db.statementLine.findMany({ where: { accountId: a.id }, orderBy: [{ date: "asc" }, { itemKey: "asc" }] });
+  return ticksOf(recs, lines);
+}
+
+type TickLine = { reconciliationId: string; itemKey: string; description: string; date: Date; amountCents: number };
+
+/** An account's ticks by item, from its statements and their lines. */
+function ticksOf(recs: Array<{ id: string; endDate: Date; finishedAt: Date | null }>, lines: TickLine[]): Map<string, Tick> {
   const byId = new Map(recs.map((r) => [r.id, { endDate: r.endDate, finished: r.finishedAt !== null }]));
   return new Map(
     lines.flatMap((l) => {
@@ -147,7 +159,7 @@ function leftThrough(items: StatementItem[], ticks: Map<string, Tick>, endDate: 
   return items.filter((i) => i.date < end && !ticks.get(i.key)?.statement.finished).map((i) => ({ ...i, ticked: ticks.has(i.key) }));
 }
 
-const openItems = async (db: TenantDb, a: StatementAccount, endDate: Date) => leftThrough(await itemsOn(db, a), await ticksOn(db, a), endDate);
+const openItems = async (db: TenantDb, a: StatementAccount, endDate: Date) => leftThrough(await itemsOn(db, a, endDate), await ticksOn(db, a), endDate);
 
 /** The account's items through a day that no finished statement has, oldest first. */
 export const unreconciledItems = openItems;
@@ -177,7 +189,7 @@ function changedSince(items: StatementItem[], ticks: Map<string, Tick>): Changed
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
-export type FinishedStatement = { id: string; endDate: Date; openingCents: number; endingCents: number; finishedAt: Date; items: number };
+type FinishedStatement = { id: string; endDate: Date; openingCents: number; endingCents: number; finishedAt: Date; items: number };
 
 export type StatementStanding = {
   account: StatementAccount;
@@ -199,6 +211,18 @@ export async function statementStandings(db: TenantDb): Promise<StatementStandin
     }),
     db.statementReconciliation.findMany({ orderBy: { endDate: "desc" }, include: { _count: { select: { lines: true } } } }),
   ]);
+  // Every reconciled account's ticks in one read, not two per account: the
+  // statements are in hand already. The items stay a query each, one after
+  // another: each is the account's whole history, and together they would
+  // take a connection apiece from a pool of ten.
+  const reconciled = [...new Set(recs.filter((r) => r.finishedAt).map((r) => r.accountId))];
+  const lines = reconciled.length
+    ? await db.statementLine.findMany({
+        where: { accountId: { in: reconciled } },
+        orderBy: [{ date: "asc" }, { itemKey: "asc" }],
+        select: { accountId: true, reconciliationId: true, itemKey: true, description: true, date: true, amountCents: true },
+      })
+    : [];
   const out: StatementStanding[] = [];
   for (const row of accounts) {
     const account = asStatementAccount(row);
@@ -213,13 +237,13 @@ export async function statementStandings(db: TenantDb): Promise<StatementStandin
       account,
       open: open ? { id: open.id, endDate: open.endDate, endingCents: open.endingCents } : null,
       finished,
-      changed: finished.length > 0 ? changedSince(await itemsOn(db, account), await ticksOn(db, account)) : [],
+      changed: finished.length > 0 ? changedSince(await itemsOn(db, account), ticksOf(mine, lines.filter((l) => l.accountId === account.id))) : [],
     });
   }
   return out;
 }
 
-export type StatementWork = {
+type StatementWork = {
   id: string;
   account: StatementAccount;
   endDate: Date;
@@ -359,7 +383,7 @@ export async function editStatement(db: WorkspaceDb, id: string, input: { endDat
 /** More than a page has. */
 export const MAX_TICKS_AT_ONCE = 2000;
 
-export type Ticks = {
+type Ticks = {
   on?: string[];
   off?: string[];
   /** Everything dated on or before this day, but for what `except` lists. */
@@ -369,7 +393,8 @@ export type Ticks = {
 
 /**
  * Ticks items as on the statement, or takes the tick off. What is not (or no
- * longer) there to tick is passed over: the page shows what stuck. `only`
+ * longer) there to tick is passed over without a word: a single tick doesn't
+ * redraw the page, so what stuck shows the next time it loads. `only`
  * first takes every tick off, so the list given is all there is.
  */
 export async function tickItems(db: WorkspaceDb, id: string, t: Ticks & { only?: boolean }): Promise<Result> {

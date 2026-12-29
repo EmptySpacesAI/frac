@@ -107,7 +107,7 @@ export default function LabelActions({ id, kind, name, isArchived }: { id: strin
               </Button>
               <Button type="submit">
                 {pending && <Spinner />}
-                Rename
+                {pending ? "Renaming…" : "Rename"}
               </Button>
             </DialogFooter>
           </form>

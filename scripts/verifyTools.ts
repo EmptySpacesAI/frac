@@ -6,6 +6,7 @@
 // Every file here is made up: the layouts are the tools' own, the people and
 // amounts are not. Reading is pure and runs in CI's `check`; the import needs
 // a local database (CI's db-check has one). Workspaces are deleted afterwards.
+import { local } from "./kit";
 import { parseCsv } from "@/lib/csvImport";
 import { guessColumns, guessStatus, guessTreatment, toolOf, TOOLS, type ToolDef } from "@/lib/tools/formats";
 import { readPayrollFile } from "@/lib/tools/payroll";
@@ -256,7 +257,7 @@ function knownExports() {
   }
   check("every known export has a file here", Object.keys(PRESETS).sort().join() === KNOWN.map((c) => c.id).sort().join());
   const square = KNOWN.find((c) => c.id === "square")!.file;
-  check("a known export with a row that doesn't add up is refused", read("square", square.replace("$22.89", "$22.98")).problems.some((p) => /row 1 .*\$22\.89, the file says \$22\.98/.test(p)));
+  check("a known export with a row that doesn't add up is refused", read("square", square.replace("$22.89", "$22.98")).problems.some((p) => /row 2 .*\$22\.89, the file says \$22\.98/.test(p)));
   const wrong = readSalesFile(tool("stripe"), parseCsv(square));
   check("one tool's export under another's name is sent back", !wrong.ok && /Square's export, not Stripe's/.test(wrong.error));
   check("Amazon's euro file is refused by its own preamble", !readSalesFile(tool("amazon"), parseCsv(KNOWN.find((c) => c.id === "amazon")!.file.replace("amounts in USD", "amounts in EUR"))).ok);
@@ -271,7 +272,7 @@ function knownExports() {
   const refundOf = (x: ToolFile) => x.entries.find((e) => e.amounts.returns)!;
   check("a second refund on one payment is that refund changed, not another beside it", refundOf(second).rowKey === refundOf(toast).rowKey && refundOf(second).reference !== refundOf(toast).reference);
   for (const [what, bad] of [["amount", "7/5/26 9:00 AM,€10.00,2.00"], ["tip", "7/5/26 9:00 AM,10.00,two"], ["date", "soon,10.00,2.00"]]) {
-    check(`a Toast refund whose ${what} can't be read is named, not left out`, read("toast", fixture("toast").replace("7/5/26 9:00 AM,10.00,2.00", bad)).problems.some((p) => /can't be read: row 3/.test(p)));
+    check(`a Toast refund whose ${what} can't be read is named, not left out`, read("toast", fixture("toast").replace("7/5/26 9:00 AM,10.00,2.00", bad)).problems.some((p) => /can't be read: row 4/.test(p)));
   }
   check("a Toast file with no Total to check against still reads", read("toast", fixture("toast").replace("Gratuity,Total,", "Gratuity,Sum,")).problems.length === 0);
   const sent = read("paypal", fixture("paypal").replace('"-1,050.00","0.00","-1,050.00"', '"-1,050.00","-1.75","-1,051.75"'));
@@ -291,7 +292,7 @@ function pure() {
   const money: Array<[string, number | null]> = [
     ["$1,234.56", 123456], ["- $50.00", -5000], ["+ $25.00", 2500], ["$-1.00", -100], ["-$0.04", -4], ["(12.00)", -1200], ["($12.00)", -1200], ["\u22123.50", -350],
     ["--", 0], ["", 0], [".5", 50], ["2.2999999999999998", 230], ["5.0000000000000001E-2", 5], ["USD 4.00", 400],
-    ["1.234", null], ["12,50", null], ["€5.00", null], ["£5.00", null], ["abc", null], ["--5", null], ["1E9", null],
+    ["1.234", null], ["12,50", null], ["€5.00", null], ["£5.00", null], ["abc", null], ["--5", null], ["1E9", null], ["(-5.00)", null], ["($-5.00)", null], ["-(5.00)", null],
   ];
   const off = money.filter(([raw, want]) => toolCents(raw) !== want);
   check("US money in every way the tools write it, and nothing else", off.length === 0, off.map(([r]) => [r, toolCents(r)]));
@@ -349,14 +350,18 @@ function pure() {
 
   console.log("\n— refusals —");
   const ranOn = read("housecall", csv("Date,Customer,Amount", "2026-07-01,Ada,10.00", '2026-07-02,"27in Monitor,20.00', "2026-07-03,Cleo,30.00", "2026-07-04,Dov,40.00"));
-  check("a quote never closed is named, not its rows lost", ranOn.problems.some((p) => /row 2 .*line up/.test(p) || /line up.*row 2/.test(p)), ranOn.problems);
+  check("a quote never closed is named, not its rows lost", ranOn.problems.some((p) => /row 3 .*line up/.test(p) || /line up.*row 3/.test(p)), ranOn.problems);
+  // Blank rows kept, as the import keeps them (lib/tools/write.ts → toolRows).
+  const spacedFile = readSalesFile(tool("housecall"), parseCsv("Exported from the tool\r\n\r\n" + csv("Date,Customer,Amount", "2026-07-01,Ada,10.00", "", "someday,Ben,5.00"), Infinity, Infinity, true));
+  const spaced = { problems: spacedFile.ok ? spacedFile.problems : [spacedFile.error] };
+  check("a row is named by where it is in the file, the lines above the headings and blank rows counted", spaced.problems.some((p) => /row 6/.test(p)) && !spaced.problems.some((p) => /row [1-5]\b/.test(p)), spaced.problems);
   check("…and so is a comma that moved the cells along", read("housecall", csv("Date,Customer,Amount", "2026-07-01,Smith,120,5.00")).problems.some((p) => /line up/.test(p)));
   check("…even when a spreadsheet gave it a heading with no name", read("housecall", csv("Date,Customer,Amount,", "2026-07-01,Smith,120,5.00")).problems.some((p) => /line up/.test(p)));
   check("a number that only looks like a rounded one is an ID", read("housecall", csv("Date,Transaction ID,Amount", "2026-07-01,4e81207,10.00")).problems.length === 0);
   const short = read("housecall", PAYMENTS.replace("219.15", "218.15"));
-  check("a row that doesn't add up to the file's net stops the import and is named", short.problems.length === 1 && /A row doesn't add up/.test(short.problems[0]) && /row 1 \(2026-07-01, 1001\) comes to \$219\.15, the file says \$218\.15/.test(short.problems[0]), short.problems);
+  check("a row that doesn't add up to the file's net stops the import and is named", short.problems.length === 1 && /A row doesn't add up/.test(short.problems[0]) && /row 2 \(2026-07-01, 1001\) comes to \$219\.15, the file says \$218\.15/.test(short.problems[0]), short.problems);
   const euro = read("housecall", csv("Date,Amount,Currency", "2026-07-01,10.00,USD", "2026-07-02,12.00,EUR"));
-  check("a row in another currency stops it and is named", euro.problems.some((p) => /row 2 \(2026-07-02\): EUR/.test(p)), euro.problems);
+  check("a row in another currency stops it and is named", euro.problems.some((p) => /row 3 \(2026-07-02\): EUR/.test(p)), euro.problems);
   check("…but not one that is left out anyway", read("housecall", csv("Date,Type,Amount,Currency", "2026-07-01,Payment,10.00,USD", "2026-07-02,Payout,-12.00,EUR")).problems.length === 0);
   const ask = read("housecall", csv("Date,Type,Amount", "2026-07-01,Zephyr,10.00"));
   check("a type nobody knows is asked about", ask.types[0].is === null && ask.problems.some((p) => /“Zephyr”/.test(p)), ask.problems);
@@ -420,19 +425,19 @@ function payroll() {
   const works = read("adp", csv("Company,Employee,Check Date,Gross Pay,Taxes,Net Pay", ...["A. Park", "B. Ortiz", "C. Lee"].map((n) => `Total Fitness LLC,${n},07/03/2026,1000.00,200.00,800.00`)));
   check("people paid alike at a company called Total are people", totals(works).wages === 300000 && works.leftOut.length === 0, [totals(works), works.leftOut]);
   const dated = read("adp", csv("Employee,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,1000.00,200.00,800.00", "B. Ortiz,07/02/2026,500.00,100.00,400.00", ",07/31/2026,1500.00,300.00,1200.00"));
-  check("a nameless row with a date of its own and the figures of a total is asked about", dated.problems.some((p) => /row 3/.test(p) && /no employee/.test(p)), dated.problems);
+  check("a nameless row with a date of its own and the figures of a total is asked about", dated.problems.some((p) => /row 4/.test(p) && /no employee/.test(p)), dated.problems);
   const beside = read("adp", csv("Department,Employee,Check Date,Gross Pay,Taxes,Net Pay", "100,A. Park,07/02/2026,1000.00,200.00,800.00", "Totals for Department 100,1 employee,,1000.00,200.00,800.00", "Acme LLC,Total Counter Staff,,1000.00,200.00,800.00"));
   check("a total beside a head count or a company is a total", totals(beside).wages === 100000 && beside.leftOut[0]?.rows === 2, [totals(beside), beside.leftOut]);
   const unpicked = read("adp", csv("Team Member,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,1000.00,200.00,800.00", "Total Counter Staff,,1000.00,200.00,800.00"));
   check("…and with no Employee column picked", totals(unpicked).wages === 100000, [totals(unpicked), unpicked.problems]);
   const twoAndOne = read("adp", csv("Team Member,Check Date,Gross Pay,Taxes,Net Pay", "A. Park,07/02/2026,500.00,100.00,400.00", "B. Ortiz,07/02/2026,500.00,100.00,400.00", "C. Lee,07/02/2026,1000.00,200.00,800.00"));
-  check("with no Employee column, somebody paid what two others are together is asked about, not left out", twoAndOne.problems.some((p) => /row 3/.test(p) && /no employee/.test(p)) && twoAndOne.leftOut.length === 0, [twoAndOne.problems, twoAndOne.leftOut]);
+  check("with no Employee column, somebody paid what two others are together is asked about, not left out", twoAndOne.problems.some((p) => /row 4/.test(p) && /no employee/.test(p)) && twoAndOne.leftOut.length === 0, [twoAndOne.problems, twoAndOne.leftOut]);
   const sections = Array.from({ length: 400 }, (_, i) => [["Last Name", ...Array.from({ length: 300 }, (_, j) => `h${i}x${j}`)], ["x"]]).flat();
   check("a journal with new headings in every section isn't laid out into millions of cells", payrollJournalTable([["Employee Earnings"], ...sections])!.every((r) => r.length <= 300));
   const silent = read("adp", `${REGISTER.replace("Grand Total", "")}`);
   check("a total that doesn't say so is told by its figures, and listed", silent.problems.length === 0 && same(totals(silent), totals(r)) && silent.leftOut[0]?.rows === 2, [silent.problems, silent.leftOut]);
   const rewards = read("adp", csv("Department,Employee,Check Date,Gross Pay,Net Pay", "Total Rewards,A. Park,07/02/2026,100.00,100.00", "Total Rewards,B. Ortiz,07/02/2026,90.00,90.00", "Ops,,07/02/2026,55.00,55.00"));
-  check("a department called Total Rewards has people in it, and a row with no name is named", totals(rewards).wages === 19000 && rewards.problems.length === 1 && /row 3/.test(rewards.problems[0]), [rewards.problems, totals(rewards)]);
+  check("a department called Total Rewards has people in it, and a row with no name is named", totals(rewards).wages === 19000 && rewards.problems.length === 1 && /row 4/.test(rewards.problems[0]), [rewards.problems, totals(rewards)]);
   const voided = read("adp", csv("Employee,Check Date,Gross Pay,Taxes,Net Pay,Employer Taxes,Total Cost", "A. Park,07/02/2026,500.00,100.00,400.00,38.25,538.25", "A. Park,07/16/2026,-500.00,-100.00,-400.00,-38.25,-538.25"));
   check("a check voided later takes its own taxes back too", voided.problems.length === 0 && Object.keys(totals(voided)).length === 0 && voided.entries.length === 2, [voided.problems, totals(voided)]);
   check("read by another date column, it is known for another reading", read("adp", REGISTER.replace("Check Date", "Pay Date")).entries[0].reference.split(":")[2] !== r.entries[0].reference.split(":")[2]);
@@ -446,7 +451,6 @@ function payroll() {
 
 const SLUG = "zz-verify-tools";
 const OWNER = "zz-verify-tools@example.com";
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 
 async function withDatabase() {
   if (!local()) {
@@ -491,7 +495,7 @@ async function withDatabase() {
     check("a tab-separated file with commas in it is read by its tabs", toolRows(hcp, input("Date\tCustomer\tAmount\nJul 1, 2026\tDoe, Jane\t1,200.00\n", "sales.tsv"))[1].join("|") === "Jul 1, 2026|Doe, Jane|1,200.00");
 
     const gappy = toolRows(hcp, input(["Date\tAmount", ...Array.from({ length: 15_000 }, (_, i) => `2026-07-01\t${i + 1}.00\n`)].join("\n"), "sales.tsv"));
-    check("blank lines in a tab-separated file don't push its last rows off", gappy.length === 15_001, gappy.length);
+    check("blank lines in a tab-separated file don't push its last rows off", gappy.filter((r) => r.length > 0).length === 15_001 && gappy[gappy.length - 1].join("|") === "2026-07-01|15000.00", gappy.length);
 
     const register = (rows: string[][], name = "register.xlsx") => ({ name, bytes: xlsx(rows) });
     const heads = ["Employee", "Pay Date", "Gross Pay", "Taxes", "Net Pay", "Employer Contributions"];
@@ -543,6 +547,10 @@ async function withDatabase() {
     const asPaid = await importToolFile(ddb, hcp, input(paidOn("07/12/2026")), true);
     const redated = await importToolFile(ddb, hcp, input(paidOn("07/14/2026")), true);
     check("an invoice whose paid date was corrected is refused, not booked on both days, and the day to remove is the old one", asPaid.ok && asPaid.entries === 3 && !redated.ok && /\(2026-07-14\)/.test(redated.error) && /from 2026-07-12 to 2026-07-12/.test(redated.error) && (await ddb.journalEntry.count()) === 3, redated);
+    // The file is the corrected row alone: the day it was booked on is outside the file's own days.
+    const alone = csv(PAYMENTS.split("\r\n")[0], "08/03/2026,2002,Flo Diaz,Credit Card,Paid,90.00,0.00,7.20,0.00,-3.00,94.20");
+    const redatedAlone = await importToolFile(ddb, hcp, input(alone), true);
+    check("…and so is one moved into a month exported on its own, where the old day is not among the file's", !redatedAlone.ok && /from 2026-07-12 to 2026-07-12/.test(redatedAlone.error) && (await ddb.journalEntry.count()) === 3, redatedAlone);
     const kept = await createManualEntry(ddb, { date: day("2026-07-12"), memo: "By hand", clientReference: "tool:housecall:mine", lines: [] });
     check("a reference like an import's can't be given to an entry by hand: removing the import would delete it", !kept.ok && /reserved/.test(kept.error), kept);
 

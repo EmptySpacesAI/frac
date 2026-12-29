@@ -2,9 +2,11 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
-import type { TenantDb } from "@/lib/db";
+import { atOnce } from "@/lib/atOnce";
+import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import type { McpContext } from "@/lib/mcp/shared";
 import { buildMcpServer } from "@/lib/mcp/server";
+import { toInputDate } from "@/lib/period";
 import { Refused } from "@/lib/result";
 import { DECLINED, TOO_LONG, aiClient, aiFailure, effortFor, fallbackFor, mayHaveCost } from "./client";
 import { sourcesOf, type Source } from "./chatSources";
@@ -50,6 +52,11 @@ export const CHAT_TOOLS = [
 export const MAX_STEPS = 8;
 const MAX_TOKENS = 8000;
 const MAX_LOOKUPS = 16;
+/**
+ * Lookups running at a time. A model may ask for sixteen in one step, and
+ * each is several queries on a pool every company shares (docs/database.md).
+ */
+const LOOKUPS_AT_ONCE = 3;
 /** Characters of one result, and of all of them together. */
 const MAX_RESULT = 40_000;
 const MAX_RESULTS = 160_000;
@@ -57,7 +64,7 @@ const DEADLINE_MS = 180_000;
 
 export const MAX_QUESTION = 2000;
 /** Messages sent back as the conversation so far; the page sends no more. */
-export const MAX_HISTORY = 20;
+const MAX_HISTORY = 20;
 const MAX_ANSWER = 20_000;
 
 /** The conversation as the page sends it: questions and answers in turn, ending with a question. Words only. */
@@ -115,10 +122,9 @@ type Looked = { text: string; isError: boolean; sources: Source[] };
  * request's, so closing the page stops the work.
  */
 export async function* chat(
-  ctx: Pick<McpContext, "userId" | "workspace" | "role"> & { db: TenantDb & McpContext["db"] },
+  ctx: Pick<McpContext, "userId" | "workspace" | "role"> & { db: WorkspaceDb },
   conversation: Conversation,
-  signal?: AbortSignal,
-  now = new Date()
+  signal?: AbortSignal
 ): AsyncGenerator<ChatEvent> {
   const server = buildMcpServer({
     ...ctx,
@@ -132,7 +138,7 @@ export async function* chat(
     const [here, there] = InMemoryTransport.createLinkedPair();
     await server.connect(there);
     await tools.connect(here);
-    yield* answer(ctx.db, tools, conversation, AbortSignal.any([deadline, ...(signal ? [signal] : [])]), now);
+    yield* answer(ctx.db, ctx.userId, tools, conversation, AbortSignal.any([deadline, ...(signal ? [signal] : [])]));
   } catch (e) {
     // Nobody is there to read it.
     if (signal?.aborted) return;
@@ -145,7 +151,7 @@ export async function* chat(
   }
 }
 
-async function* answer(db: TenantDb, tools: Client, conversation: Conversation, signal: AbortSignal, now: Date): AsyncGenerator<ChatEvent> {
+async function* answer(db: WorkspaceDb, userId: string, tools: Client, conversation: Conversation, signal: AbortSignal): AsyncGenerator<ChatEvent> {
   const client = aiClient();
   const { model } = aiConfig();
   const allowed = new Set<string>(CHAT_TOOLS);
@@ -160,7 +166,7 @@ async function* answer(db: TenantDb, tools: Client, conversation: Conversation, 
     // cached; the day is not part of them. The second marker follows the turn.
     system: [
       { type: "text" as const, text: [...RULES, tools.getInstructions() ?? ""].join("\n\n"), cache_control: { type: "ephemeral" as const } },
-      { type: "text" as const, text: `It is ${now.toISOString().slice(0, 10)} (UTC). get_company_overview has the company's own date.` },
+      { type: "text" as const, text: `It is ${toInputDate(new Date())} (UTC). get_company_overview has the company's own date.` },
     ],
     cache_control: { type: "ephemeral" as const },
     tools: listed.map((t) => ({
@@ -182,7 +188,7 @@ async function* answer(db: TenantDb, tools: Client, conversation: Conversation, 
   for (let step = 1; step <= MAX_STEPS; step++) {
     const body = { ...request, messages, tool_choice: { type: step === MAX_STEPS ? ("none" as const) : ("auto" as const) } };
     if (!(await aiStillOn(db))) throw new Refused("AI was turned off for this company, so nothing more was asked.");
-    const reserved = await reserveCall(db, mostTokens(body, MAX_TOKENS));
+    const reserved = await reserveCall(db, userId, mostTokens(body, MAX_TOKENS));
     let message: Anthropic.Beta.BetaMessage;
     try {
       const stream = client.beta.messages.stream(body, { signal });
@@ -221,13 +227,14 @@ async function* answer(db: TenantDb, tools: Client, conversation: Conversation, 
     }
 
     for (const label of new Set(asked.flatMap((t) => running.get(t.name) ?? []))) yield { type: "step", label };
-    const results = await Promise.all(
-      asked.map((t): Promise<Looked> | Looked => {
-        if (!allowed.has(t.name)) return failed(`There is no tool called ${t.name} here.`);
-        if (++lookups > MAX_LOOKUPS) return failed("That is as many lookups as one question gets. Answer from what you have.");
-        return lookUp(db, tools, t.name, t.input as Record<string, unknown>, signal);
-      })
-    );
+    // Which may run is settled first and in the order asked; then a few at a time.
+    const jobs = asked.map((t): Looked | (() => Promise<Looked>) => {
+      if (!allowed.has(t.name)) return failed(`There is no tool called ${t.name} here.`);
+      if (++lookups > MAX_LOOKUPS) return failed("That is as many lookups as one question gets. Answer from what you have.");
+      return () => lookUp(db, tools, t.name, t.input as Record<string, unknown>, signal);
+    });
+    const inTurn = atOnce(LOOKUPS_AT_ONCE);
+    const results = await Promise.all(jobs.map((job) => (typeof job === "function" ? inTurn(job) : job)));
     const found = results.map((r, i): Anthropic.Beta.BetaToolResultBlockParam => {
       const room = read + r.text.length <= MAX_RESULTS;
       if (room) read += r.text.length;
@@ -269,5 +276,14 @@ async function lookUp(db: TenantDb, tools: Client, name: string, args: Record<st
   if (text.length > MAX_RESULT) {
     return failed("That is too much to read at once. Ask for less: a shorter period, a limit, one account, or a search.");
   }
-  return { text, isError: false, sources: await sourcesOf(db, name, args, JSON.parse(text)) };
+  // The links are an extra: the lookup worked, and the answer is worth more
+  // than the pages under it.
+  let sources: Source[] = [];
+  try {
+    sources = await sourcesOf(db, name, args, JSON.parse(text));
+  } catch (e) {
+    signal.throwIfAborted();
+    console.error(`[ai] ${name}: linking its pages:`, e);
+  }
+  return { text, isError: false, sources };
 }

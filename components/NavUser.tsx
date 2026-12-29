@@ -113,6 +113,7 @@ export default function NavUser({ user, workspaceName }: { user: { email: string
               <a href={BRAND.site.terms} target="_blank" rel="noreferrer">
                 <FileText />
                 Terms &amp; privacy
+                <span className="sr-only">(opens in a new tab)</span>
               </a>
             </DropdownMenuItem>
             <DropdownMenuSeparator />

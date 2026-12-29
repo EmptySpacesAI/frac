@@ -112,6 +112,14 @@ async function main() {
     } finally {
       await owner.$executeRawUnsafe(`DROP TABLE "RlsTestForgotten"`);
     }
+    // A listed table is held to its policy's text too, not only to RLS being on.
+    await owner.$executeRawUnsafe(`CREATE POLICY "open_to_all" ON "TransactionNote" USING (true)`);
+    try {
+      const open = await rlsProblems(systemDb);
+      check("a listed table with a second policy that lets everyone in is a problem", open.problems.some((p) => /TransactionNote/.test(p)), open.problems.join("; ") || "no problems reported");
+    } finally {
+      await owner.$executeRawUnsafe(`DROP POLICY "open_to_all" ON "TransactionNote"`);
+    }
     const clean = await rlsProblems(systemDb);
     check("every table with a workspaceId is in one of lib/db.ts's two lists", clean.problems.length === 0 && clean.unlisted.length === 0, JSON.stringify(clean));
   } finally {
@@ -142,8 +150,10 @@ async function main() {
   console.log("\n— reaching into the other workspace by id —");
   check("read B's transaction from A → null", (await dbA.transaction.findUnique({ where: { id: B.txn.id } })) === null);
   check("read B's account from A → null", (await dbA.account.findUnique({ where: { id: B.cash.id } })) === null);
+  // Not found, as for a row that doesn't exist: any other failure isn't the policy at work.
   await rejects("update B's entry from A", () =>
-    dbA.journalEntry.update({ where: { id: B.entry.id }, data: { memo: "hijacked" } })
+    dbA.journalEntry.update({ where: { id: B.entry.id }, data: { memo: "hijacked" } }),
+    /not found/i
   );
   check(
     "updateMany on B's entry from A touches nothing",
@@ -351,6 +361,32 @@ async function main() {
     "…and A can't delete or change B's",
     (await dbA.receipt.deleteMany({ where: { id: slipB.id } })).count + (await dbA.receipt.updateMany({ where: { id: slipB.id }, data: { filename: "x" } })).count === 0 && (await dbB.receipt.count()) === 1 && !!slipA.id
   );
+  const noteA = await dbA.transactionNote.create({ data: { transactionId: A.txn.id, body: "What was this for?", who: "Alice", via: "web" }, select: { id: true } });
+  const noteB = await dbB.transactionNote.create({ data: { transactionId: B.txn.id, body: "Ours", who: "Bob", via: "web" }, select: { id: true } });
+  check(
+    "a note on a transaction is its company's: each reads its own, and an unscoped read none",
+    (await dbA.transactionNote.findMany({ select: { id: true } })).map((n) => n.id).join() === noteA.id && (await dbA.transactionNote.count({ where: { id: noteB.id } })) === 0 && (await systemDb.transactionNote.count()) === 0
+  );
+  check(
+    "…and A can't delete or change B's",
+    (await dbA.transactionNote.deleteMany({ where: { id: noteB.id } })).count + (await dbA.transactionNote.updateMany({ where: { id: noteB.id }, data: { body: "x" } })).count === 0 && (await dbB.transactionNote.count()) === 1
+  );
+  await rejects("a note in A cannot be on B's transaction", () => dbA.transactionNote.create({ data: { transactionId: B.txn.id, body: "x", who: "Alice", via: "web" } }), /Foreign key constraint|violates foreign key/i);
+  await rejects("…nor be written into B", () => dbA.transactionNote.create({ data: { workspaceId: b.id, transactionId: B.txn.id, body: "x", who: "Alice", via: "web" } }), /row-level security/i);
+  // A pair a person unmatched as a transfer. Each company has one transaction
+  // here, so the pair is that one twice: whose row it is is all that is checked.
+  const pairA = await dbA.transferRejection.create({ data: { lowId: A.txn.id, highId: A.txn.id }, select: { id: true } });
+  const pairB = await dbB.transferRejection.create({ data: { lowId: B.txn.id, highId: B.txn.id }, select: { id: true } });
+  check(
+    "a pair unmatched as a transfer is its company's: each reads its own, and an unscoped read none",
+    (await dbA.transferRejection.findMany({ select: { id: true } })).map((p) => p.id).join() === pairA.id && (await dbA.transferRejection.count({ where: { id: pairB.id } })) === 0 && (await systemDb.transferRejection.count()) === 0
+  );
+  check(
+    "…and A can't delete or change B's",
+    (await dbA.transferRejection.deleteMany({ where: { id: pairB.id } })).count + (await dbA.transferRejection.updateMany({ where: { id: pairB.id }, data: { createdAt: new Date(0) } })).count === 0 && (await dbB.transferRejection.count()) === 1
+  );
+  await rejects("a pair in A cannot name B's transaction", () => dbA.transferRejection.create({ data: { lowId: A.txn.id, highId: B.txn.id } }), /Foreign key constraint|violates foreign key/i);
+  await rejects("…nor be written into B", () => dbA.transferRejection.create({ data: { workspaceId: b.id, lowId: B.txn.id, highId: B.txn.id } }), /row-level security/i);
   // L64: a bulk change is several rows at one instant; paging between them
   // by time alone skipped the rest.
   const at = new Date(Date.UTC(2026, 0, 5, 12));

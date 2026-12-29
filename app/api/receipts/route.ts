@@ -24,5 +24,6 @@ export async function POST(req: Request) {
   if (!r.ok) return NextResponse.json(r, { status: 400 });
   revalidateBooks();
   if (r.isNew) await noteWeb(ws.ctx, "Added a receipt", `${r.filename}, waiting for its transaction`);
-  return NextResponse.json({ ok: true, id: r.id });
+  // isNew: the same photo sent again is the one already waiting, and the page says so.
+  return NextResponse.json({ ok: true, id: r.id, isNew: r.isNew });
 }

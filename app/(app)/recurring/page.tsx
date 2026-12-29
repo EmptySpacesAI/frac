@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Pencil, Plus, Repeat, TriangleAlert } from "lucide-react";
+import { Plus, Repeat, TriangleAlert } from "lucide-react";
 import Money from "@/components/Money";
 import PageHeader from "@/components/PageHeader";
 import ReportIntro from "@/components/ReportIntro";
@@ -18,8 +18,10 @@ import { formatDate, toInputDate } from "@/lib/period";
 import { scheduleLabel } from "@/lib/recurrence";
 import { recurringFrom, recurringStandings, type Recurring } from "@/lib/recurring";
 import { single } from "@/lib/searchParams";
-import { BookButton, RemoveButton, SkipButton } from "./RecurringButtons";
+import { mayEdit } from "@/lib/roles";
+import { BookButton, SkipButton } from "./RecurringButtons";
 import RecurringDialog, { type RecurringDraft } from "./RecurringDialog";
+import RowMenu from "./RowMenu";
 
 export const dynamic = "force-dynamic";
 
@@ -38,7 +40,7 @@ function accountsOf(r: Recurring): string {
 export default async function RecurringPage({ searchParams }: { searchParams: Promise<{ from?: string }> }) {
   const { db, workspace, role } = await requireWorkspace();
   const { from } = single(await searchParams);
-  const canEdit = role !== "VIEWER";
+  const canEdit = mayEdit(role);
   const today = await companyToday(db);
   const [standings, accounts, lockedThrough, source] = await Promise.all([
     recurringStandings(db, today),
@@ -146,8 +148,8 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
                 <TableHead className={HEAD}>How often</TableHead>
                 <TableHead className={HEAD}>Next</TableHead>
                 <TableHead className={`${HEAD} text-right`}>Amount</TableHead>
-                <TableHead className="w-20 pr-4">
-                  <span className="sr-only">Change</span>
+                <TableHead className="w-12 pr-4">
+                  <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
             </TableHeader>
@@ -158,9 +160,8 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
                     <Link href={`/journal?${new URLSearchParams({ period: "all", q: r.name })}`} className="font-medium hover:underline">
                       {r.name}
                     </Link>
-                    <div className="max-w-80 truncate text-xs text-muted-foreground" title={accountsOf(r)}>
-                      {accountsOf(r)}
-                    </div>
+                    {/* Wrapped, not cut short: a title is only there for a mouse. */}
+                    <div className="max-w-80 text-xs wrap-break-word whitespace-normal text-muted-foreground">{accountsOf(r)}</div>
                     {s.problem && (
                       <Badge variant="warning" className="mt-1">
                         Can&apos;t be booked
@@ -181,8 +182,9 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
                   <TableCell className="pr-4">
                     {canEdit && (
                       <div className="flex justify-end">
-                        <RecurringDialog
-                          {...form}
+                        <RowMenu
+                          form={form}
+                          label={`${r.name}, ${formatUSD(s.amountCents)}`}
                           draft={{
                             id: r.id,
                             name: r.name,
@@ -196,12 +198,7 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
                             waiting: r.waiting,
                             lines: r.lines.map(({ accountId, debitCents, creditCents, memo }) => ({ accountId, debitCents, creditCents, memo })),
                           }}
-                        >
-                          <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`Edit ${r.name}, ${formatUSD(s.amountCents)}`}>
-                            <Pencil />
-                          </Button>
-                        </RecurringDialog>
-                        <RemoveButton id={r.id} name={r.name} />
+                        />
                       </div>
                     )}
                   </TableCell>

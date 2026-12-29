@@ -16,7 +16,7 @@ import { companyNow } from "@/lib/companyClock";
 import { CircleCheck, TriangleAlert } from "lucide-react";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Card, CardFooter } from "@/components/ui/card";
-import { TableCell, TableRow } from "@/components/ui/table";
+import { TableCell, TableRow, TableRowHead } from "@/components/ui/table";
 import { single } from "@/lib/searchParams";
 
 export const dynamic = "force-dynamic";
@@ -126,24 +126,24 @@ export default async function BalanceSheetPage({ searchParams }: { searchParams:
                 {retainedEarningsCents !== 0 && (
                   <TableRow>
                     <TableCell className="w-20 pl-4 text-muted-foreground">{RETAINED_EARNINGS_CODE}</TableCell>
-                    <TableCell>
+                    <TableRowHead>
                       Retained Earnings
                       <div className="text-xs text-muted-foreground">
                         Earlier years&rsquo; net income, and anything booked to 3900
                       </div>
-                    </TableCell>
+                    </TableRowHead>
                     <TableCell className="w-36 pr-4 text-right font-mono"><Money cents={retainedEarningsCents} /></TableCell>
                   </TableRow>
                 )}
                 {currentYearEarningsCents !== 0 && (
                   <TableRow>
                     <TableCell className="w-20 pl-4 text-muted-foreground">—</TableCell>
-                    <TableCell>
+                    <TableRowHead>
                       Current year earnings
                       <div className="text-xs text-muted-foreground">
                         Net income for {year} to date, not yet in retained earnings
                       </div>
-                    </TableCell>
+                    </TableRowHead>
                     <TableCell className="w-36 pr-4 text-right font-mono"><Money cents={currentYearEarningsCents} /></TableCell>
                   </TableRow>
                 )}

@@ -18,13 +18,12 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const statement = sp.get("statement");
   if (!isPdfStatement(statement)) return new NextResponse("Unknown statement", { status: 404 });
-  const { db, workspace, demo } = await requireWorkspace();
+  const { db, workspace, userId, demo } = await requireWorkspace();
   if (demo) return new NextResponse(DEMO_ONLY, { status: 403 });
-  const rendered = sp.get("ws");
-  if (rendered && rendered !== workspace.id) {
+  if (sp.get("ws") !== workspace.id) {
     return new NextResponse(`You've switched to ${workspace.name} in another tab. Reload the page, then download again.`, { status: 409 });
   }
-  const slot = claimExport(workspace.id);
+  const slot = claimExport({ workspaceId: workspace.id, userId });
   if (!slot.ok) return new NextResponse(slot.error, { status: 429 });
   try {
     const [now, fiscalStart] = await Promise.all([companyNow(db), fiscalStartMonth(db)]);

@@ -36,7 +36,8 @@ const Line = z
 const Entry = z.object({
   date: InputDate,
   memo: z.string().trim().min(1).max(200),
-  lines: z.array(Line).min(2),
+  // As many lines as a recurring entry may have (lib/recurring.ts).
+  lines: z.array(Line).min(2).max(200, "An entry can have 200 lines at most."),
   clientReference: ClientReference,
 });
 

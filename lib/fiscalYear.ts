@@ -62,6 +62,15 @@ export function fiscalYearLabel(year: number, startMonth = 1): string {
 }
 
 /**
+ * The first fiscal year the books cover: the first entry's, never before 2000
+ * (where "All time" begins) nor after the current one; last year's for a
+ * company with nothing booked yet. One rule for every year picker.
+ */
+export function firstFiscalYear(firstEntry: Date | null, current: number, startMonth = 1): number {
+  return Math.min(Math.max(firstEntry ? fiscalYearOf(firstEntry, startMonth) : current - 1, 2000), current);
+}
+
+/**
  * The fiscal years a report can be opened for, newest first and six at most,
  * and the one to show: the year in the address when the books cover it, else
  * the last full year — or this one, for a company that began in it (A6-27).
@@ -73,7 +82,7 @@ export function fiscalYearChoice(
   startMonth = 1
 ): { year: number; years: number[]; current: number } {
   const current = fiscalYearOf(now, startMonth);
-  const firstYear = Math.min(Math.max(firstEntry ? fiscalYearOf(firstEntry, startMonth) : current - 1, 2000), current);
+  const firstYear = firstFiscalYear(firstEntry, current, startMonth);
   // "2025.5" from the address bar was a year of its own, with dates no calendar has.
   const n = Number(asked);
   return {

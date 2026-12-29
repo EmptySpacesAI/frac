@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { crossOrigin } from "@/lib/oauthHttp";
 import { readFormData } from "@/lib/requestBody";
 import { requireSession } from "@/lib/auth/session";
 import { appOrigin } from "@/lib/auth/constants";
@@ -12,8 +13,7 @@ export const dynamic = "force-dynamic";
 // /welcome page and in-app banner for a month.
 export async function POST(req: Request) {
   const origin = appOrigin(req.url);
-  const from = req.headers.get("origin");
-  if (from && from !== origin) return new NextResponse("Forbidden", { status: 403 });
+  if (crossOrigin(req)) return new NextResponse("Forbidden", { status: 403 });
 
   const session = await requireSession();
   // A workspace id and a word: read up to 4 KB, as everything posted (R-M1).

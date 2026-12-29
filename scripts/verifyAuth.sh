@@ -59,10 +59,17 @@ DIST=.next/verify-auth
 # next-env.d.ts at them: both are put back as they were.
 cp tsconfig.json "$TMP/tsconfig.json"
 [ -f next-env.d.ts ] && cp next-env.d.ts "$TMP/next-env.d.ts"
+# Stops a process and everything it started, children first.
+stop_family() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do stop_family "$child"; done
+  kill "$1" 2>/dev/null
+}
+SERVER=""
 cleanup() {
-  # next dev forks its server; stop the whole family, then anything still on the port.
-  pkill -f "next dev -p $PORT" 2>/dev/null
-  lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null
+  # next dev forks its server: the whole family this run started, and nothing
+  # else. Whatever else listens on the port is someone else's process.
+  [ -n "$SERVER" ] && stop_family "$SERVER"
   psql "$DATABASE_URL" -qc "DROP DATABASE IF EXISTS $TEST_DB WITH (FORCE)" >/dev/null 2>&1
   cmp -s "$TMP/tsconfig.json" tsconfig.json || cp "$TMP/tsconfig.json" tsconfig.json
   if [ -f "$TMP/next-env.d.ts" ]; then cmp -s "$TMP/next-env.d.ts" next-env.d.ts || cp "$TMP/next-env.d.ts" next-env.d.ts
@@ -85,8 +92,14 @@ INSERT INTO "User" (id, email, name, "emailVerified", "lastLoginAt", "updatedAt"
   VALUES ('u_existing', 'existing@acme.test', 'Ex Isting', true, now() - interval '30 days', now());
 INSERT INTO "Membership" (id, "userId", "workspaceId", role) VALUES ('m_existing', 'u_existing', 'ws_acme', 'OWNER');
 SQL
-DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL pnpm -s exec tsx prisma/seed.ts >/dev/null || exit 1
+TZ=UTC DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL pnpm -s exec tsx prisma/seed.ts >/dev/null || exit 1
 
+# Something already on the port would answer the checks below in this
+# server's place, and isn't this run's to stop.
+if [ -n "$(lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null)" ]; then
+  echo "Port $PORT is in use. Stop what listens there, or set VERIFY_AUTH_PORT to a free one." >&2
+  exit 1
+fi
 echo "Starting next dev on :${PORT}…"
 OUTBOX="$TMP/outbox.jsonl"; : > "$OUTBOX"
 DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL APP_BASE_URL=$B DEV_AUTH_BYPASS=0 \
@@ -275,18 +288,18 @@ check "inviting again renews it" "$(Q "SELECT \"createdAt\" > now() - interval '
 check "…and it can be accepted" "$(accept nope ws_acme)" "303 $B/"
 
 echo "5b. The year-end package (S26)"
-curl -s -b "$TMP/existing" -o "$TMP/ye.zip" "$B/api/export/year-end?year=2025"
+curl -s -b "$TMP/existing" -o "$TMP/ye.zip" "$B/api/export/year-end?year=2025&ws=ws_acme"
 check "one ZIP with the statements in it" "$(unzip -t "$TMP/ye.zip" >/dev/null 2>&1 && unzip -l "$TMP/ye.zip" | grep -c '\.csv$')" "9"
 check "another tab's company is refused" "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/existing" "$B/api/export/year-end?year=2025&ws=ws_other")" "409"
-curl -s -b "$TMP/existing" -o "$TMP/all.zip" "$B/api/export/year-end?year=all"
+curl -s -b "$TMP/existing" -o "$TMP/all.zip" "$B/api/export/year-end?year=all&ws=ws_acme"
 check "the statements come as a PDF" "$(curl -s -b "$TMP/existing" "$B/api/export/statements?statement=package&ws=ws_acme" | head -c 5)" "%PDF-"
 # The 1099 file has whole taxpayer numbers: an owner's alone. The owner here has no details filled in yet.
 nec() { curl -s -w ' %{http_code}' -b "$TMP/existing" "$B/api/export/1099-nec?year=2025&ws=$1"; }
-role() { Q "UPDATE \"Membership\" SET role='$1' WHERE id='m_existing'" >/dev/null; }
+existing_is() { Q "UPDATE \"Membership\" SET role='$1' WHERE id='m_existing'" >/dev/null; }
 check "an owner gets as far as what is missing" "$(nec ws_acme)" "Fill in your company's details first: legal name, taxpayer number, address. 400"
-role MEMBER; check "a member can't download the 1099 file" "$(nec ws_acme | tail -c 3)" "403"
-role VIEWER; check "…nor a viewer" "$(nec ws_acme | tail -c 3)" "403"
-role OWNER; check "…nor an owner, from another company's page" "$(nec ws_other | tail -c 3)" "409"
+existing_is MEMBER; check "a member can't download the 1099 file" "$(nec ws_acme | tail -c 3)" "403"
+existing_is VIEWER; check "…nor a viewer" "$(nec ws_acme | tail -c 3)" "403"
+existing_is OWNER; check "…nor an owner, from another company's page" "$(nec ws_other | tail -c 3)" "409"
 check "everything since the books began, too (S64)" "$(unzip -t "$TMP/all.zip" >/dev/null 2>&1 && unzip -l "$TMP/all.zip" | grep -c '\.csv$')" "8"
 
 echo "5c. Creating an account with an email: the address first"
@@ -436,7 +449,7 @@ echo "9. The demo company: read by anyone, changed by no one"
 demo() { curl -s -o /dev/null -w '%{http_code}' -H 'cookie: rbk_demo=1' "$@"; }
 check "no demo company yet: /demo goes to sign-in" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$B/demo")" "303 $B/login"
 check "…and the cookie alone opens nothing" "$(goes -H 'cookie: rbk_demo=1' "$B/")" "-> /login"
-DEMO_COMPANY=1 DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL pnpm -s exec tsx prisma/seed.ts >/dev/null || exit 1
+TZ=UTC DEMO_COMPANY=1 DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL pnpm -s exec tsx prisma/seed.ts >/dev/null || exit 1
 check "/demo sets the cookie and opens the app" "$(curl -s -o /dev/null -c "$TMP/demo" -w '%{http_code} %{redirect_url}' "$B/demo") $(grep -c 'rbk_demo' "$TMP/demo")" "303 $B/ 1"
 check "…with no session behind it" "$(grep -c 'session_token' "$TMP/demo")" "0"
 # /login is the health check: that must not be what asks the database. Every browser sends Sec-Fetch-Site.
@@ -472,10 +485,10 @@ echo "10. Receipts by phone photo"
 printf '\377\330\377\340 a made-up photo' > "$TMP/photo.jpg"
 printf '\000\000\000\030ftypheic\000\000\000\000' > "$TMP/photo.heic"
 snap() { curl -s -w ' %{http_code}' -b "$TMP/deep" -H "origin: ${3:-$B}" -X POST -F "workspaceId=$2" -F "file=@$TMP/$1" "$B/api/receipts"; }
-rid=$(snap photo.jpg ws_acme | sed -n 's/.*"id":"\([^"]*\)"} 200$/\1/p')
+rid=$(snap photo.jpg ws_acme | sed -n 's/.*"id":"\([^"]*\)".* 200$/\1/p')
 check "a photo is kept" "$(Q "SELECT \"workspaceId\" || ' ' || \"contentType\" FROM \"Receipt\" WHERE id='$rid'")" "ws_acme image/jpeg"
 check "…its file is served as what it is, to a member" "$(curl -s -o "$TMP/back.jpg" -w '%{http_code} %{content_type}' -b "$TMP/deep" "$B/api/receipts/$rid") $(cmp "$TMP/photo.jpg" "$TMP/back.jpg" && echo same)" "200 image/jpeg same"
-check "…it opens, to be matched" "$(curl -s -b "$TMP/deep" "$B/receipts/$rid" | grep -c 'What it says')" "1"
+check "…it opens, to be matched" "$(curl -s -b "$TMP/deep" "$B/receipts/$rid" | grep -o '<h2[^>]*>What it says</h2>' | wc -l | tr -d ' ')" "1"
 check "…and isn't there for a demo visitor" "$(demo "$B/api/receipts/$rid")" "404"
 check "nor one of the demo's for a member" "$(Q "INSERT INTO \"Receipt\" (id, \"workspaceId\", filename, \"contentType\", \"sizeBytes\", sha256, bytes) SELECT 'r_demo', id, 'theirs.jpg', 'image/jpeg', 4, 'x', 'slip' FROM \"Workspace\" WHERE \"isDemo\"" >/dev/null; curl -s -o /dev/null -w '%{http_code}' -b "$TMP/deep" "$B/api/receipts/r_demo") $(curl -s -b "$TMP/deep" "$B/receipts/r_demo" | grep -c 'theirs.jpg')" "404 0"
 check "an iPhone's HEIC is refused, saying what to do" "$(snap photo.heic ws_acme | grep -c 'Save it as a JPEG.* 400$')" "1"
@@ -509,7 +522,7 @@ Q "DELETE FROM \"ApiToken\" WHERE id = 't_write'" >/dev/null
 check "a revoked token stops at once" "$(post1 rbk_t_write "$sale")" "401 unauthorized"
 check "the document needs no token" "$(curl -s "$B/api/v1/openapi.json" | python3 -c 'import sys,json; print(json.load(sys.stdin)["openapi"])')" "3.1.0"
 check "…and any site can show it" "$(curl -s -o /dev/null -D - "$B/api/v1/openapi.json" | tr -d '\r' | grep '^access-control-allow-origin:')" "access-control-allow-origin: *"
-echo "10. What each role may do, asked of the actions themselves"
+echo "12. What each role may do, asked of the actions themselves"
 # act <cookie jar> <page> <action> <json args> — a server action posted the way
 # its page posts it. Prints ok, or its refusal. The page is opened first: that
 # is what compiles its actions.
@@ -540,7 +553,7 @@ check "an accountant joins as one" "$(Q "SELECT m.role FROM \"Membership\" m JOI
 check "they close the books" "$(act cpa /reports/year-end closeBooks '["ws_acme",{"through":"2020-12-31"}]')" "ok"
 check "…and reopen them" "$(act cpa /reports/year-end reopenBooks '["ws_acme"]') $(Q "SELECT \"booksLockedThrough\" IS NULL FROM \"WorkspaceSettings\" WHERE \"workspaceId\"='ws_acme'")" "ok t"
 check "a member doesn't" "$(act clerk /reports/year-end closeBooks '["ws_acme",{"through":"2020-12-31"}]')" "Only an owner or an accountant can close or reopen the books."
-import_as() { curl -s -b "$TMP/$1" -H "origin: $B" -X POST -F write=0 "$B/api/quickbooks" | python3 -c 'import sys,json; print(json.load(sys.stdin)["error"])'; }
+import_as() { curl -s -b "$TMP/$1" -H "origin: $B" -X POST -F write=0 -F ws=ws_acme "$B/api/quickbooks" | python3 -c 'import sys,json; print(json.load(sys.stdin)["error"])'; }
 check "an accountant may import a company's books, so is asked for the file" "$(import_as cpa)" "Pick the file to import."
 check "…a member may not" "$(import_as clerk)" "Only an owner or an accountant can import a company's books."
 check "the 1099 file, with whole taxpayer numbers, is not an accountant's" "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/cpa" "$B/api/export/1099-nec?year=2025&ws=ws_acme")" "403"

@@ -23,6 +23,14 @@ export function monthKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
+/** One day in milliseconds. Ledger dates are UTC midnights, so whole days apart are whole multiples of it. */
+export const DAY_MS = 86_400_000;
+
+/** `date` moved by `n` whole days (back, when negative). */
+export function addDays(date: Date, n: number): Date {
+  return new Date(date.getTime() + n * DAY_MS);
+}
+
 /** Where "All time" begins; nothing can be dated before it (lib/manual.ts). */
 export const FAR_PAST = new Date(2000, 0, 1);
 
@@ -304,7 +312,7 @@ export function periodParams(period: Period): URLSearchParams {
   return p;
 }
 
-export type AsOf = { date: Date; preset: AsOfPresetId; label: string };
+type AsOf = { date: Date; preset: AsOfPresetId; label: string };
 
 export function asOfPresetDate(id: Exclude<AsOfPresetId, null>, now = new Date(), fiscalStart = 1): Date {
   if (id === "today") return endOfDay(now);

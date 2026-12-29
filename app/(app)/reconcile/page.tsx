@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { requireWorkspace } from "@/lib/auth/workspace";
+import { mayEdit } from "@/lib/roles";
 import { companyToday } from "@/lib/companyClock";
 import { formatDate, toInputDate } from "@/lib/period";
 import { nextStatementEnd, statementStandings, type StatementStanding } from "@/lib/statements";
@@ -24,7 +25,7 @@ const NUM = "text-right font-mono tabular-nums";
 export default async function ReconcilePage() {
   const { db, workspace, role } = await requireWorkspace();
   const [standings, today] = await Promise.all([statementStandings(db), companyToday(db)]);
-  const edits = role !== "VIEWER";
+  const edits = mayEdit(role);
 
   return (
     <div>

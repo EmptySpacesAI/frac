@@ -6,8 +6,7 @@ import { formatUSD } from "@/lib/money";
 import { formatMoney } from "@/lib/currency";
 import { formatDate } from "@/lib/period";
 import { sourceLabel, type AccountType, type TxnSource } from "@/lib/types";
-import { isCategoryType, isBalanceSheetType, pickBankLine, UNCATEGORIZED_CODES } from "@/lib/accounts";
-import { categorySide } from "@/lib/accounts";
+import { categorySide, isCategoryType, isBalanceSheetType, pickBankLine, UNCATEGORIZED_CODES } from "@/lib/accounts";
 import { CARD_CHARGE_SOURCES, displayCents } from "@/lib/feedSigns";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -48,7 +47,7 @@ type Line = {
 
 // Exactly what the page selects (H14): the row never sees rawPayload,
 // externalId or the other columns it has no use for.
-export type Txn = {
+type Txn = {
   id: string;
   description: string;
   date: Date;
@@ -87,7 +86,7 @@ export default function TransactionRow({
   reclassifiedTo = null,
   labels,
   suggestion = null,
-  canWriteNotes,
+  canEdit,
 }: {
   txn: Txn;
   isLast: boolean;
@@ -108,8 +107,12 @@ export default function TransactionRow({
   labels: LabelOption[];
   /** The model's guess for a row still in Uncategorized (lib/ai/suggest.ts). */
   suggestion?: Suggestion | null;
-  /** False for a viewer, who reads notes and writes none. */
-  canWriteNotes: boolean;
+  /**
+   * False for a viewer and for the demo's visitor (lib/roles.ts → mayEdit):
+   * the row is read, with its notes, its files and its journal entry, and none
+   * of the controls that the server would only refuse.
+   */
+  canEdit: boolean;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -151,11 +154,11 @@ export default function TransactionRow({
   // A pending charge is replaced when it settles, so anything but its
   // category would be lost or, worse, doubled (H5). Re-categorising is fine:
   // the learned rule outlives the provisional entry.
-  const editable = !locked && !txn.isPending;
+  const editable = canEdit && !locked && !txn.isPending;
   // A transfer's lines are both banks, and a reversed entry must keep netting
   // against its reversal — neither is re-categorised (the server refuses too).
   const isReversed = txn.journalEntry?.reversedBy != null;
-  const categoryEditable = !locked && !isTransfer && !isReversed;
+  const categoryEditable = canEdit && !locked && !isTransfer && !isReversed;
   // Bulk mode: in To review, a row with one category line it can change (S55);
   // elsewhere any row, for its class, location and tags.
   const selection = useSelection();
@@ -204,9 +207,8 @@ export default function TransactionRow({
         </TableCell>
         <TableCell>
           <div className="flex items-center gap-1.5">
-            <span className="max-w-90 truncate" title={txn.description}>
-              {txn.description}
-            </span>
+            {/* Wrapped, not cut short: a title is only there for a mouse. */}
+            <span className="max-w-90 wrap-break-word whitespace-normal">{txn.description}</span>
             {txn.isPending && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -244,12 +246,14 @@ export default function TransactionRow({
             {txn.journalEntry?.reversedBy && <Badge variant="outline">Reversed</Badge>}
           </div>
           {ownLabels.length > 0 && (
-            <div className="mt-0.5 max-w-90 truncate text-[11px] text-muted-foreground" title={ownLabels.map((l) => l.name).join(" · ")}>
+            <div className="mt-0.5 max-w-90 text-xs wrap-break-word whitespace-normal text-muted-foreground">
               {ownLabels.map((l) => (l.kind === "TAG" ? `#${l.name}` : l.name)).join(" · ")}
             </div>
           )}
+          {/* The start of the latest note; the thread behind the row's notes
+              button has it whole. */}
           {lastNote && (
-            <div className="max-w-90 truncate text-[11px] text-muted-foreground" title={lastNote.body}>
+            <div className="max-w-90 truncate text-xs text-muted-foreground">
               {lastNote.who}: {lastNote.body}
             </div>
           )}
@@ -262,12 +266,13 @@ export default function TransactionRow({
               // rides along beneath — not a $10,000 transfer labelled
               // "Bank & Card Fees" (A5-20).
               <div className="min-w-0 pl-2">
-                {/* Cut short in the column; the title has it whole (R-L92). */}
-                <div className="max-w-56 truncate" title={otherLines[0]?.account.name}>
+                {/* Wrapped in the column, so the name is there whole without a
+                    mouse to hover with. */}
+                <div className="max-w-56 wrap-break-word whitespace-normal">
                   {amountPositive ? "From" : "To"} {otherLines[0]?.account.name ?? "another bank"}
                 </div>
                 {lines.filter((l) => isCategoryType(l.account.type)).map((l) => (
-                  <div key={l.id} className="max-w-56 truncate text-[11px] text-muted-foreground" title={l.account.name}>
+                  <div key={l.id} className="max-w-56 text-xs wrap-break-word whitespace-normal text-muted-foreground">
                     incl. <span className="font-mono">{formatUSD(Math.max(l.debitCents, l.creditCents))}</span> {l.account.name}
                   </div>
                 ))}
@@ -275,7 +280,7 @@ export default function TransactionRow({
             ) : isSplit ? (
               <div>
                 <Badge variant="secondary">Split · {catLines.length}</Badge>
-                <div className="mt-0.5 max-w-56 truncate text-xs text-muted-foreground" title={catLines.map((l) => l.account.name).join(", ")}>
+                <div className="mt-0.5 max-w-56 text-xs wrap-break-word whitespace-normal text-muted-foreground">
                   {catLines.map((l) => l.account.name).join(", ")}
                 </div>
               </div>
@@ -293,18 +298,13 @@ export default function TransactionRow({
                   suggestion={suggestion}
                 />
                 {reclassifiedTo ? (
-                  <div
-                    className="max-w-56 truncate pl-2 text-[11px] text-muted-foreground"
-                    title={`Reclassified from ${catLine.account.name} by a correcting entry`}
-                  >
+                  <div className="max-w-56 pl-2 text-xs wrap-break-word whitespace-normal text-muted-foreground">
                     Reclassified from {catLine.account.name} by a correcting entry
                   </div>
                 ) : (
                   why &&
                   !UNCATEGORIZED_CODES.has(catLine.account.code) && (
-                    <div className="max-w-56 truncate pl-2 text-[11px] text-muted-foreground" title={why}>
-                      {why}
-                    </div>
+                    <div className="max-w-56 pl-2 text-xs wrap-break-word whitespace-normal text-muted-foreground">{why}</div>
                   )
                 )}
               </div>
@@ -331,14 +331,14 @@ export default function TransactionRow({
           {formatUSD(shownCents, { signed: "always" })}
           {/* A foreign-currency bank line: what the bank itself moved (A5-30). */}
           {bankLine?.nativeCurrency && (bankLine.nativeDebitCents || bankLine.nativeCreditCents) ? (
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-xs text-muted-foreground">
               {formatMoney(bankLine.nativeDebitCents || bankLine.nativeCreditCents || 0, bankLine.nativeCurrency)}
               {bankLine.fxRateToUsd ? ` @ ${bankLine.fxRateToUsd.toFixed(4)}` : ""}
             </div>
           ) : null}
         </TableCell>
         <TableCell className="pr-4 text-right whitespace-nowrap">
-          {labels.length > 0 && (
+          {canEdit && labels.length > 0 && (
             <LabelsButton
               txnId={txn.id}
               labels={labels}
@@ -352,7 +352,7 @@ export default function TransactionRow({
             description={txn.description}
             subject={rowLabel}
             notes={txn.notes}
-            canWrite={canWriteNotes}
+            canWrite={canEdit}
           />
           <DocumentsButton
             transactionId={txn.id}
@@ -360,6 +360,7 @@ export default function TransactionRow({
             subject={rowLabel}
             documents={txn.documents}
             locked={locked}
+            canEdit={canEdit}
           />
           {hasLines ? (
             <Button
@@ -390,7 +391,7 @@ export default function TransactionRow({
               </div>
               <div className="flex items-center gap-2">
                 {/* Closed period: the category moves by a correcting entry dated today (S34). */}
-                {locked && !isTransfer && !isReversed && catLine && shown && !isSplit && (
+                {canEdit && locked && !isTransfer && !isReversed && catLine && shown && !isSplit && (
                   <ReclassifyButton
                     lineId={catLine.id}
                     current={shown}
@@ -408,7 +409,10 @@ export default function TransactionRow({
                 {editable && isTransfer && (
                   <UnmatchTransferButton txnId={txn.id} description={rowLabel} />
                 )}
-                {editable && (
+                {/* In a closed period too: Reverse, dated today, is how an entry
+                    there is cancelled. A pending charge is replaced when it
+                    settles, so it has none of these. */}
+                {canEdit && !txn.isPending && (
                   <EntryActions
                     entryId={txn.journalEntry.id}
                     memo={txn.journalEntry.memo}
@@ -417,6 +421,7 @@ export default function TransactionRow({
                     isTransfer={isTransfer}
                     notes={txn.notes.length}
                     canRecur={txn.canRecur}
+                    locked={locked}
                     label={rowLabel}
                   />
                 )}

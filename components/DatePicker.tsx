@@ -21,12 +21,17 @@ export default function DatePicker({
   className,
   id,
   "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
 }: {
   value: string;
   onChange: (value: string) => void;
   className?: string;
   id?: string;
   "aria-label"?: string;
+  /** For a date a form refused, and the hint or error that goes with it. */
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }) {
   const [open, setOpen] = useState(false);
   // Local midnight for the calendar (react-day-picker works in local time);
@@ -45,6 +50,8 @@ export default function DatePicker({
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-label={ariaLabel ? `${ariaLabel}: ${label ?? "no date"}` : undefined}
+          aria-invalid={ariaInvalid || undefined}
+          aria-describedby={ariaDescribedBy}
           className={cn("justify-start font-normal", !date && "text-muted-foreground", className)}
         >
           <CalendarIcon />
@@ -55,14 +62,17 @@ export default function DatePicker({
       <PopoverContent className="w-auto p-0" align="start" aria-label={ariaLabel ?? "Pick a date"}>
         <Calendar
           mode="single"
+          // Focus opens on the chosen day (or today), not on the month list.
+          autoFocus
           selected={date}
           defaultMonth={date}
           captionLayout="dropdown"
           startMonth={FAR_PAST}
           endMonth={new Date(thisYear + 5, 11)}
           onSelect={(d) => {
-            if (!d) return;
-            onChange(calendarDay(d));
+            // No day comes back for a press on the one already chosen: the
+            // date stays, and the picker closes as for any other choice.
+            if (d) onChange(calendarDay(d));
             setOpen(false);
           }}
         />

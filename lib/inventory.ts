@@ -35,7 +35,7 @@ const unlocked = async (tx: TenantDb, date: Date) => {
 
 // ── Items ───────────────────────────────────────────────────────────────────
 
-export type ItemInput = { name: string; sku: string | null; unitPriceCents: number; clientReference?: string };
+type ItemInput = { name: string; sku: string | null; unitPriceCents: number; clientReference?: string };
 
 function cleanItem(input: ItemInput) {
   const name = input.name.replace(/\s+/g, " ").trim();
@@ -47,16 +47,33 @@ function cleanItem(input: ItemInput) {
   return { name, sku, unitPriceCents: input.unitPriceCents };
 }
 
+/**
+ * Whether an asset's name says it is where goods for sale wait. "Inventory" as
+ * a word, or a name that is "Stock" itself ("Stock", "Stock on hand"): the
+ * word alone is as often shares ("Stock Subscription Receivable", "Investment
+ * in Common Stock"), and an item tied to one of those posts every purchase
+ * and every cost of goods sold to it.
+ */
+export function isInventoryName(name: string): boolean {
+  const n = name.replace(/\s+/g, " ").trim();
+  if (/\b(subscriptions?|receivables?|investments?|common|preferred|reserves?)\b/i.test(n)) return false;
+  return /\binventory\b/i.test(n) || /^(stock|stock (on|in) hand|stock held for (sale|resale))$/i.test(n);
+}
+
 /** The account goods wait on, or the one they cost when sold: the chart's own, else one made in its usual place. */
 async function stockAccount(tx: TenantDb, which: "inventory" | "cogs"): Promise<string> {
   const all = await tx.account.findMany({ orderBy: { code: "asc" }, select: { id: true, code: true, name: true, type: true, taxLine: true, isCash: true, isArchived: true } });
   const want =
     which === "inventory"
-      ? { type: "ASSET" as const, code: "1300", last: 1399, name: "Inventory", description: "Goods bought to sell, at cost, until they sell.", taxLine: null, is: (a: (typeof all)[number]) => /\binventory\b|\bstock\b/i.test(a.name) && !isCashAccount(a) }
+      ? { type: "ASSET" as const, code: "1300", last: 1399, name: "Inventory", description: "Goods bought to sell, at cost, until they sell.", taxLine: null, is: (a: (typeof all)[number]) => isInventoryName(a.name) && !isCashAccount(a) }
       : { type: "EXPENSE" as const, code: "6000", last: 6099, name: "Cost of Goods Sold", description: "What the goods you sold cost you.", taxLine: "cogs", is: (a: (typeof all)[number]) => (a.taxLine === "cogs" || a.taxLine === null) && /cost of (goods|sales)|\bcogs\b/i.test(a.name) };
   const named = all.filter((a) => a.type === want.type && !a.isArchived && want.is(a));
   // One on the tax form's own line before one with none, as an imported chart's has.
-  const found = named.find((a) => a.code === want.code) ?? named.find((a) => a.taxLine === want.taxLine) ?? named[0];
+  // Every asset has no tax line, so that test picks nothing among them: there, a name that says Inventory before one that says Stock.
+  const found =
+    named.find((a) => a.code === want.code) ??
+    (which === "inventory" ? named.find((a) => /\binventory\b/i.test(a.name)) : named.find((a) => a.taxLine === want.taxLine)) ??
+    named[0];
   if (found) return found.id;
   const taken = new Set(all.map((a) => a.code));
   let code = Number(want.code);
@@ -69,9 +86,9 @@ async function stockAccount(tx: TenantDb, which: "inventory" | "cogs"): Promise<
   return made.id;
 }
 
-const skuTaken = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
+const uniqueClash = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 
-export async function saveItem(db: WorkspaceDb, input: ItemInput, id?: string): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+export async function saveItem(db: WorkspaceDb, input: ItemInput, id?: string, retried = false): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const again = async () =>
     !id && input.clientReference ? await db.item.findFirst({ where: { clientReference: input.clientReference }, select: { id: true } }) : null;
   try {
@@ -91,9 +108,17 @@ export async function saveItem(db: WorkspaceDb, input: ItemInput, id?: string): 
       return { ok: true as const, id: made.id };
     });
   } catch (e) {
-    if (!skuTaken(e)) return fail(e);
+    if (!uniqueClash(e)) return fail(e);
     const raced = await again();
-    return raced ? { ok: true, id: raced.id } : { ok: false, error: `Another item already has the SKU ${input.sku?.trim()}.` };
+    if (raced) return { ok: true, id: raced.id };
+    // Asked of the table, not of the error: a write refused inside a scoped
+    // batch doesn't say which index refused it.
+    const sku = input.sku?.trim();
+    if (sku && (await db.item.count({ where: { sku, ...(id ? { NOT: { id } } : {}) } })) > 0) return { ok: false, error: `Another item already has the SKU ${sku}.` };
+    // Not the SKU: two first items at once each made the Inventory account,
+    // and this one lost. The account is there now, so once more finds it.
+    if (!id && !retried) return await saveItem(db, input, undefined, true);
+    return fail(e);
   }
 }
 
@@ -118,8 +143,12 @@ export async function removeItem(db: WorkspaceDb, id: string): Promise<{ ok: tru
 }
 
 export async function restoreItem(db: WorkspaceDb, id: string): Promise<Result> {
-  const r = await db.item.updateMany({ where: { id }, data: { isArchived: false } });
-  return r.count ? { ok: true } : { ok: false, error: "Item not found." };
+  try {
+    const r = await db.item.updateMany({ where: { id }, data: { isArchived: false } });
+    return r.count ? { ok: true } : { ok: false, error: "Item not found." };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 // ── Moving stock ────────────────────────────────────────────────────────────
@@ -134,7 +163,7 @@ async function lockItems(tx: TenantDb, ids: string[]) {
 }
 type LockedItem = Awaited<ReturnType<typeof lockItems>>[number];
 
-export type OnHand = { quantityMilli: number; valueCents: number };
+type OnHand = { quantityMilli: number; valueCents: number };
 
 async function onHand(tx: TenantDb, itemId: string, through?: Date): Promise<OnHand> {
   const s = await tx.stockMovement.aggregate({ where: { itemId, ...(through ? { date: { lte: through } } : {}) }, _sum: { quantityMilli: true, costCents: true } });
@@ -298,7 +327,7 @@ async function byHand<T>(
   again: (tx: TenantDb, booked: Booked) => Promise<T | null>
 ): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
   try {
-    const bad = manualDateError(input.date);
+    const bad = manualDateError(input.date, await companyToday(db));
     if (bad) throw new Refused(bad);
     return await db.$tx(async (tx) => {
       const [item] = await lockItems(tx, [input.itemId]);
@@ -501,7 +530,7 @@ export async function returnStock(tx: TenantDb, doc: DocumentRef, closed: boolea
 
 // ── Reading it ──────────────────────────────────────────────────────────────
 
-export type ItemRow = {
+type ItemRow = {
   id: string;
   name: string;
   sku: string | null;
@@ -526,7 +555,7 @@ export async function listItems(db: TenantDb, where: Prisma.ItemWhereInput = {})
   }));
 }
 
-export type InventoryTie = {
+type InventoryTie = {
   stockCents: number;
   cashCents: number;
   accrualCents: number;

@@ -22,19 +22,18 @@ import {
   nonCash,
 } from "@/lib/runway";
 import { booksLockedThrough } from "@/lib/lock";
-import { resolvePeriod } from "@/lib/period";
+import { DAY_MS, resolvePeriod } from "@/lib/period";
 import { needsReview } from "@/lib/transactions";
 
 // The headline figures: cash, burn, runway, revenue. Shared by the Overview
 // page and the MCP tool, so an assistant asked "what's our runway" gives the
 // number on the screen (M7 — one computation per figure).
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A card on autopay is paid at least monthly; this long with none booked means the payments are missing. */
 const UNPAID_CARD_DAYS = 45;
 
-export type OverviewFigures = {
+type OverviewFigures = {
   /** Every account's all-time balance, for anything else a caller wants from it. */
   allBalances: AccountBalance[];
   /** Cash accounts that have ever had a transaction, largest first. */
@@ -247,7 +246,7 @@ export async function overviewFigures(db: TenantDb, now: Date): Promise<Overview
   };
 }
 
-export type UncategorizedBucket = { accountId: string; lines: number };
+type UncategorizedBucket = { accountId: string; lines: number };
 
 /**
  * Lines on the two Uncategorized accounts, money out (6900) and money in

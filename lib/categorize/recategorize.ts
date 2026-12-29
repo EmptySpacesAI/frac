@@ -13,7 +13,9 @@ import { lockForEdit } from "@/lib/journal";
  * Manual journal entries have no transaction and are left alone, and so is
  * anything dated in a closed period (lib/lock.ts) or reversed, and a payment
  * to a founder the founder logic would file to 2600 or 5210 (a person splits
- * those).
+ * those), and a line a person moved back to Uncategorized themselves
+ * (JournalLine.keptUncategorized): it waits there for their decision, not for
+ * the vendor table to make it again.
  */
 export async function recategorizeUncategorized(
   db: WorkspaceDb
@@ -48,6 +50,7 @@ export async function recategorizeUncategorized(
         id: true,
         accountId: true,
         debitCents: true,
+        keptUncategorized: true,
         journalEntry: {
           select: {
             transaction: { select: { description: true, amountCents: true } },
@@ -64,7 +67,7 @@ export async function recategorizeUncategorized(
   const moves = new Map<string, string[]>();
   for (const line of lines) {
     const t = line.journalEntry.transaction;
-    if (!t) continue;
+    if (!t || line.keptUncategorized) continue;
     // Direction is the one the booking used, which the bucket keeps: a card
     // refund is a credit in 6900 but still an OUT relationship with the
     // vendor (M20), and so is a bank row booked as a purchase undone — a
@@ -94,7 +97,8 @@ export async function recategorizeUncategorized(
   // write re-checks the entry, so a reversal or a match made meanwhile isn't
   // moved under (R-M15). The lines' rows are locked first, as every edit
   // takes them: without, a reversal still in flight had read the line in its
-  // bucket and mirrored that while this moved it.
+  // bucket and mirrored that while this moved it. A first import can match
+  // thousands of lines, which Prisma's five seconds would roll back whole.
   const recategorized = await db.$tx(async (tx) => {
     await lockForEdit(tx, { lineIds: [...moves.values()].flat() });
     const lockedNow = await booksLockedThrough(tx);
@@ -106,6 +110,7 @@ export async function recategorizeUncategorized(
         where: {
           id: { in: ids },
           accountId: { in: bucketIds },
+          keptUncategorized: false,
           journalEntry: {
             reversedBy: { is: null },
             reversesId: null,
@@ -118,6 +123,6 @@ export async function recategorizeUncategorized(
       n += r.count;
     }
     return n;
-  });
+  }, { timeout: 30_000 });
   return { recategorized, remaining: lines.length - recategorized };
 }

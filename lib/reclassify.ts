@@ -1,4 +1,5 @@
 import type { TenantDb } from "@/lib/db";
+import { lockForEdit } from "@/lib/journal";
 import { entryItem, moveTick, transactionItem } from "@/lib/statements";
 
 // Reclassifying a closed-period transaction (S34) books a correcting entry
@@ -121,6 +122,26 @@ export async function reclassifiedTo(
 }
 
 /**
+ * Row locks for the fold below, taken by the reopen before it touches the
+ * settings row: every correction, its reversal, and the line it corrects, in
+ * lockForEdit's order. Reversing a correction locks that entry and then reads
+ * the books lock; a reopen that changed the lock first and came for the entry
+ * after would wait on it while it waited on the reopen, and Postgres would
+ * abort one of the two.
+ */
+export async function lockReclassifications(tx: TenantDb): Promise<void> {
+  const refs = await tx.journalEntry.findMany({
+    where: { clientReference: { startsWith: RECLASS_PREFIX } },
+    select: { id: true, clientReference: true, reversedBy: { select: { id: true } } },
+  });
+  if (refs.length === 0) return;
+  await lockForEdit(tx, {
+    entryIds: refs.flatMap((r) => (r.reversedBy ? [r.id, r.reversedBy.id] : [r.id])),
+    lineIds: refs.map((r) => reclassifiedLineId(r.clientReference)).filter((id): id is string => !!id),
+  });
+}
+
+/**
  * Once the books reopen, a correction has nothing left to protect: the
  * original line can simply be moved. Each reclassified line goes to where its
  * chain left it and the chain's entries are deleted — no account's balance
@@ -138,18 +159,41 @@ export async function foldReclassifications(tx: TenantDb): Promise<number> {
   });
   const lineIds = [...new Set(refs.map((r) => reclassifiedLineId(r.clientReference)).filter((id): id is string => !!id))];
   const chains = await correctionsOf(tx, lineIds);
+  // A statement per target account and one delete, not three per line: a
+  // company with many corrections reopened inside one transaction's time.
+  const byTarget = new Map<string, string[]>();
   for (const [lineId, chain] of chains) {
-    const last = chain[chain.length - 1];
-    const { journalEntry } = await tx.journalLine.update({
-      where: { id: lineId },
-      data: { accountId: last.to.accountId },
-      select: { journalEntry: { select: { id: true, transaction: { select: { id: true } } } } },
-    });
-    // On a card's statement, the correction's tick is the line's now.
+    const to = chain[chain.length - 1].to.accountId;
+    byTarget.set(to, [...(byTarget.get(to) ?? []), lineId]);
+  }
+  for (const [accountId, ids] of byTarget) await tx.journalLine.updateMany({ where: { id: { in: ids } }, data: { accountId } });
+  const lines = chains.size
+    ? await tx.journalLine.findMany({
+        where: { id: { in: [...chains.keys()] } },
+        select: { id: true, journalEntry: { select: { id: true, transaction: { select: { id: true } } } } },
+      })
+    : [];
+  // On a card's statement, the correction's tick is the line's now. Few
+  // corrections are ticked, so only those are moved.
+  const ticked = new Set(
+    chains.size
+      ? (
+          await tx.statementLine.findMany({
+            where: { itemKey: { in: [...chains.values()].map((chain) => entryItem(chain[chain.length - 1].id)) } },
+            select: { itemKey: true },
+          })
+        ).map((t) => t.itemKey)
+      : []
+  );
+  for (const { id, journalEntry } of lines) {
+    const chain = chains.get(id);
+    const last = chain?.[chain.length - 1];
+    if (!last || !ticked.has(entryItem(last.id))) continue;
     const item = journalEntry.transaction ? transactionItem(journalEntry.transaction.id) : entryItem(journalEntry.id);
     await moveTick(tx, entryItem(last.id), item, last.to.accountId);
-    await tx.journalEntry.deleteMany({ where: { id: { in: chain.map((c) => c.id) } } });
   }
+  const folded = [...chains.values()].flatMap((chain) => chain.map((c) => c.id));
+  if (folded.length > 0) await tx.journalEntry.deleteMany({ where: { id: { in: folded } } });
   const undone = refs.flatMap((r) => (r.reversedBy && reclassifiedLineId(r.clientReference) ? [r.id, r.reversedBy.id] : []));
   if (undone.length > 0) await tx.journalEntry.deleteMany({ where: { id: { in: undone } } });
   return chains.size;

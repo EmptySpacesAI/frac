@@ -49,6 +49,27 @@ export function keysetPage<T extends Place>(rows: T[], limit: number): { rows: T
 }
 
 /**
+ * The rows after a cursor in a list ordered by name, then id: the same keyset,
+ * for a list whose rows are whole in the database (customers), so a page reads
+ * a page and not every row there is.
+ */
+export function afterName(cursor: string | undefined) {
+  if (!cursor) return {};
+  const v = decode(cursor);
+  if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== "string" || typeof v[1] !== "string") throw badCursor();
+  const [name, id] = v;
+  if (name.length > 500 || id.length > 64 || name.includes("\0") || id.includes("\0")) throw badCursor();
+  return { OR: [{ name: { gt: name } }, { name, id: { gt: id } }] } satisfies Prisma.CustomerWhereInput;
+}
+
+/** Splits `limit + 1` rows ordered by name, then id, into the page and the cursor for the next one. */
+export function namePage<T extends { name: string; id: string }>(rows: T[], limit: number): { rows: T[]; nextCursor: string | null } {
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return { rows: page, nextCursor: rows.length > limit && last ? encode([last.name, last.id]) : null };
+}
+
+/**
  * A page of a list that is worked out whole (an invoice's status comes from
  * its payments). The cursor is the last row seen and where it was, for when
  * that row is gone.

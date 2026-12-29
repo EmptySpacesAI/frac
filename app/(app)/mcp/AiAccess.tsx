@@ -38,12 +38,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { ApiTokenAccess } from "@/lib/apiTokens";
 import { createToken, revokeToken } from "./actions";
 
-export type TokenRow = {
+type TokenRow = {
   id: string;
   name: string;
   access: ApiTokenAccess;
@@ -221,15 +221,14 @@ export default function AiAccess({
             <TableBody>
               {tokens.map((t) => (
                 <TableRow key={t.id}>
-                  <TableCell className="w-full max-w-0 pl-6">
-                    <div className="truncate" title={t.name}>
-                      {t.name}
-                    </div>
-                    <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {/* Wrapped, not cut short: two tokens can differ only at the end of a long name, and whose each is comes after it. */}
+                  <TableRowHead className="w-full max-w-0 pl-6 whitespace-normal">
+                    <div className="break-words">{t.name}</div>
+                    <div className="mt-0.5 text-xs break-words text-muted-foreground">
                       {t.viaOAuth ? "Connected app" : <span className="font-mono">rbk_…{t.lastFour}</span>}
                       {t.ownerLabel && ` · ${t.ownerLabel}`}
                     </div>
-                  </TableCell>
+                  </TableRowHead>
                   <TableCell className="whitespace-nowrap">
                     <Badge variant={t.access === "WRITE" ? "warning" : "secondary"}>
                       {ACCESS_LABEL[t.access]}

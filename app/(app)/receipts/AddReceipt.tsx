@@ -25,17 +25,27 @@ export default function AddReceipt({ workspaceId }: { workspaceId: string }) {
     if (!picked.length || busy) return;
     setSending(true);
     const ids: string[] = [];
+    // A file that is waiting here already is kept once, and not counted as added.
+    let already = 0;
     try {
       for (const f of picked) {
         const r = await runAction(() => sendFile("/api/receipts", f, { workspaceId }));
-        if (r.ok && "id" in r && r.id) ids.push(r.id);
+        if (!r.ok || !r.id) continue;
+        ids.push(r.id);
+        if ("isNew" in r && r.isNew === false) already++;
       }
     } finally {
       setSending(false);
     }
-    if (picked.length === 1 && ids.length === 1) return start(() => router.push(`/receipts/${ids[0]}`));
+    const added = ids.length - already;
+    if (picked.length === 1 && ids.length === 1) {
+      if (already) toast.success("That receipt is already here.");
+      return start(() => router.push(`/receipts/${ids[0]}`));
+    }
     if (ids.length) {
-      toast.success(ids.length === 1 ? "1 receipt added." : `${ids.length} receipts added.`);
+      const here = already === 1 ? "1 was already here." : `${already} were already here.`;
+      const went = added === 1 ? "1 receipt added." : `${added} receipts added.`;
+      toast.success(already === 0 ? went : added === 0 ? (already === 1 ? "That receipt is already here." : "Those receipts are already here.") : `${went} ${here}`);
       // A fetch to a route, not an action: the fresh list doesn't come back with it.
       start(() => router.refresh());
     }
@@ -48,11 +58,11 @@ export default function AddReceipt({ workspaceId }: { workspaceId: string }) {
       {/* Where there is a camera to open: a touch screen. */}
       <Button className="hidden pointer-coarse:inline-flex" aria-disabled={busy} onClick={() => !busy && camera.current?.click()}>
         {busy ? <Spinner /> : <Camera />}
-        Take a photo
+        {busy ? "Adding…" : "Take a photo"}
       </Button>
       <Button className="pointer-coarse:hidden" aria-disabled={busy} onClick={() => !busy && files.current?.click()}>
         {busy ? <Spinner /> : <Upload />}
-        Add receipts
+        {busy ? "Adding…" : "Add receipts"}
       </Button>
       <Button variant="outline" className="hidden pointer-coarse:inline-flex" aria-disabled={busy} onClick={() => !busy && files.current?.click()}>
         <Upload />

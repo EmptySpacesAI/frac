@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Money from "@/components/Money";
 import { Card } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
 import { AGE_BUCKETS, type ageing } from "@/lib/documentMath";
 import { cn } from "@/lib/utils";
 
@@ -29,9 +29,10 @@ export default function AgeingTable({ aged, party, href }: { aged: ReturnType<ty
         <TableBody>
           {aged.rows.map((r) => (
             <TableRow key={r.partyId ?? r.party}>
-              <TableCell className="max-w-64 truncate pl-4">
+              {/* Wrapped, not cut short: two long names that begin alike have to be told apart. */}
+              <TableRowHead className="max-w-64 pl-4 break-words whitespace-normal">
                 <Link href={href(r)} className="hover:underline">{r.party}</Link>
-              </TableCell>
+              </TableRowHead>
               {r.buckets.map((c, i) => amount(c, i))}
               <TableCell className="pr-4 text-right font-mono font-medium"><Money cents={r.totalCents} /></TableCell>
             </TableRow>
@@ -39,7 +40,7 @@ export default function AgeingTable({ aged, party, href }: { aged: ReturnType<ty
         </TableBody>
         <TableFooter>
           <TableRow className="hover:bg-transparent">
-            <TableCell className="pl-4">Total</TableCell>
+            <TableRowHead className="pl-4 font-[weight:inherit]">Total</TableRowHead>
             {aged.buckets.map((c, i) => amount(c, i, true))}
             <TableCell className="pr-4 text-right font-mono"><Money cents={aged.totalCents} /></TableCell>
           </TableRow>

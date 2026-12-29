@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { RECLASS_PREFIX } from "@/lib/reclassify";
+import { QBO_REFERENCE_PREFIX } from "@/lib/accounts";
 
 // Entries the app writes and keeps right by itself are found again by their
 // clientReference, "<prefix><what it is for>". So nobody else's reference may
@@ -27,7 +28,11 @@ export const BILL_PAYMENT_PREFIX = "billpay:";
 /** "recur:<id>:2026-03-31" — what a recurring entry booked for that day (lib/recurring.ts). An entry like any other from then on: it can be edited, reversed or deleted. */
 export const RECURRING_PREFIX = "recur:";
 
-const RESERVED = [RECLASS_PREFIX, DEPRECIATION_PREFIX, DISPOSAL_PREFIX, MILEAGE_PREFIX, STOCK_PREFIX, INVOICE_PAYMENT_PREFIX, BILL_PAYMENT_PREFIX, TOOL_REFERENCE_PREFIX, RECURRING_PREFIX];
+// QBO_REFERENCE_PREFIX marks books brought in from another ledger: the Mercury
+// feed starts after the latest such entry on its account
+// (lib/syncMercury.ts → statementsThrough), so one typed in under that mark
+// would make the feed pass over rows it had not imported.
+const RESERVED = [RECLASS_PREFIX, DEPRECIATION_PREFIX, DISPOSAL_PREFIX, MILEAGE_PREFIX, STOCK_PREFIX, INVOICE_PAYMENT_PREFIX, BILL_PAYMENT_PREFIX, TOOL_REFERENCE_PREFIX, RECURRING_PREFIX, QBO_REFERENCE_PREFIX];
 
 /** The prefix a caller's own reference may not use, or null. */
 export function reservedPrefix(clientReference: string | null | undefined): string | null {

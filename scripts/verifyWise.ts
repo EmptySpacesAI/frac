@@ -22,9 +22,11 @@ import {
   resolveWiseExternalId,
   statementGap,
   storedWiseInstant,
+  closedBalances,
   type WiseCtx,
 } from "@/lib/syncWise";
 import { pickWiseProfile, statementWindows, type WiseStatementTxn } from "@/lib/wise";
+import { Refused } from "@/lib/result";
 import { toMinorUnits, toUsdCents, formatMoney } from "@/lib/currency";
 import type { JournalLineInput } from "@/lib/journal";
 import { makeCategorizer } from "@/lib/categorize";
@@ -91,7 +93,14 @@ console.log("\n— which profile (S41) —");
   check("the one business profile is chosen", pick([{ id: 1, type: "PERSONAL" }, { id: 2, type: "BUSINESS" }]) === 2);
   check("two business profiles: refused, naming both", /2 business profiles.*Acme.*Old Co/.test(String(pick([{ id: 2, type: "BUSINESS", fullName: "Acme Inc" }, { id: 3, type: "BUSINESS", fullName: "Old Co" }]))));
   check("a lone personal profile is never assumed", /no business profile/.test(String(pick([{ id: 1, type: "PERSONAL", fullName: "Jo" }]))));
+  let thrown: unknown;
+  try { pickWiseProfile([]); } catch (e) { thrown = e; }
+  check("its refusals are refusals: the only errors whose words reach the connect dialog", thrown instanceof Refused);
 }
+
+console.log("\n— a currency the books hold that Wise shows no balance for —");
+check("the held currencies no balance answered for, whatever their case", closedBalances(["USD", "eur", "GBP", "EUR"], ["usd", "GBP"]).join() === "EUR");
+check("none when every held currency still has its balance, or none is held", closedBalances(["USD"], ["USD", "JPY"]).length === 0 && closedBalances([], ["USD"]).length === 0);
 
 console.log("\n— statement windows (469-day cap) —");
 const w1 = statementWindows(new Date("2026-01-01"), new Date("2026-06-01"));
@@ -326,7 +335,7 @@ console.log("\n— direction: `type` is authoritative, sign is only a fallback �
   // a `type === "CREDIT" || value > 0` test books every outflow as income.
   check("explicit DEBIT wins over a positive amount", isInflow(txn({ type: "DEBIT", amount: { value: 42.5, currency: "USD" } })) === false);
   check("explicit CREDIT wins over a negative amount", isInflow(txn({ type: "CREDIT", amount: { value: -42.5, currency: "USD" } })) === true);
-  check("falls back to sign when type is absent", isInflow(txn({ type: undefined as any, amount: { value: 5, currency: "USD" } })) === true);
+  check("falls back to sign when type is absent", isInflow(txn({ type: undefined as unknown as WiseStatementTxn["type"], amount: { value: 5, currency: "USD" } })) === true);
   check("a DEBIT/positive disagreement is flagged", directionConflict(txn({ type: "DEBIT", amount: { value: 42.5, currency: "USD" } })));
   check("a CREDIT/negative disagreement is flagged", directionConflict(txn({ type: "CREDIT", amount: { value: -42.5, currency: "USD" } })));
   check("the documented convention is not flagged", !directionConflict(txn({ type: "DEBIT", amount: { value: -42.5, currency: "USD" } })));
@@ -341,9 +350,9 @@ console.log("\n— unvalidated JSON shapes —");
   // Live values arrive as JSON numbers (verified 2026-09-03), so the num()
   // coercions are belt-and-braces rather than load-bearing — but the shape is
   // still unvalidated, so a stringified amount must not flip a direction.
-  const t = txn({ amount: { value: -20, currency: "USD" }, totalFees: { value: "0.35" as any, currency: "USD" }, details: { type: "CARD" } });
+  const t = txn({ amount: { value: -20, currency: "USD" }, totalFees: { value: "0.35" as unknown as number, currency: "USD" }, details: { type: "CARD" } });
   check("a stringified totalFees is ignored like any other", wiseLinesFor(t, ctx, { wiseAccountId: "acc_usd", currency: "USD", usdCents: 2000, nativeUnits: 2000, rate: 1 }).ok);
-  check("a string amount still reads as an inflow", isInflow(txn({ type: undefined as any, amount: { value: "5.00" as any, currency: "USD" } })) === true);
+  check("a string amount still reads as an inflow", isInflow(txn({ type: undefined as unknown as WiseStatementTxn["type"], amount: { value: "5.00" as unknown as number, currency: "USD" } })) === true);
 }
 
 console.log("\n— interest is declared by the feed, so it books to Other Income —");

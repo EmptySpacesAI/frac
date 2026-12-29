@@ -2,10 +2,9 @@
 
 A **workspace** is one company's books. `Workspace`, `Membership` (user ↔ workspace,
 role `OWNER` | `ACCOUNTANT` | `MEMBER` | `VIEWER`), `Invitation` and `User` are global. Every ledger table —
-`Account`, `JournalEntry`, `JournalLine`, `Transaction`, `CategoryRule`, `Document`,
-`DocumentContent`, `TransactionNote`, `ActivityEvent`, `Label`, `TransactionTag`, `StatementReconciliation`, `StatementLine`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`,
-`FixedAsset`, `MileageTrip`, `RecurringEntry`, `RecurringLine`, `HomeOffice`, `AiSuggestion`, `AiUsage`, `WorkspaceSettings` (the
-bank tokens) — has a `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
+`Account`, `JournalEntry`, `JournalLine`, `Transaction`, the invoices, bills, receipts and the rest, down to
+`WorkspaceSettings` (the bank tokens); `TENANT_TABLES` in `lib/db.ts` is the list, kept there and not
+here — has a `workspaceId`, and **Postgres, not app code, decides which rows a request can see.**
 
 Roles are defined in `lib/roles.ts` and enforced in `lib/auth/workspace.ts` —
 `requireRenderedOwner`, `requireRenderedCloser`, and `requireEditor` for anything that
@@ -31,9 +30,7 @@ How a request gets its books:
    pooled connection. `db.$tx(fn)` is the interactive-transaction form; `db` has no
    `$transaction`, on purpose.
 3. Each ledger table's policy (`prisma/migrations/20260929180000_workspaces`, and
-   each later table's own migration — `CategoryRule`, `Document`, `DocumentContent`,
-   `ActivityEvent`, `Label`, `TransactionTag`, `StatementReconciliation`, `StatementLine`, `BudgetLine`, `TaxParty`, `Loan`, `LoanPayment`, `FixedAsset`, `MileageTrip`, `RecurringEntry`, `RecurringLine`, `HomeOffice`,
-   `AiSuggestion`, `AiUsage`; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
+   each later table's own migration; the list is `TENANT_TABLES` in `lib/db.ts`) shows and accepts a row only
    when `workspaceId = current_workspace_id()`. `workspaceId` defaults to the same
    function, so inserts never name a workspace.
 
@@ -59,6 +56,11 @@ What that buys, all checked by `pnpm run verify:rls`:
 
 `systemDb` is for the global tables only — auth, API tokens, the cron loop, `pnpm workspace`.
 
+One pair of global tables is written through a company's own client: the AI day counts for a
+person and for the whole server (`AiUserUsage`, `AiServerUsage`; no `workspaceId`, so no
+policy and no entry in either list below). `lib/ai/usage.ts` counts a call against them in
+the same transaction as the company's `AiUsage`, so the three move together.
+
 ## The guard
 
 Superusers, `BYPASSRLS` roles and the **table owner** skip RLS entirely — the
@@ -66,9 +68,13 @@ policies are `ENABLE`d, not `FORCE`d, so migrations and the nightly `pg_dump` ca
 as the owner. Connected as any of those, isolation silently disappears. So before the
 first scoped query, `assertRlsInForce()` checks who the app is connected as and
 fails every ledger query with an explanation if RLS wouldn't apply. It also reads the
-catalog for every table with a `workspaceId` column: one in neither `TENANT_TABLES` nor
-`GLOBAL_TABLES_WITH_WORKSPACE` (`Membership`, `Invitation`, `ApiToken`, `OAuthCode`) is a
-ledger table nobody listed, so nothing checked its policy, and that fails too. If books
+catalog for every table with a `workspaceId` column. A listed one must have its policy
+and no other: a second policy that lets every row through fails. One in neither
+`TENANT_TABLES` nor `GLOBAL_TABLES_WITH_WORKSPACE` (both lists are in `lib/db.ts`; the
+second is the global tables that carry a `workspaceId` anyway, read through `systemDb`
+by design: `Membership`, `Invitation`, `ApiToken`, `OAuthCode` and `InvoiceLink`) is a
+ledger table nobody listed: it fails too, unless it already has the workspace policy,
+which is the next release's table seen by this one. If books
 is down with *"Row-level security would not isolate workspaces"*, `APP_DATABASE_URL` is
 pointing at the wrong role, or a migration added a table that step 4 below missed.
 
@@ -109,14 +115,14 @@ Someone in two or more companies gets a **Clients** page (`/clients`, first in t
 for an accountant keeping the books of several: what each has to review, when its banks last
 synced or which one has a problem, and the date it is closed through, with one click into
 each. `clientCompanies` (`lib/clients.ts`) reads the person's own memberships and then asks
-each company through its own `workspaceDb`, three at a time, so no query spans two companies.
+each company through its own `workspaceDb`, two at a time on one connection each, so no query spans two companies; a company whose figures can't be read says so on its row.
 `verify:team` covers it.
 
 ## Managing workspaces
 
 Self-serve, in the UI ("company" there; "workspace" in the code): a new sign-in
 creates one on `/welcome` (or joins one they were invited to), the sidebar switcher
-adds another (`/companies/new`, at most 10 per creator), and **Team** invites and
+adds another (`/companies/new`, at most 10 per creator, and no more than 10 made by one person in any 24 hours, deleted ones included: `CompanyCreation`), and **Team** invites and
 removes people, changes their role, and lets anyone leave. **Accountant**
 (`ACCOUNTANT`) is for a CPA or a bookkeeper: a member who also closes and reopens the
 books. **View only** (`VIEWER`) is for an advisor or a board member: every page and
@@ -126,7 +132,7 @@ ever reads, whatever it was made with. Only an `OWNER` can
 manage the company and its team, and the last owner can't be removed, demoted or
 leave — they delete the company instead (Settings → General → Delete company, with
 its name typed back; `deleteWorkspace` in `lib/workspaces.ts`). When an owner is removed,
-leaves or stops being one, the invitations they sent and nobody has accepted are withdrawn. Anyone can delete their
+leaves, deletes their account or stops being one, the invitations they sent and nobody has accepted are withdrawn. Anyone can delete their
 own account from the user menu (email typed back; refused while they're a company's only
 owner — `deleteUserAccount`), and Year-end downloads everything since the books began as
 one ZIP (`year=all`). The CLI does the same things for support, plus disabling a user

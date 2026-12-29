@@ -13,7 +13,7 @@ import { profileOf } from "@/lib/workspaces";
 // meals limit is said, never applied — and what has no line is listed on its
 // own rather than dropped, so the report adds up to the P&L's net income.
 
-export type TaxCategoryTotal = {
+type TaxCategoryTotal = {
   category: TaxCategory;
   label: string;
   note?: string;
@@ -29,7 +29,7 @@ export type TaxLine = {
   categories: TaxCategoryTotal[];
 };
 
-export type TaxReport = {
+type TaxReport = {
   form: { id: TaxForm; name: string; short: string; revision: number } | null;
   /** Why there is no form: a nonprofit files one we don't map; anyone else hasn't said what the company is. */
   noForm: "nonprofit" | "not-set" | null;
@@ -62,12 +62,15 @@ function lineOrder(line: string | null): [number, number, string] {
 export async function taxReport(db: TenantDb, from: Date, to: Date): Promise<TaxReport> {
   // Both go by calendar year, so only a report on one can take them.
   const calendarYear = from.getMonth() === 0 && from.getDate() === 1 && to.getFullYear() === from.getFullYear() ? from.getFullYear() : null;
-  const [{ year }, settings, homeOffice, mileage] = await Promise.all([
+  const [{ year }, settings, mileage] = await Promise.all([
     windowedBalances(db, [{ key: "year", from, to }]),
     db.workspaceSettings.findFirst({ select: { entityType: true, industry: true } }),
-    calendarYear === null ? null : homeOfficeDeduction(db, calendarYear),
     calendarYear === null ? null : mileageDeduction(db, calendarYear),
   ]);
+  // After the mileage, and handed its figure: the home office's profit limit
+  // takes unbooked mileage off, and worked it out again beside this, with a
+  // profit and loss of its own, all at once.
+  const homeOffice = calendarYear === null || mileage === null ? null : await homeOfficeDeduction(db, calendarYear, { mileageNotBookedCents: mileage.notBookedCents });
   const profile = profileOf(settings);
   const formId = taxFormOf(profile?.entityType);
   const byCategory = new Map<TaxCategory, TaxCategoryTotal>();

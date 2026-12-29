@@ -3,7 +3,9 @@ import { containsPhrase, merchantKey, normalizeText, searchText } from "@/lib/ca
 import { INFLOW_VENDORS } from "@/lib/categorize/vendors";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { recategorizeLine } from "@/lib/journalEdits";
+import { likeText } from "@/lib/likeText";
 import { booksLockedThrough, isLocked } from "@/lib/lock";
+import { addDays, DAY_MS, toInputDate } from "@/lib/period";
 import { clearingAccountOf, LINE } from "@/lib/tools/accounts";
 import { reclassifiedTo } from "@/lib/reclassify";
 import type { ToolDef } from "@/lib/tools/formats";
@@ -18,16 +20,14 @@ import { toolPrefix } from "@/lib/tools/read";
 // picks. Moving teaches the rule any other category pick does, so the tool's
 // next payouts go to clearing on their own.
 
-const DAY = 86_400_000;
-const dayOf = (d: Date) => Math.floor(d.getTime() / DAY);
-const daysFrom = (d: Date, days: number) => new Date(d.getTime() + days * DAY);
+const dayOf = (d: Date) => Math.floor(d.getTime() / DAY_MS);
 /** Most tools pay out the next working day: over a weekend and a holiday, four days. */
 const PAYOUT = { least: 1, most: 4 };
 /** A payroll is collected before its pay day, and a paper check clears after it. */
 const COLLECTED = { before: 5, after: 3 };
 export const MAX_MOVED = 300;
 
-export type BankRow = {
+type BankRow = {
   lineId: string;
   date: string;
   description: string;
@@ -122,15 +122,15 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
     db.transaction.findMany({
       where: {
         date: {
-          gte: new Date((first - (sales ? 0 : COLLECTED.before)) * DAY),
-          lt: daysFrom(new Date(last * DAY), (sales ? most + 7 : COLLECTED.after) + 1),
+          gte: new Date((first - (sales ? 0 : COLLECTED.before)) * DAY_MS),
+          lt: addDays(new Date(last * DAY_MS), (sales ? most + 7 : COLLECTED.after) + 1),
         },
         amountCents: sales ? { gt: 0 } : { lt: 0 },
         isPending: false,
         isIgnored: false,
         transferPairId: null,
         // Every word of one phrase is in it; which rows really say it is decided below, on whole words.
-        OR: phrases.map((p) => ({ AND: p.split(" ").map((w) => ({ description: { contains: w, mode: "insensitive" as const } })) })),
+        OR: phrases.map((p) => ({ AND: p.split(" ").map((w) => ({ description: { contains: likeText(w), mode: "insensitive" as const } })) })),
         journalEntry: { is: { reversesId: null, reversedBy: { is: null }, lines: { some: { account: { type: sales ? "INCOME" : "EXPENSE" } } } } },
       },
       orderBy: [{ date: "asc" }, { id: "asc" }],
@@ -180,7 +180,7 @@ async function find(db: TenantDb, tool: ToolDef, search?: string | null) {
     return [
       {
         lineId: counted[0].id,
-        date: t.date.toISOString().slice(0, 10),
+        date: toInputDate(t.date),
         description: t.description,
         cents: counted.reduce((n, l) => n + Math.abs(l.debitCents - l.creditCents), 0),
         from: `${counted[0].account.code} ${counted[0].account.name}`,
@@ -229,7 +229,8 @@ export async function toolBank(db: TenantDb, tool: ToolDef, search?: string | nu
 /**
  * Moves the picked rows to where they belong, each as a category pick is
  * (lib/journalEdits.ts): refused in a closed period, and learned. The ids come
- * from the browser, so only rows this finds itself are moved.
+ * from the browser, so only rows this finds itself are moved. Each is its own
+ * write, so one refused partway leaves the ones before it moved (`partial`).
  *
  * A rule files every row under its name, now and at each sync, so none is
  * learned from a name that isn't the tool's alone ("ORIG CO NAME GUSTO" is its
@@ -242,7 +243,7 @@ export async function moveToClearing(
   tool: ToolDef,
   lineIds: string[],
   search?: string | null
-): Promise<{ ok: true; moved: number; taught: boolean } | { ok: false; error: string }> {
+): Promise<{ ok: true; moved: number; taught: boolean } | { ok: false; error: string; partial?: { moved: number } }> {
   const found = await find(db, tool, search);
   const picked = new Set(lineIds);
   const rows = (found?.rows ?? []).filter((r) => picked.has(r.lineId) && !r.stuck).slice(0, MAX_MOVED);
@@ -258,7 +259,7 @@ export async function moveToClearing(
     ? await db.transaction.findMany({
         where: {
           amountCents: tool.kind === "sales" ? { gt: 0 } : { lt: 0 },
-          OR: keys.map((k) => ({ AND: words(k).map((w) => ({ description: { contains: w, mode: "insensitive" as const } })) })),
+          OR: keys.map((k) => ({ AND: words(k).map((w) => ({ description: { contains: likeText(w), mode: "insensitive" as const } })) })),
           journalEntry: { is: { reversesId: null, reversedBy: { is: null } } },
         },
         select: {
@@ -291,7 +292,8 @@ export async function moveToClearing(
   for (const r of rows) {
     const learn = r.learn && teaches.get(r.key) === true;
     const done = await recategorizeLine(db, r.lineId, r.to.id, { learn });
-    if (!done.ok) return { ok: false, error: moved ? `${done.error} ${moved} of ${rows.length} were moved before that.` : done.error };
+    // What moved before the one that was refused is in the books: said, so it is shown and recorded.
+    if (!done.ok) return moved ? { ok: false, error: `${done.error} ${moved} of ${rows.length} were moved before that.`, partial: { moved } } : { ok: false, error: done.error };
     moved++;
     if (!done.learned) taught = false;
   }

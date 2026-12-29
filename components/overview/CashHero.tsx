@@ -5,7 +5,7 @@ import { formatUSD } from "@/lib/money";
 import Money from "@/components/Money";
 import { TriangleAlert } from "lucide-react";
 import { formatDate, formatMonthLong } from "@/lib/period";
-import { formatRunway, type Runway } from "@/lib/runway";
+import { formatRunway, RUNWAY_CAP_MONTHS, type Runway } from "@/lib/runway";
 import type { CashPoint } from "@/lib/timeseries";
 import { cn } from "@/lib/utils";
 import BankLogo from "@/components/BankLogo";
@@ -219,7 +219,7 @@ export default function CashHero({
             "—"
           ) : (
             <>
-              {runway.months > 120 ? "120+" : runway.months.toFixed(1)}
+              {runway.months > RUNWAY_CAP_MONTHS ? `${RUNWAY_CAP_MONTHS}+` : runway.months.toFixed(1)}
               <span className="ml-2 font-sans text-xl text-muted-foreground">months</span>
             </>
           )}
@@ -235,9 +235,15 @@ export default function CashHero({
                   : "The books don't cover a full month yet — runway reads once they do."
                 : (
                   <>
-                    Cash lasts until{" "}
-                    <span className="text-foreground">{formatMonthLong(runway.outDate)}</span> at last month&rsquo;s
-                    spending
+                    {runway.outDate ? (
+                      <>
+                        Cash lasts until{" "}
+                        <span className="text-foreground">{formatMonthLong(runway.outDate)}</span>
+                      </>
+                    ) : (
+                      "Cash lasts more than ten years"
+                    )}{" "}
+                    at last month&rsquo;s spending
                     {cardOwed > 0 && (
                       <>
                         , once the <span className="font-mono">{formatUSD(cardOwed)}</span> owed on cards is paid

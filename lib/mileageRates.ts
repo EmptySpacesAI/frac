@@ -7,7 +7,7 @@
 // A new rate is a new line here: until it is added, trips from that day are
 // kept without an amount, and nothing is booked for them.
 
-export type MileageRate = {
+type MileageRate = {
   from: Date;
   /** The last day it is for. */
   to: Date;
@@ -18,7 +18,7 @@ export type MileageRate = {
 
 const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
-export const MILEAGE_RATES: MileageRate[] = [
+const MILEAGE_RATES: MileageRate[] = [
   { from: day("2024-01-01"), to: day("2024-12-31"), tenthCents: 670, source: "IR-2023-239" },
   { from: day("2025-01-01"), to: day("2025-12-31"), tenthCents: 700, source: "IR-2024-312" },
   { from: day("2026-01-01"), to: day("2026-06-30"), tenthCents: 725, source: "IR-2025-128" },
@@ -45,9 +45,16 @@ export function tripCents(trip: { date: Date; milesTenths: number }): number | n
   return rate && Math.round((trip.milesTenths * rate.tenthCents) / 100);
 }
 
-/** "1,234.5" miles as tenths, or null: a number over 0 with at most one decimal. */
+/**
+ * "1,234.5" miles as tenths, or null: a number over 0 with at most one decimal.
+ * A comma is read only where it groups thousands, as parseMoneyInput has it:
+ * "12,4" is somebody's decimal comma, and taking the comma out would make it
+ * 124 miles.
+ */
 export function parseMiles(raw: string): number | null {
-  const s = raw.trim().replace(/,/g, "");
+  const typed = raw.trim();
+  if (typed.includes(",") && !/^\d,\d{3}(\.\d?)?$/.test(typed)) return null;
+  const s = typed.replace(/,/g, "");
   if (!/^\d{1,4}(\.\d?)?$|^\.\d$/.test(s)) return null;
   const tenths = Math.round(Number(s) * 10);
   return tenths > 0 ? tenths : null;

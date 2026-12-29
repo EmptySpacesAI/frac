@@ -17,6 +17,7 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { BRAND } from "@/lib/brand";
 import { GENERAL, NAV_FOOTER, currentNavItem, navFor, type NavItem } from "./nav";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
 import NavUser from "./NavUser";
@@ -39,7 +40,7 @@ export default function AppSidebar({
   // Looked up once, not per link.
   const pathname = usePathname();
   const current = currentNavItem(pathname)?.href;
-  const { setOpenMobile } = useSidebar();
+  const { setOpenMobile, isMobile, triggerRef } = useSidebar();
   const settings = useSettingsDialog();
   // On a phone the sidebar is a sheet over the page, and its open state lives
   // in the layout, which navigation keeps: a page picked from it — or "New
@@ -84,9 +85,11 @@ export default function AppSidebar({
                     aria-haspopup="dialog"
                     onClick={() => {
                       // On a phone the sidebar is a sheet; close it so the
-                      // dialog isn't opened behind it.
+                      // dialog isn't opened behind it. This button goes with
+                      // the sheet, so General hands focus back to the
+                      // header's button instead when it closes.
                       setOpenMobile(false);
-                      settings.open();
+                      settings.open(isMobile ? triggerRef.current : undefined);
                     }}
                   >
                     <GENERAL.icon />
@@ -100,15 +103,19 @@ export default function AppSidebar({
       </SidebarContent>
       <SidebarFooter>
         <div className="space-y-2 px-1 text-xs group-data-[collapsible=icon]:hidden">
+          {/* Both leave the app for the maker's site, and say so: the arrow
+              is for the eye, the words for a screen reader. */}
           <a className="block rounded-md border p-2 hover:bg-sidebar-accent"
-            href="https://emptyspaces.ai/product/invoice-verification?utm_source=frac&utm_medium=app&utm_campaign=bill_checks"
+            href={`${BRAND.maker.url}/product/invoice-verification?utm_source=frac&utm_medium=app&utm_campaign=bill_checks`}
             target="_blank" rel="noopener noreferrer">
-            Empty Spaces checks every bill ↗
+            {BRAND.maker.name} checks every bill <span aria-hidden="true">↗</span>
+            <span className="sr-only">(opens in a new tab)</span>
           </a>
           <a className="block px-1 text-muted-foreground hover:underline"
-            href="https://emptyspaces.ai/?utm_source=frac&utm_medium=app&utm_campaign=footer"
+            href={`${BRAND.maker.url}/?utm_source=frac&utm_medium=app&utm_campaign=footer`}
             target="_blank" rel="noopener noreferrer">
-            Made by Empty Spaces
+            Made by {BRAND.maker.name}
+            <span className="sr-only"> (opens in a new tab)</span>
           </a>
         </div>
         <NavUser user={user} workspaceName={workspace.name} />

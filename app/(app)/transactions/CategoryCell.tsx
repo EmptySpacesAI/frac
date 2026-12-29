@@ -55,7 +55,8 @@ export default function CategoryCell({
     // One pick at a time, and said: a second pick while the first saves was
     // dropped without a word, the cell still showing the first (R-L73).
     if (pending) {
-      toast.message("Still saving the last pick — try again in a moment.");
+      // It asks for something to be done, so it stays until read.
+      toast.message("Still saving the last pick — try again in a moment.", { duration: Infinity });
       return;
     }
     // Where the keyboard goes once this row has moved on: in "To review" a
@@ -75,7 +76,9 @@ export default function CategoryCell({
       const picked = options.find((o) => o.id === newId);
       if (picked) announce(`Category set to ${picked.name}.`);
       if (r.reason) {
-        toast.message(r.reason);
+        // Why no rule was learned, and what to do about it: not a message to
+        // lose after six seconds.
+        toast.message(r.reason, { duration: Infinity });
       } else if (r.siblingsFixed > 0) {
         const undo = r.undo;
         toast.success(
@@ -96,7 +99,10 @@ export default function CategoryCell({
                   onClick: () => {
                     startTransition(async () => {
                       const u = await runAction(() => undoRecategorize(undo));
-                      if (u.ok) toast.success(`Undone — ${u.restored} ${u.restored === 1 ? "line" : "lines"} back where they were.`);
+                      if (!u.ok) return;
+                      // Every line re-picked since keeps its pick, and then nothing was put back.
+                      if (u.restored === 0) toast.message("Nothing to undo: those lines have been changed since.");
+                      else toast.success(`Undone — ${u.restored} ${u.restored === 1 ? "line" : "lines"} back where they were.`);
                     });
                   },
                 },
@@ -127,7 +133,7 @@ export default function CategoryCell({
         )}
       />
       {suggestion && !disabled && (
-        <span className="mt-0.5 mb-1 block max-w-56 pl-2 text-[11px] text-muted-foreground">
+        <span className="mt-0.5 mb-1 block max-w-56 pl-2 text-xs text-muted-foreground">
           <Button
             variant="outline"
             size="xs"

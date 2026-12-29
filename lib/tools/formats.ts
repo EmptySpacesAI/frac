@@ -26,11 +26,11 @@ export const SALES_ROLES = {
   giftUsed: { label: "Paid with a gift card", hint: "Never in the tool's payout.", money: true },
   net: { label: "Net or payout", hint: "What is left for you. Every row is checked against it.", money: true },
 } as const;
-export type SalesRole = keyof typeof SALES_ROLES;
+type SalesRole = keyof typeof SALES_ROLES;
 export const SALES_ROLE_KEYS = Object.keys(SALES_ROLES) as SalesRole[];
 
 /** What a column of a payroll report is. A row is one person's pay. */
-export const PAYROLL_ROLES = {
+const PAYROLL_ROLES = {
   date: { label: "Pay date", hint: "The day people were paid, not the period worked.", money: false },
   employee: { label: "Employee", hint: "Only counted. No name is kept in the books.", money: false },
   gross: { label: "Gross pay", hint: "Wages before anything is taken off.", money: true },
@@ -43,7 +43,7 @@ export const PAYROLL_ROLES = {
   employerBenefits: { label: "Employer benefits", hint: "Your share of health, 401(k) match.", money: true },
   cost: { label: "Total cost to you", hint: "If the file has it, your taxes and benefits are checked against it.", money: true },
 } as const;
-export type PayrollRole = keyof typeof PAYROLL_ROLES;
+type PayrollRole = keyof typeof PAYROLL_ROLES;
 
 /** Every role a file's column can have, whatever its kind. */
 export type Role = SalesRole | PayrollRole;

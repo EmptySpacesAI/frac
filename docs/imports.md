@@ -141,7 +141,10 @@ none, the screen asks.
 
 ## What is refused
 
-Nothing is imported, and the rows are named, when:
+Nothing is imported, and the rows are named, by the row a spreadsheet shows
+them on (lines above the headings and blank rows counted; Gusto's payroll
+journal, which is laid out again from its sections, counts from its first
+row of figures), when:
 
 - a row's parts don't add up to the file's own net;
 - a row isn't in US dollars;
@@ -161,13 +164,20 @@ a row already there is skipped. A file read by another date or number column
 than the one those days were imported with is refused. A row
 that was imported with other figures (a tip added later, a refund written onto
 the sale), or with the same ones on a day up to a month away (a paid date
-corrected), is refused rather than booked twice. Remove the days it names under
+corrected), is refused rather than booked twice. The month is looked for
+either side of the file's own days too, so an invoice paid in January, corrected
+to February and exported for February alone is still caught. Nothing in a
+file tells that from a second payment of the same amount under the same number
+a few weeks later, so that is refused too, and one file covering both days
+imports both. Remove the days it names under
 "Imported so far", then import the file again. Removing deletes only what an
 import made, only outside the closed period, and leaves an entry that has been
 reversed.
 
 A file can hold 20,000 rows and be 10 MB; past that, export a shorter period at
-a time.
+a time. An import, a removal or a move against the bank that takes longer than
+40 seconds carries on after the screen is told so, and Activity records how it
+ended: what was imported, or why it stopped.
 
 A pay date is one entry. If it was imported before with other figures, because a
 payroll was corrected or a second one ran the same day, it is refused: remove

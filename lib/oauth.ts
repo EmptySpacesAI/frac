@@ -3,6 +3,7 @@ import { systemDb } from "@/lib/db";
 import { hashToken, newTokenSecret, type ApiTokenAccess } from "@/lib/apiTokens";
 import { BRAND } from "@/lib/brand";
 import { dataKey, decryptSecret, encryptSecret } from "@/lib/crypto";
+import { addressBucket } from "@/lib/oauthHttp";
 import { slidingWindow } from "@/lib/slidingWindow";
 
 // OAuth 2.1 for the MCP endpoint, as the MCP authorization spec asks of a
@@ -227,23 +228,6 @@ function cleanName(raw: unknown): string {
 // a restart forgets — the global ceiling below still holds.
 const registrationsByIp = slidingWindow(MAX_REGISTRATIONS_PER_IP_10_MIN, 10 * 60 * 1000);
 
-/**
- * The address registrations are counted by. An IPv6 client is its /64: a
- * host is handed a whole one, and each of its addresses was a fresh
- * allowance until the global ceiling — everyone's — was spent (R-M8).
- */
-function registrationBucket(ip: string): string {
-  const addr = ip.replace(/^\[|\]$/g, "").replace(/%.*$/, "");
-  if (!addr.includes(":")) return addr;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(addr);
-  if (mapped) return mapped[1];
-  const [head, tail] = addr.split("::");
-  const h = head ? head.split(":") : [];
-  const t = tail ? tail.split(":") : [];
-  const groups = tail === undefined ? h : [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
-  return `${groups.slice(0, 4).map((g) => parseInt(g || "0", 16).toString(16)).join(":")}::/64`;
-}
-
 export async function registerClient(body: unknown, clientIp: string | null): Promise<OAuthResult> {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return err(400, "invalid_client_metadata", "Send the client's metadata as a JSON object.");
@@ -287,7 +271,7 @@ export async function registerClient(body: unknown, clientIp: string | null): Pr
     return err(400, "invalid_client_metadata", "response_types may be code only.");
   }
 
-  const bucket = clientIp ? registrationBucket(clientIp) : null;
+  const bucket = clientIp ? addressBucket(clientIp) : null;
   if (bucket && !registrationsByIp.take(bucket)) {
     return err(429, "temporarily_unavailable", "Too many registrations from this address. Try again in a few minutes.");
   }
@@ -333,7 +317,7 @@ export async function registerClient(body: unknown, clientIp: string | null): Pr
 
 // ── Authorization (the consent page) ─────────────────────────────────────────
 
-export type AuthorizeRequest = {
+type AuthorizeRequest = {
   client: { id: string; name: string };
   redirectUri: string;
   state: string | null;
@@ -342,7 +326,7 @@ export type AuthorizeRequest = {
   requestedAccess: ApiTokenAccess;
 };
 
-export type ParsedAuthorize =
+type ParsedAuthorize =
   | { ok: true; request: AuthorizeRequest }
   // The app or its redirect URI couldn't be confirmed: nowhere safe to send
   // the person, so the page says what's wrong.
@@ -579,6 +563,13 @@ const newFamily = () => randomBytes(16).toString("base64url");
 // only for the grace window (R-M7).
 const lastRefreshContext = (tokenId: string) => `apiToken:${tokenId}:lastRefresh`;
 
+let lastRefreshSweep = 0;
+
+/** Test hook: lets the next token request sweep the kept pairs whenever the last one did. */
+export function resetRefreshSweep(): void {
+  lastRefreshSweep = 0;
+}
+
 /** POST /api/oauth/token: a code or a refresh token in, a fresh pair out. */
 export async function tokenRequest(form: URLSearchParams, authorization: string | null, origin: string): Promise<OAuthResult> {
   const grantType = form.get("grant_type");
@@ -594,11 +585,15 @@ export async function tokenRequest(form: URLSearchParams, authorization: string 
   const now = new Date();
   // Pairs kept for a racing retry whose window has closed: any connection's,
   // so one that refreshed once and went quiet doesn't keep its pair at rest
-  // until it next refreshes (R-M7).
-  await systemDb.apiToken.updateMany({
-    where: { lastRefresh: { not: null }, rotatedAt: { lt: new Date(now.getTime() - REFRESH_GRACE_MS) } },
-    data: { lastRefresh: null },
-  });
+  // until it next refreshes (R-M7). At most once a minute: it is an update
+  // over every connection, and ran on each request to an open endpoint.
+  if (now.getTime() - lastRefreshSweep >= 60_000) {
+    lastRefreshSweep = now.getTime();
+    await systemDb.apiToken.updateMany({
+      where: { lastRefresh: { not: null }, rotatedAt: { lt: new Date(now.getTime() - REFRESH_GRACE_MS) } },
+      data: { lastRefresh: null },
+    });
+  }
   return grantType === "authorization_code" ? exchangeCode(form, client, now) : refresh(form, client, now);
 }
 

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { TenantDb } from "@/lib/db";
 import { Refused } from "@/lib/result";
+import { formatUSD } from "@/lib/money";
 
 export type JournalLineInput = {
   accountId: string;
@@ -18,9 +19,7 @@ export type JournalLineInput = {
 
 class UnbalancedJournalError extends Refused {
   constructor(public debits: number, public credits: number) {
-    super(
-      `Journal not balanced: debits ${(debits / 100).toFixed(2)}, credits ${(credits / 100).toFixed(2)}`
-    );
+    super(`Journal not balanced: debits ${formatUSD(debits)}, credits ${formatUSD(credits)}`);
   }
 }
 
@@ -28,10 +27,10 @@ class UnbalancedJournalError extends Refused {
 export class InvalidJournalLineError extends Refused {}
 
 /**
- * The shape every line must have before it reaches the database — checked
- * here because the schema has no CHECK constraints on the cents columns and a
- * `-100` debit against a `-100` credit "balances". Throws
- * InvalidJournalLineError with a message fit for a toast.
+ * The shape every line must have before it reaches the database: a `-100`
+ * debit against a `-100` credit "balances". The schema's CHECK constraints on
+ * the cents and native columns refuse the same shapes, but with a database
+ * error; this throws InvalidJournalLineError with a message fit for a toast.
  */
 export function validateJournalLines(lines: JournalLineInput[]): void {
   if (lines.length < 2) {

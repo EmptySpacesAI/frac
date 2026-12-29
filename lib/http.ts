@@ -9,6 +9,74 @@ const REQUEST_TIMEOUT_MS = 30_000;
 
 /** A page-walk's result: the rows that parsed, the ones that didn't, and whether the walk hit its cap (M16). */
 export type Pulled<T> = { items: T[]; rejected: string[]; truncated: boolean };
+
+/**
+ * What a sync says of a truncated pull. The cursor is held on one, so the
+ * next sync meets the same cap: "sync again" would be no help.
+ */
+export const PAST_PULL_CAP = "more rows than one pull reads, so the ones past that weren't fetched, and syncing again won't reach them. Write to us.";
+
+/**
+ * Rows one listing may return before it is stopped. A guard against a runaway
+ * walk (a cursor that never comes back empty), far above any plausible
+ * history: a pull that hits it is reported, and since the sync's cursor does
+ * not advance on a truncated pull, it is a signal to look, not a page budget
+ * the next sync could ever get past.
+ */
+export const PULL_CAP = 50_000;
+
+/** One page as a bank's client read it: its rows, and the cursor for the next page (null at the end). */
+export type WalkedPage = {
+  rows: unknown[];
+  next: string | null;
+  /** The bank said there is more but gave no cursor this client can read: the walk stops, truncated. */
+  unreadableNext?: boolean;
+};
+
+/** A row's shape, as zod checks it: all the walk needs of a schema. */
+type RowSchema<T> = { safeParse(raw: unknown): { success: true; data: T } | { success: false; error: { issues: Array<{ message?: string }> } } };
+
+/** "row <id>", for a row that didn't parse. */
+export function describeRow(raw: unknown): string {
+  const id = raw && typeof raw === "object" && "id" in raw ? String((raw as { id: unknown }).id) : "?";
+  return `row ${id}`;
+}
+
+/**
+ * Every page of a cursor-paged listing, each row checked against `row`. One
+ * walk for every bank's client, so the guards can't drift apart: it stops,
+ * `truncated`, at `cap` rows, at `pageCap` pages (a server answering empty
+ * pages with a new cursor each time would never reach the row cap), on a
+ * cursor it has already followed (the same pages again until the cap), and on
+ * a next page whose cursor can't be read. `fetchPage` gets null for the first
+ * page.
+ */
+export async function walkPages<T>(
+  fetchPage: (cursor: string | null) => Promise<WalkedPage>,
+  row: RowSchema<unknown>,
+  opts: { cap?: number; pageCap?: number; describe?: (raw: unknown) => string } = {}
+): Promise<Pulled<T>> {
+  const cap = opts.cap ?? PULL_CAP;
+  const pageCap = opts.pageCap ?? PULL_CAP / 50;
+  const describe = opts.describe ?? describeRow;
+  const items: T[] = [];
+  const rejected: string[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let pages = 1; ; pages++) {
+    const page = await fetchPage(cursor);
+    for (const raw of page.rows) {
+      const parsed = row.safeParse(raw);
+      if (parsed.success) items.push(parsed.data as T);
+      else rejected.push(`${describe(raw)}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
+    }
+    if (page.unreadableNext) return { items, rejected, truncated: true };
+    if (!page.next) return { items, rejected, truncated: false };
+    if (items.length >= cap || pages >= pageCap || seen.has(page.next)) return { items, rejected, truncated: true };
+    seen.add(page.next);
+    cursor = page.next;
+  }
+}
 const RETRIES = 2;
 // A rate limit gets longer: Ramp's 429 carries no Retry-After, and three
 // quick tries inside two seconds lost the whole walk to one busy minute.

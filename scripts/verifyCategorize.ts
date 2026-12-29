@@ -4,8 +4,8 @@
 // Wise), so a change to the vendor table or the normaliser shows up here
 // before it shows up on someone's P&L.
 import { decide, explain, reasonText, type Knowledge } from "@/lib/categorize/decide";
-import { merchantKey, personKey, searchText } from "@/lib/categorize/normalize";
-import { makeCategorizer } from "@/lib/categorize";
+import { earlierMerchantKey, isGenericKey, merchantKey, personKey, searchText } from "@/lib/categorize/normalize";
+import { makeCategorizer, owedByDay } from "@/lib/categorize";
 import { whyCategorized } from "@/lib/categorize/why";
 
 let pass = 0;
@@ -36,15 +36,51 @@ check(
   merchantKey("INCOMING WIRE TRANSFER FROM ACME CORP 0412") === "acme corp",
   merchantKey("INCOMING WIRE TRANSFER FROM ACME CORP 0412")
 );
-check("…a key that already names someone is unchanged", merchantKey("ACH JANE DOE 0412") === "ach jane doe");
+check("…and the bank's opening word goes from a key that names someone", merchantKey("ACH JANE DOE 0412") === "jane doe", merchantKey("ACH JANE DOE 0412"));
+// One bank's wording for every standing payment: keyed on its first four
+// words, a single pick filed every payee under one rule.
+check(
+  "a bank's sentence before the payee is no part of the key",
+  merchantKey("RECURRING PAYMENT AUTHORIZED ON 03/15 ADOBE") === "adobe" && merchantKey("RECURRING PAYMENT AUTHORIZED ON 03/18 STATE FARM") === "state farm",
+  `${merchantKey("RECURRING PAYMENT AUTHORIZED ON 03/15 ADOBE")} / ${merchantKey("RECURRING PAYMENT AUTHORIZED ON 03/18 STATE FARM")}`
+);
+check(
+  "two people paid the same way are two keys",
+  merchantKey("Zelle payment to Jane Doe") === "jane doe" && merchantKey("Zelle payment to Jane Smith") === "jane smith" && merchantKey("Recurring Zelle payment to Jane Doe") === "jane doe"
+);
+check(
+  "a company named like a bank's own word keeps it",
+  merchantKey("MERCURY INSURANCE 0412") === "mercury insurance" && merchantKey("ACH BANK OF THE WEST") === "bank of the west" && merchantKey("Mercury payment") === "mercury payment" && isGenericKey(merchantKey("Mercury payment")),
+  `${merchantKey("MERCURY INSURANCE 0412")} / ${merchantKey("ACH BANK OF THE WEST")} / ${merchantKey("Mercury payment")}`
+);
+check(
+  "the bank's sentence alone is a key nothing is learned from",
+  isGenericKey(merchantKey("RECURRING PAYMENT AUTHORIZED ON 03/15")) && isGenericKey("zelle payment to") && isGenericKey("recurring payment authorized on") && !isGenericKey("jane doe") && !isGenericKey("state farm")
+);
+check(
+  "the key rules were saved under before is still worked out, for finding them",
+  earlierMerchantKey("ACH JANE DOE 0412") === "ach jane doe" && earlierMerchantKey("RECURRING PAYMENT AUTHORIZED ON 03/15 ADOBE") === "recurring payment authorized on"
+);
+{
+  const earlier: Knowledge = { rules: new Map([["OUT:ach jane doe", "acct_contractors"]]), people: [] };
+  const d = decide({ description: "ACH JANE DOE 0412", direction: "OUT" }, earlier);
+  check("a rule taught under the earlier key still decides", d.via === "rule" && d.accountId === "acct_contractors", JSON.stringify(d));
+  check("…and says so by that key", reasonText(explain({ description: "ACH JANE DOE 0412", direction: "OUT" }, earlier, { code: "5300", accountId: "acct_contractors" })) === "Your rule · “ach jane doe”");
+  const both: Knowledge = { rules: new Map([["OUT:ach jane doe", "acct_contractors"], ["OUT:jane doe", "acct_rent"]]), people: [] };
+  const d2 = decide({ description: "ACH JANE DOE 0412", direction: "OUT" }, both);
+  check("…but one taught since comes first", d2.via === "rule" && d2.accountId === "acct_rent", JSON.stringify(d2));
+  const sentence: Knowledge = { rules: new Map([["OUT:recurring payment authorized on", "acct_software"]]), people: [] };
+  const insurer = decide({ description: "RECURRING PAYMENT AUTHORIZED ON 03/18 STATE FARM", direction: "OUT" }, sentence);
+  check("an earlier rule keyed on the bank's sentence no longer files every payee under it", insurer.via !== "rule", JSON.stringify(insurer));
+}
 check("…and a description that is only boilerplate stays generic", merchantKey("WIRE OUT") === "wire out");
 check("Wise receive", merchantKey("Received money from Katarina Novak with reference ") === "katarina novak");
 check("Brex tag suffix survives (it is part of the name Brex gives)", merchantKey("google workspace_acmel") === "google workspace acmel");
-check("a bare reference number has no key", merchantKey("WD74FHD-2291") === "");
+check("a bare reference number has no key", merchantKey("ZZ00TST-2291") === "");
 check("case and punctuation don't matter", merchantKey("GitHub, Inc.") === merchantKey("GITHUB INC"));
 check("at most four words", merchantKey("one two three four five six").split(" ").length === 4);
 check("a number glued to a word is split off (INVOICE1003)", merchantKey("ACME CO - INVOICE1003") === "acme co invoice");
-check("…but a short one stays part of the word (f6s)", merchantKey("GC<>F6S NETWORK - WD74FHD") === "gc f6s network");
+check("…but a short one stays part of the word (f6s)", merchantKey("GC<>F6S NETWORK - ZZ00TST") === "gc f6s network");
 
 console.log("\n— searchText: what the vendor table sees —");
 check("Wise's (fee: …) never reaches the matcher", !searchText("Sent money to Lantern Events Limited (fee: 6.10 USD)").includes("fee"));
@@ -108,7 +144,7 @@ const expectIn: Array<[string, string]> = [
   ["Brex Rewards", "4100"],
   ["Interest", "4900"],
   ["NORTHWIND TRADE S.L.U. - QX7PLM2RT08ZK4419B3WDHFN1 ACME AIINC", "4990"],
-  ["BYUNG JU JI - incoming transfer from BYUNG JU JI", "4990"],
+  ["FICTIA NA ME - incoming transfer from FICTIA NA ME", "4990"],
   ["ACME AI, INC. — ACME AI, INC. - TRANSFER", "4990"],
 ];
 for (const [d, code] of expectIn) check(`${d} → ${code}`, codeOf(inn(d)) === code, codeOf(inn(d)));
@@ -213,6 +249,46 @@ check(
   replayed.outflow("Priya Raman — Priya Raman - ACH", undefined, 50_000) === "due" &&
     replayed.outflow("Priya Raman — Priya Raman - ACH", undefined, 50_000) === "comp"
 );
+// What is owed is 2600's balance, signed. A founder repaid by hand for a loan
+// whose row is still to be replayed starts below zero; the loan brings it to
+// nothing owed, not to owed a second time.
+const repaidAhead = makeCategorizer(new Map([["6900", "u_out"], ["4990", "u_in"], ["2600", "due"], ["5210", "comp"]]), { ...team, owedToFoundersCents: -500_000 });
+repaidAhead.inflow("Priya Raman — wire in", undefined, 500_000);
+check("a loan already repaid by hand leaves nothing owed for a later payment to clear", repaidAhead.outflow("Priya Raman — Priya Raman - ACH", undefined, 300_000) === "comp");
+// A loan a rule filed onto 2600 is owed like any other line there.
+const ruleLoan = makeCategorizer(new Map([["6900", "u_out"], ["4990", "u_in"], ["2600", "due"], ["5210", "comp"]]), {
+  ...team,
+  rules: new Map([["IN:raman family trust", "due"]]),
+  founderAccountIds: new Set(["due"]),
+});
+check(
+  "a loan filed onto 2600 by a rule is there for the repayment booked after it",
+  ruleLoan.inflow("RAMAN FAMILY TRUST", undefined, 80_000) === "due" &&
+    ruleLoan.outflow("Priya Raman — Priya Raman - ACH", undefined, 80_000) === "due" &&
+    ruleLoan.outflow("Priya Raman — Priya Raman - ACH", undefined, 80_000) === "comp"
+);
+// A rebuild counts what it does not replay from each line's own day on.
+{
+  const byDay = owedByDay([
+    { date: new Date("2026-06-10"), cents: 150_000 },
+    { date: new Date("2026-06-10"), cents: 50_000 },
+    { date: new Date("2026-09-01"), cents: -200_000 },
+  ]);
+  check(
+    "what is owed outside the replay is counted from its own day",
+    byDay(new Date("2026-02-15")) === 0 && byDay(new Date("2026-06-09")) === 0 && byDay(new Date("2026-06-10")) === 200_000 && byDay(new Date("2026-08-31")) === 200_000 && byDay(new Date("2026-09-01")) === 0,
+    [new Date("2026-02-15"), new Date("2026-06-10"), new Date("2026-09-01")].map((d) => byDay(d)).join()
+  );
+  const replay = makeCategorizer(new Map([["6900", "u_out"], ["4990", "u_in"], ["2600", "due"], ["5210", "comp"]]), { ...team, owedToFoundersCents: 0 });
+  replay.owedOutside(byDay(new Date("2026-02-15")));
+  const february = replay.outflow("Priya Raman — Priya Raman - ACH", undefined, 200_000);
+  replay.owedOutside(byDay(new Date("2026-07-01")));
+  const july = replay.outflow("Priya Raman — Priya Raman - ACH", undefined, 200_000);
+  check("a cost a founder paid in June doesn't turn February's pay into a repayment; July's payment repays it", february === "comp" && july === "due", `${february} ${july}`);
+  // Set again for a row replayed after a rollback: the whole figure, so it isn't counted twice.
+  replay.owedOutside(byDay(new Date("2026-07-01")));
+  check("…once: set again, nothing more is owed than was", replay.outflow("Priya Raman — Priya Raman - ACH", undefined, 1_000) === "comp");
+}
 const owesNothing = makeCategorizer(new Map([["6900", "u_out"], ["4990", "u_in"], ["2600", "due"], ["5210", "comp"]]), team);
 check("owing nothing, money to a founder is compensation", owesNothing.outflow("Priya Raman — Priya Raman - ACH", undefined, 9_000) === "comp");
 // One hand pick onto 2600 or 5210 used to become a rule that beat the owed

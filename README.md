@@ -112,8 +112,8 @@ all here:
   close the year.
 - **Room for your team.** Bring in a partner or a bookkeeper, let your accountant keep and close the books without touching your team or your bank connections, or give an advisor view-only access.
 
-Frac is cash basis and in US dollars. It doesn't send invoices, run payroll, pay bills or
-file taxes.
+Frac keeps cash books, with an accrual view, in US dollars. It doesn't process payments,
+run payroll, pay bills or file taxes.
 
 ## Careful with your money
 

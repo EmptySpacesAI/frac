@@ -1,5 +1,8 @@
 import { gunzipSync } from "node:zlib";
+import { parseStatementDate } from "@/lib/csvImport";
+import { toInputDate } from "@/lib/period";
 import { balancedEntries, kindOfType, type QboAccount, type QboEntry, type QboJournal } from "@/lib/quickbooks";
+import { unescapeXml } from "@/lib/xlsx";
 
 // Moving in from GnuCash: its own book file holds everything — the account
 // tree and every transaction with its splits — so one file is the whole move.
@@ -53,22 +56,12 @@ const SQLITE = "SQLite format 3\u0000";
 const TEMPLATES_OPEN = "<gnc:template-transactions>";
 const TEMPLATES_CLOSE = "</gnc:template-transactions>";
 
-export type GnucashBook =
+type GnucashBook =
   | { ok: true; journal: Extract<QboJournal, { ok: true }>; accounts: QboAccount[]; unknownTypes: string[] }
   | { ok: false; error: string; problems?: string[] };
 
 const NOT_A_BOOK = "That isn't a GnuCash book. Pick the file GnuCash saves your books in (it usually ends in .gnucash).";
 
-function unescape(v: string): string {
-  return v
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&");
-}
 /** The text of the first <tag …>…</tag> in `xml`, or "" (also for <tag/>). */
 function text(xml: string, tag: string): string {
   const open = xml.indexOf(`<${tag}`);
@@ -76,22 +69,33 @@ function text(xml: string, tag: string): string {
   const gt = xml.indexOf(">", open);
   if (gt < 0 || xml[gt - 1] === "/") return "";
   const close = xml.indexOf(`</${tag}>`, gt);
-  return close < 0 ? "" : unescape(xml.slice(gt + 1, close)).trim();
+  return close < 0 ? "" : unescapeXml(xml.slice(gt + 1, close)).trim();
 }
-/** Every <tag …>…</tag> block in `xml`, in order, without one regular expression over the whole file. */
-function* blocks(xml: string, tag: string): Generator<string> {
+/**
+ * Every <tag …>…</tag> block in `xml`, in order, without one regular
+ * expression over the whole file. The name is checked before the closing tag
+ * is looked for: looked for first, a book of millions of `<gnc:accountX` and
+ * one `</gnc:account>` read on to the end of the file from each of them, hours
+ * of it with every company's requests waiting. `work` counts those searches,
+ * for the test that holds this to one pass.
+ */
+export function* blocks(xml: string, tag: string, work?: { searches: number }): Generator<string> {
+  const start = `<${tag}`;
   const end = `</${tag}>`;
   let at = 0;
   for (;;) {
-    const open = xml.indexOf(`<${tag}`, at);
+    const open = xml.indexOf(start, at);
     if (open < 0) return;
+    // Not a longer tag that starts the same way (<trn:split> and <trn:splits>).
+    if (!/[\s>]/.test(xml.charAt(open + start.length))) {
+      at = open + start.length;
+      continue;
+    }
+    if (work) work.searches++;
     const close = xml.indexOf(end, open);
     if (close < 0) return;
-    // Not a longer tag that starts the same way (<trn:split> and <trn:splits>).
-    if (/[\s>]/.test(xml[open + tag.length + 1] ?? "")) {
-      yield xml.slice(open, close);
-      at = close + end.length;
-    } else at = open + 1;
+    yield xml.slice(open, close);
+    at = close + end.length;
   }
 }
 
@@ -154,14 +158,14 @@ export function readGnucash(bytes: Uint8Array): GnucashBook {
   for (const [id, n] of nodes) {
     if (n.type === "ROOT") continue;
     const name = fullName(id);
-    const said = n.type === "BANK" && SCRUB_ACCOUNT.test(n.name) ? "Other Current Asset" : ACCOUNT_TYPES[n.type];
+    const said = n.type === "BANK" && SCRUB_ACCOUNT.test(n.name) ? "Other Current Asset" : Object.hasOwn(ACCOUNT_TYPES, n.type) ? ACCOUNT_TYPES[n.type] : undefined;
     const kind = said ? kindOfType(said) : undefined;
     nameOf.set(id, name);
     if (!said || !kind) {
       unknown.add(n.type);
       continue;
     }
-    accounts.push({ name, qboType: said, kind, description: n.description, number: n.code });
+    accounts.push({ name, kind, description: n.description, number: n.code });
   }
 
   const entries: QboEntry[] = [];
@@ -184,10 +188,10 @@ export function readGnucash(bytes: Uint8Array): GnucashBook {
     }
     const posted = text(t.slice(Math.max(0, t.indexOf("<trn:date-posted>"))), "ts:date");
     // The day as the book wrote it ("2000-09-08 21:18:41 +0200"): GnuCash posts on a day, and its time is the writer's clock.
-    const m = posted.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    const date = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+    // A day that isn't one (February 31) is refused, not rolled into March.
+    const date = parseStatementDate(posted.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? "");
     const name = text(t, "trn:description");
-    if (!date || Number.isNaN(date.getTime())) {
+    if (!date) {
       problems.push(`Transaction ${nth}${name ? ` (${name})` : ""}: “${posted}” isn't a date.`);
       continue;
     }
@@ -198,7 +202,7 @@ export function readGnucash(bytes: Uint8Array): GnucashBook {
       const cents = centsOf(value);
       const account = nameOf.get(text(s, "split:account"));
       if (cents === null || !account) {
-        problems.push(`${date.toISOString().slice(0, 10)}${name ? ` ${name}` : ""}: ${cents === null ? `“${value}” isn't an amount in whole cents` : "a split books to an account the book doesn't have"}.`);
+        problems.push(`${toInputDate(date)}${name ? ` ${name}` : ""}: ${cents === null ? `“${value}” isn't an amount in whole cents` : "a split books to an account the book doesn't have"}.`);
         bad = true;
         break;
       }
@@ -212,7 +216,7 @@ export function readGnucash(bytes: Uint8Array): GnucashBook {
     const which = [...foreign].map(([c, n]) => `${n.toLocaleString("en-US")} in ${c}`).join(", ");
     return { ok: false, error: `This book has transactions in other currencies (${which}). Frac keeps a company's books in US dollars, so a book kept in another currency can't be imported.` };
   }
-  const { kept, emptySkipped } = balancedEntries(entries, problems);
+  const kept = balancedEntries(entries, problems);
   if (problems.length) {
     // GnuCash itself balances one that doesn't, into an Imbalance account, when asked to.
     return {
@@ -222,5 +226,5 @@ export function readGnucash(bytes: Uint8Array): GnucashBook {
     };
   }
   if (kept.length === 0) return { ok: false, error: "That GnuCash book has no transactions in it." };
-  return { ok: true, journal: { ok: true, entries: kept, totalCents: debits, emptySkipped }, accounts, unknownTypes: [...unknown] };
+  return { ok: true, journal: { ok: true, entries: kept, totalCents: debits }, accounts, unknownTypes: [...unknown] };
 }

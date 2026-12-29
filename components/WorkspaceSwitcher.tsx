@@ -34,11 +34,14 @@ export default function WorkspaceSwitcher({
 }) {
   const pathname = usePathname();
   const search = useSearchParams().toString();
-  const { isMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const [pending, start] = useTransition();
 
   function switchTo(id: string) {
     if (id === current.id || pending) return;
+    // On a phone this sits in the navigation sheet, which closes itself when
+    // the path changes; a switch comes back to the same path, so close it here.
+    setOpenMobile(false);
     const form = new FormData();
     form.set("workspaceId", id);
     // Back to the same page, filters included (L12).

@@ -22,7 +22,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { runAction, toastError } from "@/lib/runAction";
 import type { AccountType } from "@/lib/types";
 import type { LabelOption } from "@/lib/labelKinds";
+import type { RecategorizeUndo } from "@/lib/journalEdits";
 import { recategorizeMany, undoRecategorizeMany } from "./actions";
+import { CATEGORY_GROUPS } from "./CategoryCell";
 import LabelsDialog from "./LabelsDialog";
 
 type Option = { id: string; code: string; name: string; type: AccountType };
@@ -98,13 +100,32 @@ function useSelected(sel: Selection | null): Set<string> | null {
   return useSyncExternalStore(sel?.subscribe ?? noSubscribe, () => sel?.selected() ?? null, () => sel?.selected() ?? null);
 }
 
-const GROUPS: Array<{ type: AccountType; label: string }> = [
-  { type: "EXPENSE", label: "Expense" },
-  { type: "INCOME", label: "Income" },
-  { type: "ASSET", label: "Assets" },
-  { type: "LIABILITY", label: "Liabilities" },
-  { type: "EQUITY", label: "Equity" },
-];
+/**
+ * The Undo on a bulk pick's toast. The server gives an undo the time it gave
+ * the pick: what it didn't reach comes back, and the toast that says how far
+ * it got offers to carry on. React's own startTransition, not the bar's: the
+ * bar may have gone by now, and inside a transition a lapsed session's
+ * redirect still navigates.
+ */
+function undoMany(undo: RecategorizeUndo[]) {
+  startTransition(async () => {
+    const u = await runAction(() => undoRecategorizeMany(undo));
+    if (!u.ok) return;
+    const back = `${u.restored} ${u.restored === 1 ? "line" : "lines"} back where they were`;
+    if (u.left.length > 0) {
+      const left = u.left;
+      toast.message(`${back} so far — that took a while, and ${left.length} ${left.length === 1 ? "pick is" : "picks are"} still to undo.`, {
+        duration: Infinity,
+        action: { label: "Continue", onClick: () => undoMany(left) },
+      });
+    } else if (u.restored > 0) {
+      toast.success(`Undone — ${back}.`);
+    } else if (u.refused.length === 0) {
+      toast.message("Nothing to undo: those lines have been changed since.");
+    }
+    if (u.refused.length > 0) toastError(u.refused.join(" "));
+  });
+}
 
 /**
  * Bulk mode: tick rows, then act on them once. In To review that is "Categorise
@@ -206,23 +227,11 @@ export function SelectionProvider({
         // carries an Undo — and stays until dismissed (R-M41, R-M44).
         toast.success(`Categorised ${r.moved}${more}.`, {
           duration: Infinity,
-          action: undo.length
-            ? {
-                label: "Undo",
-                onClick: () => {
-                  startTransition(async () => {
-                    const u = await runAction(() => undoRecategorizeMany(undo));
-                    if (!u.ok) return;
-                    toast.success(`Undone — ${u.restored} ${u.restored === 1 ? "line" : "lines"} back where they were.`);
-                    if (u.refused.length > 0) toastError(u.refused.join(" "));
-                  });
-                },
-              }
-            : undefined,
+          action: undo.length ? { label: "Undo", onClick: () => undoMany(undo) } : undefined,
         });
         announce(`Categorised ${r.moved}.`);
       }
-      if (r.left.length > 0) toast.message(`${r.left.length} still ticked — that took a while. Pick the category again to carry on.`);
+      if (r.left.length > 0) toast.message(`${r.left.length} still ticked — that took a while. Pick the category again to carry on.`, { duration: Infinity });
       if (r.refused.length > 0) toastError(r.refused.join(" "));
       // The rows filed have left To review, and the bar with them when nothing
       // is left ticked: the keyboard goes to the next row's box, else the list.
@@ -247,7 +256,7 @@ export function SelectionProvider({
               accounts={options}
               value=""
               onChange={categorise}
-              groups={GROUPS}
+              groups={CATEGORY_GROUPS}
               showCode={false}
               size="sm"
               placeholder="Categorise as…"
@@ -273,7 +282,12 @@ export function SelectionProvider({
               }
             />
           )}
-          {pending && <Spinner />}
+          {pending && (
+            <>
+              <Spinner />
+              <span className="text-sm text-muted-foreground">Categorising…</span>
+            </>
+          )}
           <Button
             variant="ghost"
             size="sm"

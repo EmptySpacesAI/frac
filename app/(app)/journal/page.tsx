@@ -20,9 +20,8 @@ import { likeText } from "@/lib/likeText";
 import Link from "next/link";
 import Search from "../transactions/Search";
 import { accountOption } from "@/lib/accounts";
-import { closingEntryIds } from "@/lib/balances";
-import { RETAINED_EARNINGS_CODE } from "@/lib/accounts";
-import { RECLASS_PREFIX } from "@/lib/reclassify";
+import { closesTheYearAgain, closingEntryIds } from "@/lib/balances";
+import { mayEdit } from "@/lib/roles";
 import { companyNow } from "@/lib/companyClock";
 import { canRecur } from "@/lib/recurring";
 import {
@@ -58,9 +57,13 @@ const PAGE_SIZE = 100;
 // entry with no bank transaction behind it is written, and where any entry is
 // audited line by line.
 export default async function JournalPage({ searchParams }: { searchParams: SP }) {
-  const { db, workspace } = await requireWorkspace();
+  const { db, role, workspace } = await requireWorkspace();
+  // A viewer, the demo's visitor included, reads the journal and writes nothing.
+  const canEdit = mayEdit(role);
   const sp = single(await searchParams);
-  const q = sp.q?.trim() || undefined;
+  // Without NUL bytes: Postgres refuses one in text, and a pasted ?q=%00 was
+  // the error page rather than no results.
+  const q = sp.q?.replace(/\0/g, "").trim() || undefined;
   const page = pageParam(sp.page);
 
   // The reads that need the period wait for the company's clock (R-M17: the
@@ -87,8 +90,13 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
       };
       return Promise.all([
         period,
-        db.journalEntry.count({ where }),
-        db.journalLine.aggregate({ _sum: { debitCents: true, creditCents: true }, where: { journalEntry: where } }),
+        // How many there are and what they add up to is the first page's to
+        // say: the period defaults to everything, so each is a pass over the
+        // whole ledger, and paging on would repeat both for the same answer.
+        page === 1 ? db.journalEntry.count({ where }) : null,
+        page === 1
+          ? db.journalLine.aggregate({ _sum: { debitCents: true, creditCents: true }, where: { journalEntry: where } })
+          : null,
         db.journalEntry.findMany({
           where,
           orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
@@ -120,8 +128,10 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
   const fiscalStart = await fiscalStartMonth(db);
   const hasMore = rows.length > PAGE_SIZE;
   const entries = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
-  const debitTotal = Number(sums._sum.debitCents ?? 0);
-  const creditTotal = Number(sums._sum.creditCents ?? 0);
+  const figures =
+    total !== null && sums
+      ? `${total.toLocaleString("en-US")} ${total === 1 ? "entry" : "entries"} · ${period.label} · ${formatUSD(Number(sums._sum.debitCents ?? 0))} debits = ${formatUSD(Number(sums._sum.creditCents ?? 0))} credits`
+      : `${period.label} · page ${page}`;
   const clearSearchHref = `/journal?${periodParams(period).toString()}`;
   const pageHref = (p: number) => {
     const params = periodParams(period);
@@ -134,13 +144,13 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
     <div>
       <PageHeader
         title="Journal"
-        subtitle={`${total.toLocaleString("en-US")} ${total === 1 ? "entry" : "entries"} · ${period.label} · ${formatUSD(debitTotal)} debits = ${formatUSD(creditTotal)} credits`}
+        subtitle={figures}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Search q={q ?? ""} label="Search memos and descriptions" />
             <PeriodPicker from={period.from} to={period.to} activePreset={period.presetId} />
             <ExportButton report="journal" workspaceId={workspace.id} from={period.from} to={period.to} />
-            <NewEntryButton accounts={accounts.map(accountOption)} />
+            {canEdit && <NewEntryButton accounts={accounts.map(accountOption)} />}
           </div>
         }
       />
@@ -177,7 +187,13 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                 <>
                   <EmptyTitle>No journal entries yet</EmptyTitle>
                   <EmptyDescription>
-                    Connect a bank in <Link href="/integrations">Integrations</Link>, or post the first entry by hand.
+                    {canEdit ? (
+                      <>
+                        Connect a bank in <Link href="/integrations">Integrations</Link>, or post the first entry by hand.
+                      </>
+                    ) : (
+                      "Entries show here once a bank is connected or one is posted by hand."
+                    )}
                   </EmptyDescription>
                 </>
               )}
@@ -210,8 +226,10 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
               const closesTwice = !isClosing && closesTheYearAgain(e, fiscalStart);
               const locked = isLocked(e.date, lockedThrough);
               // Pending charges are replaced when they settle; edits to them
-              // are refused server-side too (H5).
-              const editable = !locked && !e.transaction?.isPending;
+              // are refused server-side too (H5). An entry in a closed period
+              // keeps its menu for Reverse, which is dated today and is how
+              // such an entry is cancelled; its memo and Delete are off there.
+              const hasActions = canEdit && !e.transaction?.isPending;
               return (
                 <TableBody
                   key={e.id}
@@ -226,7 +244,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                             <>
                               <div className="flex items-center gap-1.5">
                                 {formatDate(new Date(e.date))}
-                                {locked && <Lock className="size-3 text-muted-foreground" aria-label="Closed period" />}
+                                {locked && <Lock role="img" className="size-3 text-muted-foreground" aria-label="Closed period" />}
                                 {alreadyReversed && <Badge variant="outline">Reversed</Badge>}
                                 {isReversal && <Badge variant="warning">Reversal</Badge>}
                                 {/* A title on a badge reached neither the keyboard, a
@@ -245,7 +263,8 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                                   />
                                 )}
                               </div>
-                              <div className="max-w-44 truncate text-xs text-muted-foreground" title={e.memo ?? fallbackLabel}>
+                              {/* Wrapped, not cut short: a title is only there for a mouse. */}
+                              <div className="max-w-44 text-xs wrap-break-word whitespace-normal text-muted-foreground">
                                 {e.memo ?? fallbackLabel}
                               </div>
                             </>
@@ -264,7 +283,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                           {l.creditCents > 0 ? formatUSD(l.creditCents) : ""}
                         </TableCell>
                         <TableCell className="py-1.5 pr-4 text-right font-mono align-top">
-                          {isFirst && editable && (
+                          {isFirst && hasActions && (
                             <EntryActions
                               entryId={e.id}
                               memo={e.memo}
@@ -273,6 +292,7 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
                               isTransfer={!!e.transaction?.transferPairId}
                               notes={e.transaction?._count.notes}
                               canRecur={canRecur(e)}
+                              locked={locked}
                               // Date and amount too: a payee's rows share its words,
                               // and every hand-written one is "Manual".
                               label={`${e.memo ?? fallbackLabel}, ${formatDate(new Date(e.date))}, ${formatUSD(e.lines.reduce((n, x) => n + x.debitCents, 0))}`}
@@ -290,41 +310,6 @@ export default async function JournalPage({ searchParams }: { searchParams: SP }
       )}
       <Pager page={page} hasMore={hasMore} href={pageHref} />
     </div>
-  );
-}
-
-/**
- * A hand-typed closing entry that also moves other equity (the 3950 clean-up
- * folded in): it can't be left out of the statements whole without dropping
- * that move, so it counts — and closes the year a second time. Said on the
- * row rather than guessed at (lib/balances.ts, re-sweep #6).
- */
-function closesTheYearAgain(
-  e: {
-    date: Date;
-    reversesId: string | null;
-    clientReference: string | null;
-    transaction: unknown;
-    lines: Array<{ debitCents: number; creditCents: number; account: { code: string; type: string } }>;
-  },
-  /** The month the fiscal year starts in (lib/settings.ts → fiscalStartMonth). */
-  fiscalStart: number
-): boolean {
-  // The fiscal year's edge, as lib/balances.ts → CLOSING_ENTRIES reads it: the
-  // year's first day, or the day before it (Jan 1 or Dec 31 on a calendar year).
-  const startsYear = (d: Date) => d.getUTCDate() === 1 && d.getUTCMonth() === fiscalStart - 1;
-  const onEdge = startsYear(e.date) || startsYear(new Date(e.date.getTime() + 86_400_000));
-  const pnl = (t: string) => t === "INCOME" || t === "EXPENSE";
-  const moved = e.lines.filter((l) => l.debitCents > 0 || l.creditCents > 0);
-  return (
-    onEdge &&
-    !e.transaction &&
-    !e.reversesId &&
-    !e.clientReference?.startsWith(RECLASS_PREFIX) &&
-    moved.some((l) => l.account.code === RETAINED_EARNINGS_CODE) &&
-    moved.some((l) => pnl(l.account.type)) &&
-    moved.some((l) => l.account.code !== RETAINED_EARNINGS_CODE && l.account.type === "EQUITY") &&
-    moved.every((l) => pnl(l.account.type) || l.account.type === "EQUITY")
   );
 }
 

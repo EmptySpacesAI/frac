@@ -7,12 +7,12 @@ import AccountCombobox, { type AccountOption } from "@/components/AccountCombobo
 import FormDialog, { CheckField, DateField, FormField, TextField } from "@/components/FormDialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { assetProblem, depreciationBy, finalMonth, firstMonth, monthEnd, monthNo, type AssetTerms } from "@/lib/assetMath";
-import { formatUSD, parseMoneyInput } from "@/lib/money";
+import { dollarsInput, formatUSD, parseMoneyInput } from "@/lib/money";
 import { formatMonthYear, ledgerDay, toInputDate } from "@/lib/period";
 import { saveAsset } from "./actions";
 
 /** What the form edits: a plain object, as an asset read through Prisma can't cross to the browser. */
-export type AssetDraft = AssetTerms & {
+type AssetDraft = AssetTerms & {
   id: string;
   name: string;
   kind: string;
@@ -20,8 +20,6 @@ export type AssetDraft = AssetTerms & {
   accumulatedAccountId: string | null;
   expenseAccountId: string | null;
 };
-
-const dollars = (cents: number) => (cents / 100).toFixed(2);
 
 export default function AssetDialog({
   workspaceId,
@@ -42,13 +40,13 @@ export default function AssetDialog({
   const seed = () => ({
     name: asset?.name ?? "",
     kind: asset?.kind ?? "EQUIPMENT",
-    cost: asset ? dollars(asset.costCents) : "",
-    salvage: asset?.salvageCents ? dollars(asset.salvageCents) : "",
+    cost: asset ? dollarsInput(asset.costCents) : "",
+    salvage: asset?.salvageCents ? dollarsInput(asset.salvageCents) : "",
     years: asset?.lifeMonths ? String(Math.round((asset.lifeMonths / 12) * 100) / 100) : "5",
     inService: asset ? toInputDate(asset.inServiceOn) : today,
     depreciated: asset ? asset.method === "STRAIGHT_LINE" : true,
     before: !!asset?.depreciateFrom,
-    taken: asset?.depreciateFrom ? dollars(asset.openingDepreciationCents) : "",
+    taken: asset?.depreciateFrom ? dollarsInput(asset.openingDepreciationCents) : "",
     from: asset?.depreciateFrom ? toInputDate(asset.depreciateFrom) : today,
     account: asset?.assetAccountId ?? "",
     accumulated: asset?.accumulatedAccountId ?? "",
@@ -122,7 +120,7 @@ export default function AssetDialog({
       }}
     >
       <div className="grid gap-4 sm:grid-cols-2">
-        <TextField label="Name" value={f.name} onChange={set("name")} placeholder="Delivery van" maxLength={80} error={said("name")} />
+        <TextField label="Name" value={f.name} onChange={set("name")} required placeholder="Delivery van" maxLength={80} error={said("name")} />
         <FormField label="Kind">
           {(a) => (
             <Select value={f.kind} onValueChange={set("kind")}>
@@ -139,8 +137,8 @@ export default function AssetDialog({
             </Select>
           )}
         </FormField>
-        <TextField label="Cost" value={f.cost} onChange={set("cost")} placeholder="12,000" numeric error={said("cost")} hint="With delivery, tax and setup" />
-        <DateField label="In use since" value={f.inService} onChange={set("inService")} hint="The day it was ready to use" />
+        <TextField label="Cost" value={f.cost} onChange={set("cost")} required placeholder="12,000" numeric error={said("cost")} hint="With delivery, tax and setup" />
+        <DateField label="In use since" value={f.inService} onChange={set("inService")} required hint="The day it was ready to use" />
       </div>
       {f.kind !== "LAND" && (
         <CheckField
@@ -153,7 +151,7 @@ export default function AssetDialog({
       {depreciated && (
         <>
           <div className="grid gap-4 sm:grid-cols-2">
-            <TextField label="Lasts, in years" value={f.years} onChange={set("years")} placeholder="5" numeric error={said("years")} />
+            <TextField label="Lasts, in years" value={f.years} onChange={set("years")} required placeholder="5" numeric error={said("years")} />
             <TextField
               label="Worth at the end"
               value={f.salvage}
@@ -173,7 +171,7 @@ export default function AssetDialog({
           {f.before && (
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField label="Already taken" value={f.taken} onChange={set("taken")} placeholder="0" numeric error={said("taken")} />
-              <DateField label="Go on from the month of" value={f.from} onChange={set("from")} />
+              <DateField label="Go on from the month of" value={f.from} onChange={set("from")} required />
             </div>
           )}
         </>

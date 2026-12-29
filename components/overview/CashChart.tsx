@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
 import { Area, AreaChart, XAxis, YAxis } from "recharts";
 import type { CashPoint } from "@/lib/timeseries";
 import { formatUSD } from "@/lib/money";
 import { formatMonthShort, formatMonthYear } from "@/lib/period";
 import Money from "@/components/Money";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
+import { useTooltipDismiss } from "@/components/charts/useTooltipDismiss";
 
 // UTC, like every formatter in lib/period.ts (H11).
 
@@ -18,19 +18,8 @@ const config = { cash: { label: "Cash", color: "var(--chart-1)" } } satisfies Ch
 // list under it has them for a keyboard, a screen reader or a phone, which
 // can't hover (R-L66).
 export default function CashChart({ data }: { data: CashPoint[] }) {
-  // Esc puts the hover tooltip away until the pointer leaves and comes back:
-  // it can sit over the figures beneath (R-L66, WCAG 1.4.13). Only while the
-  // pointer is over the chart, so Esc closing ⌘K or a dialog elsewhere doesn't
-  // leave the next hover without its tooltip.
-  const [dismissed, setDismissed] = useState(false);
-  const hovering = useRef(false);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && hovering.current) setDismissed(true);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  // Esc puts the hover tooltip away: it can sit over the figures beneath (R-L66).
+  const { dismissed, hover } = useTooltipDismiss();
 
   const rows = data.map((d, i) => ({
     month: formatMonthShort(d.month),
@@ -47,14 +36,7 @@ export default function CashChart({ data }: { data: CashPoint[] }) {
         role="img"
         // Signed, so an overdrawn month is read as minus, not as "(…)" (R-M54).
         aria-label={`Cash on hand at each month end, last ${data.length} months: from ${formatUSD(rows[0].cash, { signed: true })} to ${formatUSD(rows[rows.length - 1].cash, { signed: true })} today.`}
-        onMouseEnter={() => {
-          hovering.current = true;
-          setDismissed(false);
-        }}
-        onMouseLeave={() => {
-          hovering.current = false;
-          setDismissed(false);
-        }}
+        {...hover}
       >
         {/* No accessibility layer: the wrapper is role="img" with a label, so a
             focusable application inside it was an unnamed tab stop with its

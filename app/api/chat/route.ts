@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireRenderedWorkspace } from "@/lib/auth/workspace";
 import { getSession } from "@/lib/auth/session";
-import { appOrigin } from "@/lib/auth/constants";
+import { crossOrigin } from "@/lib/oauthHttp";
 import { aiOn } from "@/lib/ai/config";
 import { chat, Conversation, MAX_QUESTION, type ChatEvent } from "@/lib/ai/chat";
 import { readBodyBytes } from "@/lib/requestBody";
@@ -15,8 +15,8 @@ const MAX_BODY = 512 * 1024;
 /** The load balancer drops a connection that has been quiet for 60 s. */
 const HEARTBEAT_MS = 15_000;
 
-// One person, over every company they are in: the company's own daily limit is
-// what bounds the bill (lib/ai/usage.ts); this stops a stuck key or a script.
+// One person, over every company they are in: the daily limits are what bound
+// the bill (lib/ai/usage.ts); this stops a stuck key or a script.
 const perPerson = slidingWindow(12, 60_000);
 
 const refuse = (status: number, error: string) => NextResponse.json({ ok: false, error }, { status });
@@ -25,8 +25,7 @@ const refuse = (status: number, error: string) => NextResponse.json({ ok: false,
 // answered as a line of JSON per event, blank lines between while it thinks.
 // Anyone in the company may ask, viewers included: it only reads.
 export async function POST(req: Request) {
-  const origin = req.headers.get("origin");
-  if (origin && origin !== appOrigin(req.url)) return refuse(403, "Cross-origin request refused.");
+  if (crossOrigin(req)) return refuse(403, "Cross-origin request refused.");
   if (!(await getSession())) return refuse(401, "You've been signed out — sign in again.");
 
   const bytes = await readBodyBytes(req, MAX_BODY);

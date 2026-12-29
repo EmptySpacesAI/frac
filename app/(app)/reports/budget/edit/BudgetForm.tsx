@@ -9,10 +9,13 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
+import { COLUMN_HEAD, LAST_ROW_RULED, LAST_ROW_RULED_HEAVY, ROW, SECTION_HEAD, SECTION_ROW } from "../../statementTable";
 import { Spinner } from "@/components/ui/spinner";
 import type { BudgetAccount } from "@/lib/budget";
 import { parseMoneyInput } from "@/lib/money";
 import { runAction } from "@/lib/runAction";
+import { cn } from "@/lib/utils";
 import { saveBudget } from "../actions";
 
 /** Cents as a person would type them: "1,250", "19.99"; empty for nothing. */
@@ -79,28 +82,28 @@ export default function BudgetForm({
   const expense = total("EXPENSE");
 
   const group = (title: string, type: BudgetAccount["type"], sum: number) => (
-    <tbody>
-      <tr className="bg-muted/50">
-        <th colSpan={4} scope="colgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+    <TableBody className={LAST_ROW_RULED}>
+      <TableRow className={SECTION_ROW}>
+        <TableHead colSpan={4} scope="colgroup" className={SECTION_HEAD}>
           {title}
-        </th>
-      </tr>
+        </TableHead>
+      </TableRow>
       {accounts
         .filter((a) => a.type === type)
         .map((a) => {
           const now = cents(a);
           const bad = tried && now === null;
           return (
-            <tr key={a.id} className="border-t">
-              <th scope="row" id={`account-${a.id}`} className="px-4 py-1.5 text-left font-normal">
+            <TableRow key={a.id} className={ROW}>
+              <TableRowHead id={`account-${a.id}`} className="px-4 py-1.5 whitespace-normal">
                 <span className="mr-2 text-muted-foreground">{a.code}</span>
                 {a.name}
                 {a.isArchived && <span className="text-muted-foreground"> · archived</span>}
-              </th>
-              <td className="hidden px-2 py-1.5 text-right font-mono text-muted-foreground sm:table-cell">
+              </TableRowHead>
+              <TableCell className="hidden py-1.5 text-right font-mono text-muted-foreground sm:table-cell">
                 {a.lastYearCents ? <Money cents={a.lastYearCents} /> : "—"}
-              </td>
-              <td className="px-2 py-1.5 text-right">
+              </TableCell>
+              <TableCell className="py-1.5 text-right whitespace-normal">
                 <Input
                   id={`budget-${a.id}`}
                   inputMode="decimal"
@@ -118,25 +121,25 @@ export default function BudgetForm({
                     Type an amount like 1,250
                   </span>
                 )}
-              </td>
-              <td className="hidden px-4 py-1.5 text-right font-mono text-muted-foreground sm:table-cell">{now ? <Money cents={now * 12} /> : "—"}</td>
-            </tr>
+              </TableCell>
+              <TableCell className="hidden px-4 py-1.5 text-right font-mono text-muted-foreground sm:table-cell">{now ? <Money cents={now * 12} /> : "—"}</TableCell>
+            </TableRow>
           );
         })}
-      <tr className="border-t font-medium">
-        <th scope="row" className="px-4 py-2 text-left font-[weight:inherit]">Total {title.toLowerCase()}</th>
-        <td className="hidden sm:table-cell" />
-        <td className="px-2 py-2 pr-5 text-right font-mono">
+      <TableRow className={cn(ROW, "font-medium")}>
+        <TableRowHead className="px-4 py-2 font-[weight:inherit] whitespace-normal">Total {title.toLowerCase()}</TableRowHead>
+        <TableCell className="hidden p-0 sm:table-cell" />
+        <TableCell className="py-2 pr-5 text-right font-mono">
           <Money cents={sum} />
-        </td>
-        <td className="hidden px-4 py-2 text-right font-mono sm:table-cell">
+        </TableCell>
+        <TableCell className="hidden px-4 py-2 text-right font-mono sm:table-cell">
           <Money cents={sum * 12} />
-        </td>
-      </tr>
-    </tbody>
+        </TableCell>
+      </TableRow>
+    </TableBody>
   );
 
-  const head = "px-2 py-2 text-right text-xs font-medium text-muted-foreground";
+  const head = cn(COLUMN_HEAD, "px-2 text-right whitespace-normal");
   return (
     <form
       onSubmit={(e) => {
@@ -156,33 +159,32 @@ export default function BudgetForm({
         </p>
       </div>
       <Card className="gap-0 overflow-hidden py-0">
-        <table className="w-full text-sm">
-          <caption className="sr-only">Monthly budget by account</caption>
-          <thead>
-            <tr className="border-b">
-              <th scope="col" className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+        <Table aria-label="Monthly budget by account">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead scope="col" className={cn(COLUMN_HEAD, "px-4")}>
                 Account
-              </th>
-              <th scope="col" className={`${head} hidden sm:table-cell`}>{lastYearName}, average month</th>
-              <th scope="col" className={`${head} pr-5`}>Budget a month</th>
-              <th scope="col" className={`${head} hidden px-4 sm:table-cell`}>Over the year</th>
-            </tr>
-          </thead>
+              </TableHead>
+              <TableHead scope="col" className={cn(head, "hidden sm:table-cell")}>{lastYearName}, average month</TableHead>
+              <TableHead scope="col" className={cn(head, "pr-5")}>Budget a month</TableHead>
+              <TableHead scope="col" className={cn(head, "hidden px-4 sm:table-cell")}>Over the year</TableHead>
+            </TableRow>
+          </TableHeader>
           {group("Income", "INCOME", income)}
           {group("Expense", "EXPENSE", expense)}
-          <tbody>
-            <tr className="border-t-2 font-medium">
-              <th scope="row" className="px-4 py-2 text-left font-[weight:inherit]">Net income</th>
-              <td className="hidden sm:table-cell" />
-              <td className="px-2 py-2 pr-5 text-right font-mono">
+          <TableBody className={LAST_ROW_RULED_HEAVY}>
+            <TableRow className={cn(ROW, "border-t-2 font-medium")}>
+              <TableRowHead className="px-4 py-2 font-[weight:inherit] whitespace-normal">Net income</TableRowHead>
+              <TableCell className="hidden p-0 sm:table-cell" />
+              <TableCell className="py-2 pr-5 text-right font-mono">
                 <Money cents={income - expense} />
-              </td>
-              <td className="hidden px-4 py-2 text-right font-mono sm:table-cell">
+              </TableCell>
+              <TableCell className="hidden px-4 py-2 text-right font-mono sm:table-cell">
                 <Money cents={(income - expense) * 12} />
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </Card>
       {error && (
         <Alert variant="destructive" className="mt-4">

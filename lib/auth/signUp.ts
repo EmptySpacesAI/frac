@@ -85,9 +85,12 @@ export async function signUpLinkEmail(token: string): Promise<string | null> {
   return row?.value ?? null;
 }
 
+/** The longest `next` carried through a create-account link. */
+const NEXT_MAX_LENGTH = 2048;
+
 const start = createAuthEndpoint(
   "/sign-up/start",
-  { method: "POST", body: z.object({ email: z.string(), next: z.string().max(2048).optional() }), use: [formCsrfMiddleware] },
+  { method: "POST", body: z.object({ email: z.string(), next: z.string().optional() }), use: [formCsrfMiddleware] },
   async (ctx) => {
     const email = ctx.body.email.trim().toLowerCase();
     // The length first: the address is counted, kept for the hour, and written
@@ -100,7 +103,10 @@ const start = createAuthEndpoint(
     if (!mayEmail(email, askerOf(ctx.request ?? (ctx.headers ? { headers: ctx.headers } : undefined)))) {
       return ctx.json({ status: true });
     }
-    const next = safeNextPath(ctx.body.next);
+    // An over-long `next` (an assistant's authorize URL carrying a large
+    // `state`) is dropped, not refused: the account is still created, and they
+    // start the connection again from the app.
+    const next = safeNextPath(ctx.body.next !== undefined && ctx.body.next.length <= NEXT_MAX_LENGTH ? ctx.body.next : undefined);
     const token = randomBytes(24).toString("hex");
     // Written whether or not the address has an account, so the two take the
     // same work and the same time; /sign-up/finish refuses a taken address.

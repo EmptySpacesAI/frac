@@ -47,7 +47,7 @@ export function RemoveBillButton({ id, closed }: { id: string; closed: boolean }
 }
 
 /** The bill itself, as a PDF or a photo. */
-export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file: { filename: string; sizeBytes: number } | null; closed: boolean; canEdit: boolean }) {
+export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file: { filename: string } | null; closed: boolean; canEdit: boolean }) {
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -72,14 +72,15 @@ export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file:
   return (
     <Card>
       <CardHeader>
-        <CardTitle><h2>The bill itself</h2></CardTitle>
+        <CardTitle as="h2">The bill itself</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
         {file ? (
           <div className="flex items-center justify-between gap-2">
             <a href={`/api/bills/${id}/file`} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-2 hover:underline">
               <FileText className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{file.filename}</span>
+              {/* Wrapped, not cut: a long name is told from another by its end. */}
+              <span className="break-all">{file.filename}</span>
               <span className="sr-only">(opens in a new tab)</span>
             </a>
             {canEdit && !closed && (
@@ -115,7 +116,7 @@ export function BillFilePanel({ id, file, closed, canEdit }: { id: string; file:
             />
             <Button type="button" variant="outline" className="w-full" aria-disabled={uploading} onClick={() => !uploading && input.current?.click()}>
               {uploading ? <Spinner /> : <Upload />}
-              {file ? "Replace it" : "Attach a PDF or photo"}
+              {uploading ? "Attaching…" : file ? "Replace it" : "Attach a PDF or photo"}
             </Button>
           </>
         )}

@@ -6,7 +6,8 @@
 // The arithmetic is pure and runs in CI's `check`. The rest needs a local
 // database (CI's db-check has one); companies are deleted afterwards. Emails
 // go to a stand-in, never to Resend.
-import { ageing, apportion, formatQuantity, invoiceTotals, lineAmountCents, parseQuantity, parseTaxRate, stateOf } from "@/lib/documentMath";
+import { local } from "./kit";
+import { ageing, apportion, formatQuantity, invoiceTotals, lineAmountCents, nextFreeNumber, parseQuantity, parseTaxRate, retryReference, stateOf } from "@/lib/documentMath";
 import { payableLines, settle, type PayingTransaction } from "@/lib/settlements";
 import { account, ago, bankRow, cashBooks, checker, filedTo, on, seeded } from "./documentsKit";
 
@@ -22,6 +23,10 @@ const SEED = Number(process.env.SEED ?? 20261220);
 function pure() {
   console.log("\n— the arithmetic —");
   check("quantities read to three decimals, and nothing else", parseQuantity("1.5") === 1500 && parseQuantity("1,000") === 1_000_000 && parseQuantity(".25") === 250 && [ "", "0", "-1", "1.2345", "1e3", "abc", "1000001" ].every((s) => parseQuantity(s) === null));
+  check(
+    "a comma only groups thousands: a decimal comma is refused, never read as ten times as many",
+    ["2,5", "12,4", "1,00", ",5", "1,0000", "1,,000", "1,000,5"].every((s) => parseQuantity(s) === null) && parseQuantity("12,000") === 12_000_000 && parseQuantity("1,000.5") === 1_000_500
+  );
   check("…and print back", formatQuantity(1500) === "1.5" && formatQuantity(1000) === "1" && formatQuantity(1_234_005) === "1,234.005");
   check("tax rates read as percentages", parseTaxRate("8.875") === 8875 && parseTaxRate("8%") === 8000 && parseTaxRate("") === 0 && parseTaxRate("50.001") === null && parseTaxRate("-1") === null);
   check("a line rounds half a cent up, once", lineAmountCents(1500, 333) === 500 && lineAmountCents(333, 100) === 33 && lineAmountCents(1_000_000_000, 100_000_000_000) === 100_000_000_000_000_000);
@@ -48,6 +53,19 @@ function pure() {
   }
   check("part payments are whole, above zero, and add up to the document (3,000 made up)", !bad, `seed ${SEED}: ${bad}`);
 
+  console.log("\n— numbers and retries —");
+  check("the next number is the first one free, found without asking for each", nextFreeNumber("INV-", 1, new Set(["INV-0001", "INV-0002", "INV-0004", null])) === 3 && nextFreeNumber("INV-", 12, new Set()) === 12 && nextFreeNumber("A", 9999, new Set(["A9999"])) === 10_000);
+  const first = retryReference(null, "2026-12-01|4000|cash", () => "ref-1");
+  const again = first !== "changed" ? retryReference(first.unanswered, "2026-12-01|4000|cash", () => "ref-2") : "changed";
+  check(
+    "a payment sent again after no answer goes under its first reference, even from a dialog opened afresh",
+    first !== "changed" && again !== "changed" && first.reference === "ref-1" && again.reference === "ref-1"
+  );
+  check(
+    "a different payment while one is unanswered gets no reference until the page is read again",
+    first !== "changed" && retryReference(first.unanswered, "2026-12-01|6000|cash", () => "ref-2") === "changed" && retryReference(null, "2026-12-01|6000|cash", () => "ref-2") !== "changed"
+  );
+
   console.log("\n— what is late —");
   const today = on(2026, 12, 20);
   const inv = { status: "ISSUED", totalCents: 100, paidCents: 0, dueDate: today };
@@ -73,7 +91,6 @@ function pure() {
   check("two invoices on one deposit never take the same dollar: the first is whole, the second what is left", two[0].amountCents === 7_000 && two[1].amountCents === 3_000, two.map((s) => s.amountCents));
 }
 
-const local = () => /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.APP_DATABASE_URL ?? "");
 const SLUGS = ["zz-invoices-a", "zz-invoices-b"];
 const OWNER = "zz-invoices-verify@example.invalid";
 
@@ -185,9 +202,8 @@ async function withDatabase() {
     refused("an invoice with payments can't be voided", await I.voidInvoice(db, i2.id), /payments on it/);
 
     const dep2 = await bankRow(db, bank.id, ago(7), 58_88, [[sales.id, 58_88]], "DEPOSIT MAPLE 2");
-    const net = (await cashBooks(db, [ago(0)])).length;
     ok(await I.matchPayment(db, { invoiceId: d1.id, transactionId: dep2, refile: true }));
-    check("paid in full, whenever it was due", (await state(d1.id)).state === "paid" && net > 0);
+    check("paid in full, whenever it was due", (await state(d1.id)).state === "paid");
     check("refiled, the last of it carries its share of the tax", (await filedTo(db, dep2)) === "2100:3.29 4000:37.06 4010:18.53", await filedTo(db, dep2));
 
     const line = async (t: string) => (await db.transaction.findUniqueOrThrow({ where: { id: t }, select: { journalEntryId: true } })).journalEntryId!;
@@ -271,9 +287,9 @@ async function withDatabase() {
     await setBooksLock(db, null);
 
     console.log("\n— the public link —");
-    check("a draft has no link", (await L.makeInvoiceLink(db, ok(await I.saveInvoice(db, { ...base, lines: [item(1_00)] })).id)) === null);
-    const token = (await L.makeInvoiceLink(db, d1.id))!;
-    check("a token is 256 random bits, and asking again gives the same one", /^[A-Za-z0-9_-]{43}$/.test(token) && (await L.makeInvoiceLink(db, d1.id)) === token);
+    check("a draft has no link", ok(await L.makeInvoiceLink(db, ok(await I.saveInvoice(db, { ...base, lines: [item(1_00)] })).id)).token === null);
+    const token = ok(await L.makeInvoiceLink(db, d1.id)).token ?? "";
+    check("a token is 256 random bits, and asking again gives the same one", /^[A-Za-z0-9_-]{43}$/.test(token) && ok(await L.makeInvoiceLink(db, d1.id)).token === token);
     const seen = await L.openInvoiceLink(token);
     check("it opens that invoice, as issued", seen?.number === "INV-0001" && seen.company === "Alder & Co" && seen.billToName === "Maple Cafe" && seen.totalCents === 158_88);
     const text = JSON.stringify(seen);
@@ -293,7 +309,7 @@ async function withDatabase() {
         .flatMap((m) => [...inflateSync(Buffer.from(m[1], "latin1")).toString("latin1").matchAll(/\(((?:\\.|[^\\)])*)\) Tj/g)].map((t) => t[1].replace(/\\([()\\])/g, "$1")))
         .join(" ");
     const drawn = words(invoicePdf(seen!));
-    check("the PDF says what the page says", ["Alder & Co", "Invoice INV-0001", "Maple Cafe", "1 Elm St", "$50.00 (no tax)".slice(0, 6), "$8.88", "$158.88", "Sales tax \\(8.875%\\)".replace(/\\/g, "")].every((w) => drawn.includes(w)), drawn);
+    check("the PDF says what the page says", ["Alder & Co", "Invoice INV-0001", "Maple Cafe", "1 Elm St", "$50.00", "(no tax)", "$8.88", "$158.88", "Sales tax \\(8.875%\\)".replace(/\\/g, "")].every((w) => drawn.includes(w)), drawn);
     check("…and nothing the page doesn't", ![a.id, d1.id, customer, "pat@maple.example", "DEPOSIT", "Local Bank"].some((s) => drawn.includes(s)));
     const long = invoicePdf({ ...seen!, notes: "Thank you. ".repeat(180), paymentUrl: `https://pay.example/${"x".repeat(900)}`, state: "open", lines: Array.from({ length: 50 }, (_, n) => ({ ...seen!.lines[0], description: `Line ${n} ${"of many words ".repeat(30)}` })) });
     check("fifty long lines run over pages, none lost, the payment link whole", Array.from({ length: 50 }, (_, n) => words(long).includes(`Line ${n} `)).every(Boolean) && words(long).replace(/\s/g, "").includes("x".repeat(400)) && /Page 2 of \d/.test(words(long)));
@@ -302,13 +318,13 @@ async function withDatabase() {
     const over = words(invoicePdf({ ...seen!, paidCents: seen!.totalCents + 10_00 }));
     check("paid twice, it says overpaid, never a negative amount owed", over.includes("Overpaid $10.00") && !over.includes("Still owed"), over);
     const head = invoicePdfResponse(seen!).headers;
-    check("it downloads under its number, kept by no cache or search engine", head.get("content-disposition") === 'attachment; filename="invoice-INV-0001.pdf"' && /no-store/.test(head.get("cache-control")!) && /noindex/.test(head.get("x-robots-tag")!) && head.get("x-content-type-options") === "nosniff");
+    check("it downloads under its number, kept by no cache or search engine", head.get("content-disposition")!.startsWith('attachment; filename="invoice-INV-0001.pdf";') && /no-store/.test(head.get("cache-control")!) && /noindex/.test(head.get("x-robots-tag")!) && head.get("x-content-type-options") === "nosniff");
     // A second company: its link opens its own, and nothing it holds reaches the first's.
     const oc = ok(await I.saveCustomer(other, { name: "Oak", email: null, address: null })).id;
     const oi = ok(await I.saveInvoice(other, { ...base, customerId: oc, lines: [{ ...item(5_00), accountId: (await account(other, "4000")).id }] }, { issue: true }));
-    const otoken = (await L.makeInvoiceLink(other, oi.id))!;
+    const otoken = ok(await L.makeInvoiceLink(other, oi.id)).token ?? "";
     check("another company's link opens its own invoice, numbered in its own run", (await L.openInvoiceLink(otoken))?.company === "Birch Ltd" && oi.number === "INV-0001");
-    check("a company can't make, read or take back another's link", (await L.makeInvoiceLink(other, d1.id)) === null && (await L.invoiceLinkToken(other, d1.id)) === null && !(await L.revokeInvoiceLink(other, d1.id)) && (await L.openInvoiceLink(token)) !== null);
+    check("a company can't make, read or take back another's link", ok(await L.makeInvoiceLink(other, d1.id)).token === null && (await L.invoiceLinkToken(other, d1.id)) === null && !ok(await L.revokeInvoiceLink(other, d1.id)).revoked && (await L.openInvoiceLink(token)) !== null);
     const crossed = await systemDb.invoiceLink.create({ data: { token: "x".repeat(43), workspaceId: b.id, invoiceId: d1.id } }).then(() => "made", () => "refused");
     check("nor can the database hold one company's link to another's invoice", crossed === "refused");
     check("a company can't see, change or pay another's invoice", (await I.listInvoices(other)).length === 1 && !(await I.voidInvoice(other, d1.id)).ok && !(await I.matchPayment(other, { invoiceId: d1.id, transactionId: late })).ok && (await I.invoiceView(other, d1.id, "")) === null);
@@ -316,7 +332,7 @@ async function withDatabase() {
     check("a made-up, shortened or empty token opens nothing", (await Promise.all(["A".repeat(43), token.slice(0, 42), "", "../" + token, `${token}=`].map((t) => L.openInvoiceLink(t)))).every((v) => v === null));
     check("links are limited by visitor", Array.from({ length: 121 }, () => L.mayOpenInvoice("203.0.113.9")).filter(Boolean).length === 120 && L.mayOpenInvoice("203.0.113.10"));
     await L.revokeInvoiceLink(db, d1.id);
-    check("taken back, it opens nothing, and the next one is different", (await L.openInvoiceLink(token)) === null && (await L.makeInvoiceLink(db, d1.id)) !== token);
+    check("taken back, it opens nothing, and the next one is different", (await L.openInvoiceLink(token)) === null && /^[A-Za-z0-9_-]{43}$/.test(ok(await L.makeInvoiceLink(db, d1.id)).token ?? "") && ok(await L.makeInvoiceLink(db, d1.id)).token !== token);
 
     console.log("\n— by email, to a stand-in —");
     const E = await import("@/lib/invoiceEmail");
@@ -388,6 +404,12 @@ async function withDatabase() {
     const removed = await removeAccount(db, unused.id);
     check("an account an invoice is booked to is archived, never deleted from under it", removed.ok && removed.mode === "archived", removed);
     check("a customer with invoices is archived, one without is deleted", ok(await I.removeCustomer(db, customer)).mode === "archived" && ok(await I.removeCustomer(db, ok(await I.saveCustomer(db, { name: "Nobody", email: null, address: null })).id)).mode === "deleted");
+    const twice = { name: "Twice", email: null, address: null, clientReference: "44444444-4444-4444-8444-444444444444" };
+    const [c1, c2] = await Promise.all([I.saveCustomer(db, twice), I.saveCustomer(db, twice)]);
+    const c3 = await I.saveCustomer(db, { ...twice, name: "Twice Ltd" });
+    const sameCustomer = await db.customer.findMany({ where: { clientReference: twice.clientReference }, select: { id: true, name: true } });
+    check("a customer saved again under the form's reference is the same one, with what was corrected", c1.ok && c2.ok && c3.ok && c1.id === c2.id && c2.id === c3.id && sameCustomer.length === 1 && sameCustomer[0].name === "Twice Ltd", [c1, c2, c3, sameCustomer]);
+    await db.customer.deleteMany({ where: { clientReference: twice.clientReference } });
     const r1 = await addTransaction(db, { direction: "IN", date: ago(1), description: "Plain", amountCents: 5_00, fundsAccountId: till.id, categoryAccountId: sales.id });
     const r2 = await addTransaction(db, { direction: "IN", date: ago(1), description: "Plain", amountCents: 5_00, fundsAccountId: till.id, categoryAccountId: till.id });
     check("adding a transaction by hand works as before", r1.ok && !r2.ok && /different account/.test(r2.error));

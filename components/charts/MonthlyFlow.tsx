@@ -12,7 +12,8 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHead } from "@/components/ui/table";
+import { useTooltipDismiss } from "./useTooltipDismiss";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +32,8 @@ const config = {
 // The same figures as a table are one tab over, for anyone who can't read the
 // bars or wants the numbers.
 export default function MonthlyFlow({ data }: { data: MonthlyFlowPoint[] }) {
+  // Esc puts the hover tooltip away: it can sit over the bars beside it.
+  const { dismissed, hover } = useTooltipDismiss();
   if (data.length === 0) return null;
 
   const totalIncome = data.reduce((s, d) => s + d.incomeCents, 0);
@@ -79,11 +82,13 @@ export default function MonthlyFlow({ data }: { data: MonthlyFlowPoint[] }) {
               className="aspect-auto h-44 w-full"
               role="img"
               aria-label={`Income and expense by month, last ${data.length} months. The Table tab has the same figures.`}
+              {...hover}
             >
               <BarChart accessibilityLayer={false} data={rows} barGap={2} margin={{ left: 0, right: 0, top: 4 }}>
                 <CartesianGrid vertical={false} />
                 <XAxis dataKey="month" tickLine={false} axisLine={false} tickMargin={8} />
                 <ChartTooltip
+                  active={dismissed ? false : undefined}
                   cursor={false}
                   content={
                     <ChartTooltipContent
@@ -122,7 +127,7 @@ export default function MonthlyFlow({ data }: { data: MonthlyFlowPoint[] }) {
                 const empty = m.incomeCents === 0 && m.expenseCents === 0;
                 return (
                   <TableRow key={m.month.toISOString()}>
-                    <TableCell className="pl-4">{formatMonthYear(m.month)}</TableCell>
+                    <TableRowHead className="pl-4">{formatMonthYear(m.month)}</TableRowHead>
                     {/* P&L figures (refunds can take a month below zero), so any
                         non-zero value shows — the row adds up to Net (A6-24). */}
                     <TableCell className={cn("text-right font-mono", m.incomeCents > 0 && "text-positive")}>

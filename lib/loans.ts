@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import type { TenantDb, WorkspaceDb } from "@/lib/db";
 import { categorySide, isCardCode, isReservedCode, LOANS_PAYABLE_CODE, pickBankLine } from "@/lib/accounts";
+import { atOnce } from "@/lib/atOnce";
 import { accountBalances } from "@/lib/balances";
 import { splitTransactionIn } from "@/lib/journalEdits";
 import { lockForEdit } from "@/lib/journal";
@@ -26,7 +27,7 @@ import {
 } from "@/lib/loanMath";
 
 // Loans: the register, and splitting the payments the bank reports into
-// principal and interest. docs/bookkeeping.md → "Loans".
+// principal and interest. docs/loans-and-deductions.md → "Loans".
 //
 // The bank says "payment, $500" and the categoriser files all of it to the
 // loan's liability account, which is half right: the interest is an expense.
@@ -34,14 +35,14 @@ import {
 // split a person rewrote on Transactions is simply how it is. A payment is
 // left alone once it is split, or once somebody decided it (LoanPayment).
 
-export const LOANS_PAYABLE: Wanted = {
+const LOANS_PAYABLE: Wanted = {
   code: LOANS_PAYABLE_CODE,
   last: "2599",
   name: "Loans Payable",
   type: "LIABILITY",
   like: /loan|mortgage|note/i,
 };
-export const INTEREST_EXPENSE: Wanted = {
+const INTEREST_EXPENSE: Wanted = {
   code: "6140",
   last: "6149",
   name: "Interest Expense",
@@ -93,7 +94,7 @@ const LOAN_SELECT = {
 } satisfies Prisma.LoanSelect;
 
 type AccountRef = { id: string; code: string; name: string; type: string };
-export type LoanRow = LoanTerms & {
+type LoanRow = LoanTerms & {
   id: string;
   name: string;
   autoSplit: boolean;
@@ -181,8 +182,12 @@ async function pickedAccount(tx: TenantDb, id: string, type: "LIABILITY" | "EXPE
 
 /** Takes a loan off the register. Nothing in the books changes: its payments keep the split they have. */
 export async function removeLoan(db: WorkspaceDb, id: string): Promise<Result> {
-  const r = await db.loan.deleteMany({ where: { id } });
-  return r.count === 1 ? { ok: true } : { ok: false, error: "That loan is no longer here." };
+  try {
+    const r = await db.loan.deleteMany({ where: { id } });
+    return r.count === 1 ? { ok: true } : { ok: false, error: "That loan is no longer here." };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 export type LoanPaymentRow = Omit<PaidRow, "problem"> & {
@@ -203,7 +208,7 @@ export type LoanPaymentRow = Omit<PaidRow, "problem"> & {
   interestByHand: boolean;
 };
 
-export type LoanStanding = {
+type LoanStanding = {
   loan: LoanRow;
   paymentCents: number;
   payments: LoanPaymentRow[];
@@ -215,7 +220,7 @@ export type LoanStanding = {
   ledgerCents: number;
 };
 
-export async function listLoans(db: TenantDb): Promise<LoanRow[]> {
+async function listLoans(db: TenantDb): Promise<LoanRow[]> {
   return (await db.loan.findMany({ select: LOAN_SELECT, orderBy: [{ startedOn: "asc" }, { name: "asc" }] })).map(asLoan);
 }
 
@@ -225,22 +230,27 @@ export async function loanStandings(db: TenantDb, today: Date, id?: string): Pro
     ? (await db.loan.findMany({ where: { id }, select: LOAN_SELECT })).map(asLoan)
     : await listLoans(db);
   if (loans.length === 0) return [];
-  const balances = new Map((await accountBalances(db, { to: endOfDay(today) })).map((b) => [b.id, b.signedCents]));
-  const lockedThrough = await booksLockedThrough(db, { view: true });
-  const out: LoanStanding[] = [];
-  for (const loan of loans) {
-    const { rows, state } = await walk(db, loan, lockedThrough);
-    out.push({
-      loan,
-      paymentCents: monthlyPaymentCents(loan),
-      payments: rows,
-      state,
-      remaining: remainingSchedule(loan, state),
-      interestPaidCents: rows.reduce((s, r) => s + r.interestCents, 0),
-      ledgerCents: balances.get(loan.liabilityAccountId) ?? 0,
-    });
-  }
-  return out;
+  const [sums, lockedThrough] = await Promise.all([accountBalances(db, { to: endOfDay(today) }), booksLockedThrough(db, { view: true })]);
+  const balances = new Map(sums.map((b) => [b.id, b.signedCents]));
+  // A few loans at a time: each walk is a query or two of its own, and a
+  // register read all at once would take every connection there is.
+  const turn = atOnce(3);
+  return Promise.all(
+    loans.map((loan) =>
+      turn(async () => {
+        const { rows, state } = await walk(db, loan, lockedThrough);
+        return {
+          loan,
+          paymentCents: monthlyPaymentCents(loan),
+          payments: rows,
+          state,
+          remaining: remainingSchedule(loan, state),
+          interestPaidCents: rows.reduce((s, r) => s + r.interestCents, 0),
+          ledgerCents: balances.get(loan.liabilityAccountId) ?? 0,
+        };
+      })
+    )
+  );
 }
 
 const PAYMENT_LINES = { select: { id: true, accountId: true, debitCents: true, creditCents: true, account: { select: { code: true, type: true, isCash: true } } } };

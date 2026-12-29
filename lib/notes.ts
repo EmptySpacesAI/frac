@@ -22,7 +22,7 @@ export const NOTE_SELECT = { id: true, body: true, userId: true, who: true, via:
 /** Oldest first, as a conversation reads. */
 export const NOTE_ORDER = [{ createdAt: "asc" as const }, { id: "asc" as const }];
 
-export type Note = {
+type Note = {
   id: string;
   body: string;
   userId: string | null;

@@ -35,6 +35,8 @@ export default function MatchTransferButton({ txnId, description }: { txnId: str
   const [candidates, setCandidates] = useState<CandidateView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  // The candidate being matched: only its button shows the spinner.
+  const [matching, setMatching] = useState<string | null>(null);
   // Matched, the row is a transfer and this button gives way to Unmatch —
   // in the same update that closes the dialog — so focus goes to the first
   // control left in the row's entry (R-M60).
@@ -43,6 +45,9 @@ export default function MatchTransferButton({ txnId, description }: { txnId: str
   async function load() {
     setLoading(true);
     setError(null);
+    // Each open starts from nothing: a search that fails must not show the
+    // last open's candidates, or an empty table, beside its error.
+    setCandidates(null);
     const r = await runAction(async () => ({ ok: true as const, candidates: await transferCandidatesFor(txnId) }), {
       quiet: true,
     });
@@ -59,8 +64,10 @@ export default function MatchTransferButton({ txnId, description }: { txnId: str
   function pick(mirrorId: string) {
     if (pending) return;
     setError(null);
+    setMatching(mirrorId);
     start(async () => {
       const r = await runAction(() => matchTransfer({ primaryTxnId: txnId, mirrorTxnId: mirrorId }), { quiet: true });
+      setMatching(null);
       if (!r.ok) {
         setError(r.error);
         return;
@@ -129,7 +136,7 @@ export default function MatchTransferButton({ txnId, description }: { txnId: str
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
-          ) : (
+          ) : !candidates ? null : (
             <Table aria-label="Transfer candidates">
               {/* Headings for a screen reader's table navigation; the columns
                   speak for themselves on screen, so the row takes no room. */}
@@ -150,7 +157,7 @@ export default function MatchTransferButton({ txnId, description }: { txnId: str
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {candidates?.map((c) => {
+                {candidates.map((c) => {
                   const positive = c.shownCents > 0;
                   return (
                     <TableRow key={c.id}>
@@ -185,7 +192,7 @@ export default function MatchTransferButton({ txnId, description }: { txnId: str
                           // One "Match" per candidate: each says which (D2-16).
                           aria-label={`Match with ${c.description}, ${formatDate(new Date(c.date))}`}
                         >
-                          {pending && <Spinner />}
+                          {pending && matching === c.id && <Spinner />}
                           Match
                         </Button>
                       </TableCell>

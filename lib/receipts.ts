@@ -5,6 +5,7 @@ import { DOCUMENT_SUMMARY, type DocumentSummary, lockToAttach, makeRoom, readUpl
 import { MONEY_OUT, displayCents, moneyWentOut } from "@/lib/feedSigns";
 import { likeText } from "@/lib/likeText";
 import { parseMoneyInput } from "@/lib/money";
+import { DAY_MS as DAY } from "@/lib/period";
 import { Refused, fail, type Result } from "@/lib/result";
 import { VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 
@@ -14,7 +15,6 @@ import { VISIBLE_TRANSACTIONS } from "@/lib/transactions";
 // (lib/documents.ts), and leaves this list. Nothing reads the photo: what is
 // suggested comes from the amount and the date alone. docs/receipts.md.
 
-const DAY = 86_400_000;
 // A charge posts up to a week and a half after the receipt; a statement can
 // carry the day before, in the bank's time zone.
 const DAYS_BEFORE = 3;
@@ -24,7 +24,7 @@ const TIP = 1.3;
 const READ = 200;
 const SHOWN = 12;
 
-export type ReceiptRow = {
+type ReceiptRow = {
   id: string;
   filename: string;
   contentType: string;
@@ -159,7 +159,7 @@ const comesTo = (cents: number) => ({ amountCents: { in: [cents, -cents] } }) sa
 const around = (d: Date) => ({ gte: new Date(d.getTime() - DAYS_BEFORE * DAY), lt: new Date(d.getTime() + (DAYS_AFTER + 1) * DAY) });
 const near = (t: Date, d: Date) => t >= around(d).gte && t < around(d).lt;
 
-export type ReceiptMatch = {
+type ReceiptMatch = {
   id: string;
   date: Date;
   description: string;

@@ -6,7 +6,7 @@ import { bookResidual } from "@/lib/close";
 import { formatUSD } from "@/lib/money";
 import { revalidateBooks } from "@/lib/cache";
 import { accountLabel, noteWeb } from "@/lib/activity";
-import { closeBooks as close, setBooksLock } from "@/lib/lock";
+import { closeBooks as close, reopenBooks as reopen } from "@/lib/lock";
 import { parseInputDate } from "@/lib/period";
 
 type Result = { ok: true } | { ok: false; error: string };
@@ -29,7 +29,8 @@ export async function closeBooks(workspaceId: string, raw: unknown): Promise<Res
 export async function reopenBooks(workspaceId: string): Promise<Result> {
   const ws = await requireRenderedCloser(workspaceId);
   if (!ws.ok) return ws;
-  await setBooksLock(ws.ctx.db, null);
+  const r = await reopen(ws.ctx.db);
+  if (!r.ok) return r;
   revalidateBooks();
   await noteWeb(ws.ctx, "Reopened the books", "everything is editable again");
   return { ok: true };

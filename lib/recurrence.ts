@@ -2,6 +2,8 @@
 // so the form shows the same days the server books (lib/recurring.ts). Every
 // day here is a ledger day, UTC midnight (lib/period.ts).
 
+import { DAY_MS } from "@/lib/period";
+
 export const FREQUENCIES = {
   WEEKLY: "Every week",
   BIWEEKLY: "Every two weeks",
@@ -22,7 +24,6 @@ export type Schedule = {
 /** How far a schedule has got: lib/recurring.ts moves it, the schema explains it. */
 export type Progress = { handledThrough: Date | null; waiting: Date[] };
 
-const DAY = 86_400_000;
 const STEP: Record<Frequency, { days: number } | { months: number }> = {
   WEEKLY: { days: 7 },
   BIWEEKLY: { days: 14 },
@@ -46,7 +47,7 @@ export function canBeMonthEnd(s: Pick<Schedule, "frequency" | "firstOn">): boole
  */
 export function occurrence(s: Schedule, n: number): Date {
   const step = STEP[s.frequency];
-  if ("days" in step) return new Date(s.firstOn.getTime() + n * step.days * DAY);
+  if ("days" in step) return new Date(s.firstOn.getTime() + n * step.days * DAY_MS);
   const month = s.firstOn.getUTCMonth() + n * step.months;
   const last = lastDayOf(s.firstOn.getUTCFullYear(), month);
   const day = s.monthEnd && canBeMonthEnd(s) ? last : Math.min(s.firstOn.getUTCDate(), last);
@@ -65,12 +66,20 @@ export function nextAfter(s: Schedule, after: Date | null): Date | null {
  * How far a changed schedule has got. Rent booked on Dec 1 and then moved to
  * the 5th, or to the month's last day, is booked for December already: the new
  * day in that month isn't a second one. Only while it is as often as before.
+ *
+ * Every three months or every year, a calendar month is not the measure: one
+ * booked on Jan 1 and moved to Feb 1 would be due again a month later. There
+ * the new day is no second one while it comes sooner than the next was due
+ * before the change: a quarter, or a year, on from the one booked.
  */
 export function carriedOver(before: Pick<Schedule, "frequency"> & Progress, s: Schedule): Date | null {
   const done = before.handledThrough;
-  if (!done || before.frequency !== s.frequency || !("months" in STEP[s.frequency])) return done;
+  const step = STEP[s.frequency];
+  if (!done || before.frequency !== s.frequency || !("months" in step)) return done;
   const next = nextAfter({ ...s, lastOn: null }, done)!;
-  return next.getUTCFullYear() === done.getUTCFullYear() && next.getUTCMonth() === done.getUTCMonth() ? next : done;
+  if (step.months === 1) return next.getUTCFullYear() === done.getUTCFullYear() && next.getUTCMonth() === done.getUTCMonth() ? next : done;
+  const dueBefore = occurrence({ frequency: s.frequency, firstOn: done, lastOn: null, monthEnd: false }, 1);
+  return next < dueBefore ? next : done;
 }
 
 /** Every day that has fallen due by `today` and is neither booked nor skipped, oldest first. */
