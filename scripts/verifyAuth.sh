@@ -13,7 +13,7 @@
 # psql, python3, curl, lsof, openssl and unzip on the host. CI runs it last in
 # scripts/ciDbCheck.sh.
 #
-# Run it after touching lib/auth/, middleware.ts, or the User, Session,
+# Run it after touching lib/auth/, proxy.ts, or the User, Session,
 # AuthAccount or Invitation models. `next dev` has no rate limiting; that was
 # checked against the production image when sign-in landed (Better Auth's
 # default: 3 sign-in attempts per 10s per client IP).

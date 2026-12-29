@@ -5,7 +5,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // The MCP endpoint: how a customer's AI assistant reads and keeps their
-// books. See docs/mcp.md. It has no session cookie — middleware.ts
+// books. See docs/mcp.md. It has no session cookie — proxy.ts
 // lets it through, and lib/mcp/http.ts authenticates every request by its
 // bearer token (lib/apiTokens.ts) before anything else happens.
 //
