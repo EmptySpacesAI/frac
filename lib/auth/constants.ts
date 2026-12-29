@@ -110,7 +110,7 @@ export function safeNextPath(value: unknown): string {
  *     middleware — this line is a switch, not a second guarantee. The
  *     guarantee is NODE_ENV.)
  *
- * Never add this variable to the factor-web task definition.
+ * Never set this variable in production.
  */
 export function devAuthBypassEnabled(): boolean {
   return process.env.NODE_ENV !== "production" && process.env.DEV_AUTH_BYPASS === "1";

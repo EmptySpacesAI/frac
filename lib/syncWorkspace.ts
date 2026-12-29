@@ -567,8 +567,10 @@ export function syncingSince(s: { syncingSince: Date | null }): Date | null {
  * year of history runs for minutes, and the load balancer drops a request
  * idle for 60 s, which turned the first thing a new customer saw into "That
  * didn't go through" (S21). The caller answers "still importing" instead, and
- * the page shows the lease until it's done. The process keeps running the
- * work — ECS, not a serverless function that freezes after the response.
+ * the page shows the lease until it's done. The caller hands the work to
+ * after(), which keeps the process alive for it: a container for as long as it
+ * takes, Amplify for about two minutes in all (docs/amplify.md). Work cut off
+ * there is safe to run again: rows already in are skipped.
  */
 export async function withinBudget<T>(
   work: Promise<T>,

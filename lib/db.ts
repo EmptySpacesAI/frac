@@ -174,8 +174,8 @@ function driver(): PrismaPg | null {
   );
 }
 
-// Production's Aurora cluster pauses after five minutes with no open connection
-// (minimum capacity 0 — docs/deploying.md), but Prisma's pool
+// A serverless Postgres (Aurora at minimum capacity 0 — docs/deploying.md)
+// pauses after five minutes with no open connection, but Prisma's pool
 // never lets an idle connection go: `max_idle_connection_lifetime` in the URL
 // left them open for ten minutes and more (2026-10-08), which keeps the cluster
 // awake and billing around the clock. So the client disconnects itself after

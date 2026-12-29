@@ -8,8 +8,8 @@ import { DAY_MS } from "@/lib/period";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Scheduled-sync endpoint, called twice a day by the EventBridge schedule
-// `factor-sync` (docs/deploying.md → "Scheduled sync"). Protected by a shared bearer
+// Scheduled-sync endpoint, called twice a day by a schedule outside
+// the app (docs/deploying.md → "Scheduled sync"). Protected by a shared bearer
 // token in CRON_SECRET — without it, anyone on the public internet could
 // trigger Brex/Ramp/Mercury/Meow/Wise/SimpleFIN polling (cheap, idempotent, but still pointless
 // attack surface).
@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 // hold the request open until every workspace was done, behind a load
 // balancer that drops a request idle for 60 s: past a handful of companies
 // the schedule logged a 504 every run while the work carried on unseen. Now
-// each workspace's outcome is one log line in /ecs/factor, and its banks'
+// each workspace's outcome is one line in the app's log, and its banks'
 // rows on Integrations say what happened (lib/syncWorkspace.ts).
 //
 // Two workspaces at a time, each through its own scoped client; one's failure
