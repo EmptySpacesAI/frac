@@ -6,7 +6,7 @@ and are kept because renaming them breaks sessions and tokens.
 
 ## Stack
 
-- **Next.js 15 (App Router, SSR)** — `app/` with a `(app)/` route group that needs a signed-in user, public `/login` and `/api/auth/*`, `/api/mcp` for AI assistants ([AI access](mcp.md)) and `/api/v1` for programs ([the REST API](api.md)).
+- **Next.js 16 (App Router, SSR)** — `app/` with a `(app)/` route group that needs a signed-in user, public `/login` and `/api/auth/*`, `/api/mcp` for AI assistants ([AI access](mcp.md)) and `/api/v1` for programs ([the REST API](api.md)).
 - **Prisma + Postgres** — `rebase_books` on Postgres 16, owned by role `books`; the app connects as `books_app`. The app's containers hold no data. See [Database](database.md) and [Workspaces and row-level security](workspaces.md).
 - **Better Auth** — sign in with Google or an email and a password; users and sessions in the same Postgres. See [Sign-in](sign-in.md).
 - **shadcn/ui on Tailwind CSS 4** — every screen is built from `components/ui/*` and themed by CSS variables. See [UI](ui.md).

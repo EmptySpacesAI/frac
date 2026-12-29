@@ -13,10 +13,10 @@ process.env.TZ = "UTC";
 // and Radix's inline styles need without a nonce pipeline; other origins are
 // still refused, which is the part that matters for a books app.
 //
-// 'unsafe-eval' is for `next dev` only: its client bundles are wrapped in
-// eval() (webpack's eval-source-map) and React rebuilds stack frames with it,
-// so without it nothing hydrates in development — the pages render and every
-// button is dead. A production build uses neither, and its policy has none.
+// 'unsafe-eval' is for `next dev` only: React rebuilds stack frames with
+// eval() there, so without it nothing hydrates in development — the pages
+// render and every button is dead. A production build doesn't, and its
+// policy has none.
 const DEV_EVAL = process.env.NODE_ENV === "production" ? "" : " 'unsafe-eval'";
 
 const CSP = [
