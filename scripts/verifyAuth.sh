@@ -488,6 +488,8 @@ snap() { curl -s -w ' %{http_code}' -b "$TMP/deep" -H "origin: ${3:-$B}" -X POST
 rid=$(snap photo.jpg ws_acme | sed -n 's/.*"id":"\([^"]*\)".* 200$/\1/p')
 check "a photo is kept" "$(Q "SELECT \"workspaceId\" || ' ' || \"contentType\" FROM \"Receipt\" WHERE id='$rid'")" "ws_acme image/jpeg"
 check "…its file is served as what it is, to a member" "$(curl -s -o "$TMP/back.jpg" -w '%{http_code} %{content_type}' -b "$TMP/deep" "$B/api/receipts/$rid") $(cmp "$TMP/photo.jpg" "$TMP/back.jpg" && echo same)" "200 image/jpeg same"
+check "…which this app may frame, and no one else" "$(curl -s -o /dev/null -D - -b "$TMP/deep" "$B/api/receipts/$rid" | tr -d '\r' | grep -ioE "^x-frame-options: .*|frame-ancestors '[a-z]*'" | tr '[:upper:]' '[:lower:]' | sort | paste -sd' ' -)" "frame-ancestors 'self' x-frame-options: sameorigin"
+check "…while a page still can't be framed at all" "$(curl -s -o /dev/null -D - "$B/login" | tr -d '\r' | grep -ioE "^x-frame-options: .*|frame-ancestors '[a-z]*'" | tr '[:upper:]' '[:lower:]' | sort | paste -sd' ' -)" "frame-ancestors 'none' x-frame-options: deny"
 check "…it opens, to be matched" "$(curl -s -b "$TMP/deep" "$B/receipts/$rid" | grep -o '<h2[^>]*>What it says</h2>' | wc -l | tr -d ' ')" "1"
 check "…and isn't there for a demo visitor" "$(demo "$B/api/receipts/$rid")" "404"
 check "nor one of the demo's for a member" "$(Q "INSERT INTO \"Receipt\" (id, \"workspaceId\", filename, \"contentType\", \"sizeBytes\", sha256, bytes) SELECT 'r_demo', id, 'theirs.jpg', 'image/jpeg', 4, 'x', 'slip' FROM \"Workspace\" WHERE \"isDemo\"" >/dev/null; curl -s -o /dev/null -w '%{http_code}' -b "$TMP/deep" "$B/api/receipts/r_demo") $(curl -s -b "$TMP/deep" "$B/receipts/r_demo" | grep -c 'theirs.jpg')" "404 0"

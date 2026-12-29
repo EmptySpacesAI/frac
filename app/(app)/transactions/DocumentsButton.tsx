@@ -3,11 +3,12 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Camera, FileText, ImageIcon, Paperclip, Trash2, Upload } from "lucide-react";
+import { Camera, ExternalLink, FileText, ImageIcon, Paperclip, Trash2, Upload } from "lucide-react";
 import { runAction } from "@/lib/runAction";
 import { FILE_TYPES, PHOTO_TYPES, sendFile } from "@/lib/uploadClient";
 import { formatDate } from "@/lib/period";
 import { cn } from "@/lib/utils";
+import FilePreview from "@/components/FilePreview";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -75,9 +76,13 @@ export default function DocumentsButton({
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  // The file being read: one picked, or null for one put away. Until either,
+  // a transaction's only file, which is what the paperclip was pressed for.
+  const [picked, setPicked] = useState<string | null>();
   const [, start] = useTransition();
   const attachRef = useRef<HTMLButtonElement>(null);
   const count = documents.length;
+  const shown = picked === undefined && count === 1 ? documents[0] : documents.find((d) => d.id === picked);
   // Nothing to read and nothing they could attach: no button, as with notes.
   if (count === 0 && !canEdit) return null;
 
@@ -96,6 +101,8 @@ export default function DocumentsButton({
       if (camera.current) camera.current.value = "";
     }
     if (attached > 0) {
+      // The only file, open by default, stays open once it isn't the only one.
+      if (shown) setPicked((p) => (p === undefined ? shown.id : p));
       toast.success(attached === 1 ? "Attached." : `${attached} files attached.`);
       // An upload is a fetch to a route, not a server action, so the fresh
       // list doesn't come back with the response the way an action's does.
@@ -120,7 +127,7 @@ export default function DocumentsButton({
   }
 
   return (
-    <Dialog>
+    <Dialog onOpenChange={() => setPicked(undefined)}>
       <DialogTrigger asChild>
         {count > 0 ? (
           <Button variant="ghost" size="xs" className="gap-0.5 px-1 text-muted-foreground" aria-label={`Paperwork for ${subject}: ${count} attached`}>
@@ -141,7 +148,7 @@ export default function DocumentsButton({
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className={shown ? "sm:max-w-3xl" : "sm:max-w-lg"}>
         <DialogHeader>
           <DialogTitle>Paperwork</DialogTitle>
           <DialogDescription className="truncate" title={description}>
@@ -179,19 +186,24 @@ export default function DocumentsButton({
                     <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
                   )}
                   <div className="min-w-0 flex-1">
-                    <a
-                      href={`/api/documents/${d.id}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block truncate text-sm hover:underline"
+                    <button
+                      type="button"
+                      aria-expanded={shown?.id === d.id}
+                      onClick={() => setPicked(shown?.id === d.id ? null : d.id)}
+                      className="block max-w-full truncate text-left text-sm hover:underline"
                       title={d.filename}
                     >
                       {d.filename}
-                    </a>
+                    </button>
                     <div className="text-xs text-muted-foreground">
                       {formatBytes(d.sizeBytes)} · {formatDate(new Date(d.createdAt))}
                     </div>
                   </div>
+                  <Button variant="ghost" size="icon-sm" className="text-muted-foreground" asChild>
+                    <a href={`/api/documents/${d.id}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${d.filename} in a new tab`}>
+                      <ExternalLink />
+                    </a>
+                  </Button>
                   {canEdit && !locked && (
                     <AlertDialog>
                       <AlertDialogTrigger asChild>
@@ -228,6 +240,16 @@ export default function DocumentsButton({
             </ul>
           )}
         </div>
+
+        {shown && (
+          <FilePreview
+            key={shown.id}
+            src={`/api/documents/${shown.id}`}
+            filename={shown.filename}
+            contentType={shown.contentType}
+            className="h-[60dvh] rounded-lg"
+          />
+        )}
 
         {canEdit && (
         <DialogFooter>
