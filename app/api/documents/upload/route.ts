@@ -13,7 +13,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // A file is asked for here and then stored, whether or not it is ever used.
-const perMinute = slidingWindow(60, 60_000);
+// More than a page sends one after another: a folder of receipts picked at once
+// asks for each (app/(app)/receipts/AddReceipt.tsx).
+const perMinute = slidingWindow(300, 60_000);
 
 // Where the browser should put a file before it posts the form that names it
 // (lib/uploadStore.ts): `stored` is null where the form carries the file

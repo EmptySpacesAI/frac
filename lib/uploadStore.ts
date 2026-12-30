@@ -77,9 +77,11 @@ export async function collectUploads(form: FormData, owner: UploadOwner, max: nu
     let bytes: Uint8Array<ArrayBuffer>;
     try {
       const got = await s3.send(new GetObjectCommand(at));
-      total += got.ContentLength ?? Infinity;
-      if (total > max) return "size";
+      // Read even when it is too big: an answer left unread keeps one of the client's 50
+      // connections, and with none left every upload hangs. The policy caps what is stored.
       bytes = new Uint8Array(await got.Body!.transformToByteArray());
+      total += bytes.byteLength;
+      if (total > max) return "size";
     } catch (e) {
       if ((e as { name?: string }).name === "NoSuchKey") return "missing";
       throw e;

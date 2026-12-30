@@ -97,8 +97,16 @@ async function main() {
   up.set("file.key", `${key}/../../other`);
   check("…and a key is only ever one of ours", (await collectUploads(up, ME, MAX)) === "missing");
   check("one over the route's limit is refused", (await collectUploads(copy(), ME, 10)) === "size");
+  // An answer left unread keeps its connection, and the client has 50: the next upload would wait for ever.
+  // Big, since a small one is over before anyone reads it.
+  const small = stored.get(key)!;
+  stored.set(key, Buffer.alloc(3 * MAX));
+  for (let i = 0; i < 50; i++) await collectUploads(copy(), ME, MAX);
+  stored.set(key, small);
   const mine = copy();
-  const ok = await collectUploads(mine, ME, MAX);
+  const ok = await Promise.race([collectUploads(mine, ME, MAX), new Promise<string>((done) => setTimeout(() => done("hung"), 10_000))]);
+  check("…and refusals don't hold up the uploads after them", ok !== "hung");
+  if (ok === "hung") process.exit(1);
   const file = mine.get("file") as File;
   check("its owner gets the same file back, under its name", ok === "ok" && file.name === "März 2026.pdf" && Buffer.from(await file.arrayBuffer()).equals(Buffer.from(PDF)));
   check("…with nothing left of the key", !mine.has("file.key") && !mine.has("file.name"));
