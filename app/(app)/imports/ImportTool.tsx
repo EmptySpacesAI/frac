@@ -21,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRow
 import { useFocusFallback } from "@/hooks/use-focus-fallback";
 import { formatInputDate } from "@/lib/period";
 import { ACTION_FAILED, runAction, toastError } from "@/lib/runAction";
+import { postForm } from "@/lib/uploadClient";
 import { hasPreset, rolesOf, toolOf, TOOLS, TREATMENTS, type Mapping, type Role, type ToolDef, type Treatment } from "@/lib/tools/formats";
 import type { Choices } from "@/lib/tools/read";
 import type { ToolPreview } from "@/lib/tools/write";
@@ -104,7 +105,7 @@ export default function ImportTool({ workspaceId, income, expenses }: { workspac
     if (write) body.set("write", "1");
     const r = await runAction<Answer>(
       async () => {
-        const res = await fetch("/api/imports", { method: "POST", body });
+        const res = await postForm("/api/imports", body);
         const json = (await res.json().catch(() => null)) as Answer | null;
         return json && typeof json.ok === "boolean" ? json : { ok: false, error: ACTION_FAILED };
       },

@@ -85,6 +85,7 @@ jobs:
       - run: pnpm run verify:ai
       - run: pnpm run verify:api
       - run: pnpm run verify:receipts
+      - run: pnpm run verify:uploads
       - run: pnpm run verify:referral
       - run: pnpm run verify:db
       # The ChatGPT plugin's skills and test prompts name the server's tools:

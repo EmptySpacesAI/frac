@@ -45,6 +45,7 @@
     "verify:notes": "TZ=UTC tsx scripts/verifyNotes.ts",
     "verify:team": "TZ=UTC tsx scripts/verifyTeam.ts",
     "verify:oauth": "TZ=UTC tsx scripts/verifyOAuth.ts",
+    "verify:uploads": "TZ=UTC tsx scripts/verifyUploads.ts",
     "verify:referral": "TZ=UTC tsx scripts/verifyReferral.ts",
     "verify:db": "TZ=UTC tsx scripts/verifyDb.ts",
     "check:actions": "tsx scripts/checkActionGuards.ts",
@@ -80,6 +81,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "1.25.0",
     "@aws-amplifygen3/db-js": "1.0.0",
+    "@aws-sdk/client-s3": "3.1199.0",
+    "@aws-sdk/s3-presigned-post": "3.1199.0",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@prisma/adapter-pg": "6.19.3",
     "@prisma/client": "^6.19.3",

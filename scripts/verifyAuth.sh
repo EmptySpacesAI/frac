@@ -108,6 +108,7 @@ DATABASE_URL=$OWNER_URL APP_DATABASE_URL=$APP_URL APP_BASE_URL=$B DEV_AUTH_BYPAS
   ANTHROPIC_API_KEY=verify-auth ANTHROPIC_API_BASE=http://127.0.0.1:9 \
   RESEND_API_KEY=re_verify_auth VERIFY_AUTH_OUTBOX="$OUTBOX" \
   NODE_OPTIONS="--import $PWD/scripts/mockServices.mjs" NEXT_DIST_DIR="$DIST" \
+  UPLOADS_BUCKET_NAME=zz-none UPLOADS_BUCKET_REGION=us-east-1 AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test \
   pnpm exec next dev -p "$PORT" > "$TMP/server.log" 2>&1 &
 SERVER=$!
 # A cold start (a fresh checkout, CI) compiles the middleware and /login on the
@@ -436,6 +437,12 @@ check "…and so is a receipt photo" "$(curl -s -o /dev/null -w '%{http_code}' -
 check "a waiting receipt's file needs a session" "$(goes "$B/api/receipts/x")" "-> /login"
 check "posting to a forged one attaches nothing" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "origin: $B" -X POST -F "file=@/dev/null;filename=a.pdf" "$B/api/documents/upload/not.real")" "303 $B/upload/not.real?error=link"
 
+# Leave to store a file is signed here and sent nowhere, so the bucket the server is told of needn't exist.
+leave() { curl -s -w ' %{http_code}' -H "origin: $B" -H 'content-type: application/json' -X POST "$B/api/documents/upload" "$@" | sed -E 's/.*"key":"[0-9a-f]{40}\/[0-9a-f-]{36}".* /a key /; s/^\{.*\} //'; }
+check "leave to store a file needs a session" "$(leave -d '{}')" "401"
+check "…or a link that is ours" "$(leave -d '{"link":"not.real"}')" "403"
+check "…and isn't given to another site" "$(curl -s -o /dev/null -w '%{http_code}' -H 'origin: https://evil.example' -X POST -d '{}' "$B/api/documents/upload")" "403"
+
 echo "8. Where sign-in may send you"
 check "deep link survives sign-in" "$(signin google deep "$(ident g-1 existing@acme.test true 'Ex Isting')" /reports/pnl)" "$B/reports/pnl"
 check "off-site callbackURL refused" "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-forwarded-for: 10.8.0.1' -H 'content-type: application/json' -H "origin: $B" -X POST "$B/api/auth/sign-in/social" -d '{"provider":"google","callbackURL":"https://evil.example/x"}')" "403"
@@ -570,7 +577,9 @@ Q "INSERT INTO \"Transaction\" (id, \"workspaceId\", source, date, description, 
 check "a member writes a note on a transaction" "$(act clerk /transactions addNote '[{"transactionId":"t_noted","text":"What was this for?"}]') $(Q "SELECT who FROM \"TransactionNote\" WHERE \"transactionId\"='t_noted'")" "ok Clerk"
 note=$(Q "SELECT id FROM \"TransactionNote\" WHERE \"transactionId\"='t_noted'")
 check "…an accountant, who didn't write it, can't delete it" "$(act cpa /transactions deleteNote "[\"$note\"]")" "Only the person who wrote a note, or an owner, can delete it."
+check "someone who keeps the books may store a file" "$(leave -b "$TMP/clerk" -d '{}')" "a key 200"
 Q "UPDATE \"Membership\" SET role='VIEWER' WHERE \"workspaceId\"='ws_acme' AND \"userId\"=(SELECT id FROM \"User\" WHERE email='clerk@acme.test')" >/dev/null
+check "…a viewer may not store a file" "$(leave -b "$TMP/clerk" -d '{}')" "403"
 check "…a viewer reads it on the page" "$(curl -s -b "$TMP/clerk" "$B/transactions" | grep -c 'What was this for?')" "1"
 check "…and neither writes one nor deletes one, their own included" "$(act clerk /transactions addNote '[{"transactionId":"t_noted","text":"x"}]') $(act clerk /transactions deleteNote "[\"$note\"]") $(Q "SELECT count(*) FROM \"TransactionNote\"")" "You can view these books but not change them. An owner can change your access on Team. You can view these books but not change them. An owner can change your access on Team. 1"
 check "someone in one company has no Clients page" "$(goes -b "$TMP/cpa" "$B/clients")" "-> /"

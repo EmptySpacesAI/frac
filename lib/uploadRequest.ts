@@ -6,6 +6,7 @@ import { MAX_UPLOAD_BYTES } from "@/lib/documents";
 import { crossOrigin } from "@/lib/oauthHttp";
 import { readFormData } from "@/lib/requestBody";
 import { mayEdit, type Role } from "@/lib/roles";
+import { collectUploads } from "@/lib/uploadStore";
 
 // What every file upload from a signed-in page is held to before its own
 // route looks at it. These are routes rather than server actions because an
@@ -53,6 +54,10 @@ export async function readUpload(req: Request, limits: UploadLimits): Promise<Up
     return no(limits.notAForm ?? "Send the file as a form upload.", 400);
   }
   if (!form) return no(limits.tooBig, 413);
+  // A file sent ahead to the bucket is read back only now: whose it is and what they may do are known.
+  const files = await collectUploads(form, { userId: ctx.userId }, limits.maxBytes);
+  if (files === "size") return no(limits.tooBig, 413);
+  if (files === "missing") return no("That file didn't arrive. Try again.", 400);
   return { ok: true, ctx, form };
 }
 

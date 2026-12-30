@@ -20,13 +20,19 @@ process.env.TZ = "UTC";
 // policy has none.
 const DEV_EVAL = process.env.NODE_ENV === "production" ? "" : " 'unsafe-eval'";
 
+// The bucket a file goes to first, where there is one (lib/uploadStore.ts):
+// named at build time, and that bucket alone.
+const UPLOADS = process.env.UPLOADS_BUCKET_NAME
+  ? ` https://${process.env.UPLOADS_BUCKET_NAME}.s3.${process.env.UPLOADS_BUCKET_REGION || process.env.AWS_REGION}.amazonaws.com`
+  : "";
+
 const CSP = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${DEV_EVAL}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self'",
+  `connect-src 'self'${UPLOADS}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

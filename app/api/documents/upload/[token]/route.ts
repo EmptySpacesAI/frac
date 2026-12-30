@@ -7,6 +7,7 @@ import { crossOrigin } from "@/lib/oauthHttp";
 import { readFormData } from "@/lib/requestBody";
 import { readUploadToken, spendUploadLink, unspendUploadLink } from "@/lib/uploadLinks";
 import { recordActivity, txnLabel } from "@/lib/activity";
+import { collectUploads } from "@/lib/uploadStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +34,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
       return back("error=file");
     }
     if (!form) return back("error=size");
+    const files = await collectUploads(form, { link: token }, MAX_UPLOAD_BYTES);
+    if (files !== "ok") return back(files === "size" ? "error=size" : "error=file");
     const file = form.get("file");
     if (!(file instanceof File) || file.size === 0) return back("error=file");
     // Spent before the attach, so two uploads at once can't both use it; given

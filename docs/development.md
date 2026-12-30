@@ -121,7 +121,7 @@ on every pull request and every push to `main`, in parallel:
 - **`check`** — `tsc`, `check:workspace` (`scripts/checkWorkspaceFilters.ts`: raw SQL names the company on every ledger table), `check:actions` (`scripts/checkActionGuards.ts`: every export of a
   `"use server"` file reaches a `require…` guard from `lib/auth`, or is named there as an
   exception with its reason), `verify:wise`, `verify:categorize`, `verify:sync`,
-  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:classes`, `verify:statements`, `verify:tools`, `verify:invoices`, `verify:bills`, `verify:accrual`, `verify:inventory`, `verify:loans`, `verify:assets`, `verify:mileage`, `verify:recurring`, `verify:homeoffice`, `verify:demo`, `verify:reports`, `verify:ai`, `verify:api`, `verify:receipts`, `verify:referral`, `verify:db`, `plugin:package` (the ChatGPT plugin's skills still
+  `verify:ramp`, `verify:mercury`, `verify:simplefin`, `verify:company`, `verify:fiscal`, `verify:quickbooks`, `verify:movein`, `verify:classes`, `verify:statements`, `verify:tools`, `verify:invoices`, `verify:bills`, `verify:accrual`, `verify:inventory`, `verify:loans`, `verify:assets`, `verify:mileage`, `verify:recurring`, `verify:homeoffice`, `verify:demo`, `verify:reports`, `verify:ai`, `verify:api`, `verify:receipts`, `verify:uploads`, `verify:referral`, `verify:db`, `plugin:package` (the ChatGPT plugin's skills still
   name tools the server has), `next build`, and `scripts/checkClientBundle.mjs` (no
   server code reached a browser chunk). The suites with a database half run their pure
   half here and say the other was skipped.

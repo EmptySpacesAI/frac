@@ -23,6 +23,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { formatUSD } from "@/lib/money";
 import { formatInputDate } from "@/lib/period";
 import { ACTION_FAILED, runAction } from "@/lib/runAction";
+import { postForm } from "@/lib/uploadClient";
 import type { QboImportSummary } from "@/lib/quickbooksImport";
 
 /** `partial`: the import stopped partway, and what had landed is in the books. */
@@ -150,7 +151,7 @@ export default function ImportBooksButton({ workspaceId }: { workspaceId: string
       let refused: Refusal | null = null;
       const r = await runAction(
         async () => {
-          const res = await fetch("/api/quickbooks", { method: "POST", body });
+          const res = await postForm("/api/quickbooks", body);
           const json = (await res.json().catch(() => null)) as Answer | null;
           if (json && json.ok === false) refused = json;
           return json && typeof json.ok === "boolean" ? json : { ok: false as const, error: ACTION_FAILED };

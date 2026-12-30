@@ -18,6 +18,12 @@ anywhere else, use the images ([Deploying](deploying.md)).
   it is not committed. Write migrations as always ([Schema changes](database.md#schema-changes)).
 - **A request can be 6 MB.** `NEXT_PUBLIC_MAX_FILE_MB=5` makes every upload say so first
   (`lib/fileLimit.ts`); a photo over it is shrunk in the browser.
+- **The firewall reads what is posted, and can't be told what to skip.** It takes the metadata
+  in an ordinary PDF (`xmlns:x="adobe:ns:meta/"`) for cross-site scripting and answers 403
+  before the app is reached (rule `CrossSiteScripting_BODY`, seen 2026-12-30). So a file goes
+  from the browser to a private S3 bucket, and the app reads it from there and deletes it
+  (`lib/uploadStore.ts`, [The uploads bucket](#the-uploads-bucket)). What it refuses is
+  logged in `/aws/amplifygen3/frac/production/waf`.
 - **Work after the answer stops at about two minutes** (measured 2026-12-29). A sync or an
   import that outlasts it is cut off; run again, three minutes later at most
   (`LEASE_MINUTES` in `lib/syncWorkspace.ts`), it skips what is already in.
@@ -56,6 +62,22 @@ aws amplifygen3 db query 'select count(*) from "Workspace"' --app frac --env pro
 
 From far away each query is a round trip, so a long job (the demo's seed) takes minutes
 from a laptop and seconds from CI.
+
+## The uploads bucket
+
+One for each environment, `usefrac-uploads-preview` and `usefrac-uploads-production`: no public
+access, https only, `POST` from the app's own origin and no other (CORS), and a lifecycle rule
+that deletes anything a day old. A file is there for the seconds between the two requests.
+It is connected as an integration, which gives the app's role the bucket and the app
+`UPLOADS_BUCKET_NAME` and `UPLOADS_BUCKET_REGION` at the next deploy:
+
+```bash
+aws amplifygen3 integration connect s3 --name frac-uploads-production --id usefrac-uploads-production \
+  --prefix UPLOADS --app frac --env production
+```
+
+The build reads them too, for the one other origin the pages may reach (`connect-src` in
+`next.config.ts`).
 
 ## The free plan
 
