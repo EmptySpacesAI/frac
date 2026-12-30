@@ -42,6 +42,7 @@ backward-compatible ([Schema changes](database.md#schema-changes)).
 | `AI_MODEL`, `AI_DAILY_CALLS`, `AI_DAILY_TOKENS` | Optional: the model (default `claude-opus-5-5`), and what one company may use in a day (default 200 calls, 500,000 tokens) ([What it costs](ai.md#what-it-costs)) |
 | `AI_USER_DAILY_CALLS`, `AI_USER_DAILY_TOKENS`, `AI_SERVER_DAILY_CALLS`, `AI_SERVER_DAILY_TOKENS` | Optional: what one person may use in a day over all their companies (default 600 calls, 1,500,000 tokens), and what the whole server may (default 10,000 calls, 25,000,000 tokens) ([What it costs](ai.md#what-it-costs)) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Mail the create-account and set-password links; without the key `/login` offers neither. `EMAIL_FROM` must be on the domain verified in Resend — the default is Frac's own |
+| `UPLOADS_BUCKET_NAME`, `UPLOADS_BUCKET_REGION` | Only behind a firewall that refuses files in a request, as Amplify's does: an S3 bucket the browser sends them to first, set at build time too ([The uploads bucket](amplify.md#the-uploads-bucket)). Unset, files are posted to the app |
 | `GOOGLE_CLIENT_ID` / `_SECRET` | The Google button appears only when both keys are set ([Setting up Google](sign-in.md#setting-up-google)) |
 
 `instrumentation.ts` checks them when the server starts in production. It **refuses to

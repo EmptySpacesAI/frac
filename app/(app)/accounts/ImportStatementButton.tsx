@@ -19,6 +19,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { ACTION_FAILED, runAction, toastError } from "@/lib/runAction";
+import { postForm } from "@/lib/uploadClient";
 
 type Imported = {
   ok: true;
@@ -68,7 +69,7 @@ export default function ImportStatementButton({ accountId, accountName }: { acco
       body.set("file", f);
       const r = await runAction(
         async () => {
-          const res = await fetch("/api/statements", { method: "POST", body });
+          const res = await postForm("/api/statements", body);
           const json = (await res.json().catch(() => null)) as Imported | StillImporting | { ok: false; error: string } | null;
           return json && typeof json.ok === "boolean" ? json : { ok: false as const, error: ACTION_FAILED };
         },

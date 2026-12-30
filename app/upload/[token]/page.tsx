@@ -11,6 +11,7 @@ import { displayCents } from "@/lib/feedSigns";
 import { single } from "@/lib/searchParams";
 import { readUploadToken } from "@/lib/uploadLinks";
 import FileField from "./FileField";
+import UploadForm from "./UploadForm";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Attach a file", robots: { index: false } };
@@ -25,8 +26,8 @@ const ERRORS: Record<string, string> = {
 };
 
 // Where an assistant sends someone to attach a receipt it can't carry itself
-// (lib/uploadLinks.ts, S73). The link is the authority: no sign-in. A plain
-// form, so it works on a phone with nothing but a file picker.
+// (lib/uploadLinks.ts, S73). The link is the authority: no sign-in. It works on
+// a phone with nothing but a file picker, and without script.
 export default async function UploadPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: SP }) {
   const [{ token }, sp] = await Promise.all([params, searchParams.then(single)]);
   const claim = await readUploadToken(token);
@@ -79,7 +80,7 @@ export default async function UploadPage({ params, searchParams }: { params: Pro
             </Alert>
           )}
           {claim.ok && txn && (
-            <form action={`/api/documents/upload/${token}`} method="post" encType="multipart/form-data" className="space-y-3">
+            <UploadForm token={token}>
               {/* What is taken is said before a file is picked, not only after one is refused. */}
               <div className="space-y-1.5">
                 <label htmlFor="upload-file" className="block font-medium">
@@ -101,7 +102,7 @@ export default async function UploadPage({ params, searchParams }: { params: Pro
               <Button type="submit" className="w-full">
                 Attach
               </Button>
-            </form>
+            </UploadForm>
           )}
         </CardContent>
       </Card>

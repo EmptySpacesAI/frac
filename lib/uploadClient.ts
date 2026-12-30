@@ -39,6 +39,40 @@ export async function fit(file: File): Promise<File> {
   }
 }
 
+type Stored = { ok: true; stored: { url: string; fields: Record<string, string>; key: string } | null } | { ok: false; error: string };
+
+/**
+ * Posts a form with files in it to one of the app's upload routes. Where the
+ * host's firewall reads what is sent, each file goes to a bucket first and the
+ * form names it (lib/uploadStore.ts). `link` is an upload link's token, for
+ * its page, which has no session. An answer that isn't a route's own is one
+ * that came before it: the caller reads it as it would the route's.
+ */
+export async function postForm(url: string, form: FormData, link?: string): Promise<Response> {
+  const files = [...form.entries()].filter((e): e is [string, File] => e[1] instanceof File && e[1].size > 0);
+  for (const [field, file] of files) {
+    const asked = await fetch("/api/documents/upload", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ link }),
+    });
+    if (!asked.ok || asked.redirected) return asked;
+    const said = (await asked.json()) as Stored;
+    if (!said.ok || !said.stored) break;
+    const { url: bucket, fields, key } = said.stored;
+    const body = new FormData();
+    for (const [k, v] of Object.entries(fields)) body.set(k, v);
+    // Last: S3 ignores what follows the file.
+    body.set("file", file);
+    const put = await fetch(bucket, { method: "POST", body });
+    if (!put.ok) throw new Error(`The bucket answered ${put.status}.`);
+    form.delete(field);
+    form.set(`${field}.key`, key);
+    form.set(`${field}.name`, file.name);
+  }
+  return fetch(url, { method: "POST", body: form });
+}
+
 /**
  * Posts one file, with the fields that say what it is for. For runAction, which toasts what went wrong.
  * `isNew` is false when the route already held this very file (receipts say so).
@@ -49,7 +83,7 @@ export async function sendFile(url: string, picked: File, fields: Record<string,
   const body = new FormData();
   for (const [k, v] of Object.entries(fields)) body.set(k, v);
   body.set("file", file);
-  const res = await fetch(url, { method: "POST", body });
+  const res = await postForm(url, body);
   // A lapsed session is a 401 (or a redirect to the sign-in page), not a
   // connection problem (A5-33).
   if (res.status === 401 || (res.redirected && new URL(res.url).pathname === "/login")) {
