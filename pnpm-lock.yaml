@@ -7,7 +7,7 @@ settings:
 overrides:
   next>postcss: ^8.5.23
   '@aws-amplifygen3/auth-js>better-auth': '>=1.7.16 <2'
-  deepmerge-ts@7: '>=8.0.0 <9'
+  deepmerge-ts@7: '>=8.0.3 <9'
   effect@3: '>=3.22.1 <4'
   es-toolkit@1: '>=1.53.1 <2'
   postcss-selector-parser@7: '>=7.1.8 <8'
