@@ -342,7 +342,7 @@ chart from it; `pnpm run verify:company` holds all of it.
   mid-year, a reclassification, or anything with a bank line stays in the statements;
   so does a closing entry that also moves other equity (the 3950 clean-up), which the
   Journal flags "Closes the year twice" — book the equity move as its own entry.
-- **Books against the bank** (Integrations, `lib/reconcile.ts`). Brex, Mercury and Wise report
+- **Books against the bank** (Integrations, `lib/reconcile.ts`). Brex, Mercury, Meow and Wise report
   their balances on every sync (`WorkspaceSettings.reportedBalances`); each bank
   account's balance in the books sits beside the bank's, in the account's own
   currency, and the Overview says when they disagree — the one control a company
@@ -350,7 +350,7 @@ chart from it; `pnpm run verify:company` holds all of it.
   account did, is one click: an opening balance the day before the first imported
   row, against `3950 Opening Balance Equity` for the CPA to reclassify (the cash-flow
   statement counts it in opening cash, not as money raised). A bank that
-  reports no balance (Meow, any added by hand) is matched from a statement on its
+  reports no balance (any added by hand, or Meow on a key without `accounts:balances`) is matched from a statement on its
   ledger page ("Match a statement"); `set_opening_balance` is the same for an
   assistant. Wise's first sync reaches back ten years; Meow's one (its API's reach
   isn't verified), so a Meow account older than that needs its statement matched.

@@ -895,7 +895,7 @@ export function registerWriteTools(tool: Registrar, ctx: McpContext): void {
       description:
         "Books the difference between what a bank statement says an account held at the end of a day and what " +
         `the books say, as an opening balance that day against 3950 Opening Balance Equity — for a bank ${BRAND.name} ` +
-        "has no balance feed for (Meow, SVB) or a history that starts after the account did. " +
+        "has no balance feed for (SVB, say) or a history that starts after the account did. " +
         "get_company_overview's books_vs_bank shows where the books and the banks disagree. USD accounts only. " +
         "Returns the difference booked, positive, and whether it raised or lowered the account's balance.",
       input: {

@@ -82,7 +82,7 @@ const OpeningInput = z.object({
 /**
  * "The bank's statement said $X on this day": books the difference from the
  * books as an opening balance (lib/reconcile.ts). For a bank Frac has no
- * balance feed for — Meow, SVB — or a history that starts late.
+ * balance feed for — SVB, say — or a history that starts late.
  */
 export async function setOpeningBalance(
   raw: unknown

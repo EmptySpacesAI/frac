@@ -43,8 +43,8 @@ export default function Reconciliation({
       </div>
       <p className="mb-3 text-sm text-muted-foreground">
         Each bank&rsquo;s balance in your books beside the one the bank reported on its last sync. Banks that
-        don&rsquo;t report one (Meow, and any you add by hand) can be set from a statement on the account&rsquo;s
-        page.
+        don&rsquo;t report one (any you add by hand, or Meow with a key that lacks accounts:balances) can be set from
+        a statement on the account&rsquo;s page.
       </p>
       <Card className="gap-0 overflow-hidden py-0">
         <Table aria-label="Books against the bank">

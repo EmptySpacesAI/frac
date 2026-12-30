@@ -46,7 +46,8 @@ import { overviewFigures } from "@/lib/overview";
 import { overviewSetup, unfinishedSetup } from "@/lib/setup";
 import { attachDocument } from "@/lib/documents";
 import { pruneStalePendingCardRows, settlePendingCardRows } from "@/lib/sync";
-import { withSyncLock } from "@/lib/syncWorkspace";
+import { meowBalanceWait } from "@/lib/syncMeow";
+import { syncProvider, withSyncLock } from "@/lib/syncWorkspace";
 import { bookOpeningBalance, bookOpeningFromReported, reconciliation } from "@/lib/reconcile";
 import { parseMoneyInput } from "@/lib/money";
 import { claimExport, ExportRefused, exportReport, generalLedgerCsv, journalCsv, snapshotParts, toCsv } from "@/lib/exports";
@@ -1329,6 +1330,77 @@ async function main() {
   check("…after which the books match the bank", (await reconciliation(db)).find((r) => r.code === "1010")?.differenceCents === 0);
   check("the trial balance proves out", await balanced(db));
   check("money typed as text parses strictly", parseMoneyInput("1,234.50") === 123450 && parseMoneyInput("$12") === 1200 && parseMoneyInput("12abc") === null && parseMoneyInput("1.234,50") === null && parseMoneyInput("1e5") === null && parseMoneyInput("10.005") === null && parseMoneyInput("(50.00)") === null && parseMoneyInput("(50.00)", { allowNegative: true }) === -5000);
+
+  console.log("\n— Meow's balance, read on every sync —");
+  {
+    const before = await db.workspaceSettings.findFirstOrThrow({ select: { reportedBalances: true } });
+    const realFetch = globalThis.fetch;
+    const deposit = (accountId: string, currencyCode: string) => ({ depositAccount: { accountId, currency: { currencyCode } } });
+    const asked: string[] = [];
+    let rowsFail = false;
+    const answers: Record<string, () => Response | Promise<Response>> = {};
+    const balance = (currentBalance: number | null) => () => Response.json({ depositAccount: { currentBalance, availableBalance: 1 } });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname.replace("/v1/accounts", "");
+      if (path === "") return Response.json({ accounts: [deposit("chk", "USD"), deposit("sav", "USD"), deposit("eur", "EUR")] });
+      if (path.endsWith("/transactions")) return rowsFail ? Response.json({ message: "no" }, { status: 400 }) : Response.json({ transactions: [] });
+      asked.push(path);
+      return answers[path]();
+    }) as typeof fetch;
+    const sync = async () => syncProvider(db, "meow", await workspaceSettings(db));
+    const meowRow = async () => (await reconciliation(db)).find((r) => r.code === "1020");
+    const brexStays = async () => (await reconciliation(db)).find((r) => r.code === "1010")?.bankCents === brexBooks + 1_000_000;
+    try {
+      await updateWorkspaceSettings(db, { meowApiKey: "fixture-meow-key", meowEntityId: null, meowLastSyncAt: null });
+      Object.assign(answers, { "/chk": balance(1234.56), "/sav": balance(0.1) });
+      await sync();
+      check("1020's bank figure is the sum of the dollar accounts' posted balances", (await meowRow())?.bankCents === 123_466, JSON.stringify(await meowRow()));
+      check("…the account in euros isn't asked about, nor counted", asked.sort().join() === "/chk,/sav", asked.join());
+      check("…and another bank's figure is kept", await brexStays());
+
+      Object.assign(answers, { "/chk": balance(0), "/sav": balance(0) });
+      await sync();
+      check("an empty account is a balance of zero, not a missing one", (await meowRow())?.bankCents === 0, JSON.stringify(await meowRow()));
+
+      answers["/sav"] = balance(null);
+      const noScope = await sync();
+      check("a key without accounts:balances: no figure rather than part of one or an old one", ((await meowRow())?.bankCents ?? null) === null, JSON.stringify(await meowRow()));
+      check("…which isn't a sync error, and leaves another bank's figure", !noScope?.meow?.errors.some((e) => /balance/i.test(e)) && (await brexStays()), JSON.stringify(noScope?.meow?.errors));
+
+      answers["/sav"] = balance(5);
+      await sync();
+      answers["/sav"] = () => Response.json({ message: "account is closed" }, { status: 404 });
+      const failed = await sync();
+      check("a balance that can't be read takes the old figure out and doesn't hold the sync back", ((await meowRow())?.bankCents ?? null) === null && !!failed?.meow?.fetchedThrough, JSON.stringify(failed?.meow));
+
+      answers["/sav"] = balance(5);
+      await sync();
+      rowsFail = true;
+      const noRows = await sync();
+      rowsFail = false;
+      check("rows that couldn't be fetched: no figure, so what they'd book isn't offered as an opening balance", ((await meowRow())?.bankCents ?? null) === null && noRows?.meow?.fetchedThrough === null, JSON.stringify(noRows?.meow));
+
+      answers["/sav"] = balance(5);
+      await sync();
+      answers["/sav"] = () => new Promise<Response>(() => {});
+      const wait = meowBalanceWait.ms;
+      meowBalanceWait.ms = 50;
+      const stalled = await sync().finally(() => (meowBalanceWait.ms = wait));
+      check("a balance that never answers doesn't hold the sync up: no figure, and the cursor moves", ((await meowRow())?.bankCents ?? null) === null && !!stalled?.meow?.fetchedThrough, JSON.stringify(stalled?.meow));
+
+      answers["/sav"] = async () => {
+        await updateWorkspaceSettings(db, { meowApiKey: "another-key" });
+        return balance(5)();
+      };
+      await sync();
+      check("a key replaced while the sync ran writes no balance", ((await meowRow())?.bankCents ?? null) === null, JSON.stringify(await meowRow()));
+    } finally {
+      globalThis.fetch = realFetch;
+      await db.workspaceSettings.updateMany({
+        data: { reportedBalances: before.reportedBalances ?? {}, meowApiKey: null, meowLastSyncAt: null, meowLastAttemptAt: null, meowLastError: null },
+      });
+    }
+  }
 
   console.log("\n— a move between two accounts at one bank is a transfer (S12) —");
   const toVault = await feedTxn("v-out", "TRANSFER TO VAULT", -300_000, "2026-09-16");

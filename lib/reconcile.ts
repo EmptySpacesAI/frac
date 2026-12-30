@@ -12,9 +12,9 @@ import { companyToday } from "@/lib/companyClock";
 // Do the books match the bank? The one control a company with no bookkeeper
 // most needs (sweep S9): a truncated pull, a row that never booked, a
 // history that starts after the account did, a transfer categorised twice —
-// each shows up first as a bank balance the books disagree with. Brex, Mercury and Wise
+// each shows up first as a bank balance the books disagree with. Brex, Mercury, Meow and Wise
 // report their balances on every sync (lib/syncWorkspace.ts stores them); for
-// a bank without one (Meow, SVB), a person types the statement's.
+// a bank without one (SVB, a Meow key without the balances scope), a person types the statement's.
 //
 // And the fix for the commonest cause, history that starts late (S8): an
 // opening balance, booked once against 3950 Opening Balance Equity, dated so

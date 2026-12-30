@@ -141,6 +141,17 @@ export const meow = {
     throw new Error("Meow kept returning more account pages; stopped after 20.");
   },
 
+  /**
+   * What the account holds in posted transactions, in decimal dollars, which
+   * is what the sync books. Null when Meow gives none: a key without the
+   * accounts:balances scope gets null here, not a refusal.
+   */
+  async currentBalance(apiKey: string, accountId: string, entityId?: string | null): Promise<number | null> {
+    const res = await get<{ depositAccount?: { currentBalance?: unknown } | null }>(apiKey, `/accounts/${encodeURIComponent(accountId)}`, entityId);
+    const balance = res.depositAccount?.currentBalance;
+    return typeof balance === "number" ? balance : null;
+  },
+
   // The caps and the repeated-offset guard are the shared walk's (lib/http.ts → walkPages).
   listTransactions(
     apiKey: string,
