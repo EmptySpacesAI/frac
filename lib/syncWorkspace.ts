@@ -366,11 +366,16 @@ export async function syncProvider(
     // The entity too: saveMeowKey resets the cursor when it changes.
     const same = async (reader: TenantDb) => (await sameCredential(reader, "meowApiKey", apiKey)) && (await samePlain(reader, { meowEntityId: entityId }));
     const meow = await syncMeow(db, apiKey, entityId, { since: meowSince(s.meowLastSyncAt), current: () => same(db) });
-    const keep = meow.fetchedThrough && (await same(db));
-    await updateWorkspaceSettings(db, {
-      ...(keep ? { meowLastSyncAt: meow.fetchedThrough } : {}),
-      meowLastAttemptAt: attemptedAt,
-      meowLastError: syncProblem(meow.errors),
+    await record(db, !!meow.reported || !!meow.unreported, async (reader) => {
+      const still = await same(reader);
+      return {
+        ...(meow.fetchedThrough && still ? { meowLastSyncAt: meow.fetchedThrough } : {}),
+        meowLastAttemptAt: attemptedAt,
+        meowLastError: syncProblem(meow.errors),
+        ...((meow.reported || meow.unreported) && still
+          ? { reportedBalances: await withReported(reader, meow.reported ?? [], meow.unreported) }
+          : {}),
+      };
     });
     return { meow };
   } catch (e) {

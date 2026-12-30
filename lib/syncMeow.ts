@@ -3,7 +3,7 @@ import { meow, type MeowDepositTxn } from "@/lib/meow";
 import type { JournalLineInput } from "@/lib/journal";
 import type { Categorizer } from "@/lib/categorize";
 import { bookFeedTransactions, type FeedBooking } from "@/lib/feedBooking";
-import { credentialChanged, existingExternalIds, loadAccountsAndCategorizer, type AccountRow, type SyncOptions } from "@/lib/sync";
+import { credentialChanged, existingExternalIds, loadAccountsAndCategorizer, type AccountRow, type ReportedBalance, type SyncOptions } from "@/lib/sync";
 import { PAST_PULL_CAP } from "@/lib/http";
 import { paysBrexCard } from "@/lib/feedSigns";
 import { bankDay, DAY_MS } from "@/lib/period";
@@ -30,6 +30,14 @@ export type MeowSyncResult = {
   errors: string[];
   /** See SyncResult.fetchedThrough in lib/sync.ts. */
   fetchedThrough: Date | null;
+  /** What Meow says 1020 holds now (lib/reconcile.ts). */
+  reported?: ReportedBalance[];
+  /**
+   * 1020, when Meow gave no figure for it this time, or some of its rows are
+   * left for the next sync: the caller takes the earlier one out, or the books would be
+   * compared with an old balance.
+   */
+  unreported?: string[];
 };
 
 export type MeowCtx = {
@@ -111,6 +119,14 @@ export function meowAmountCents(t: MeowDepositTxn): number {
 export const MEOW_HISTORY_DAYS = 365;
 
 /**
+ * How long the balances may take once the rows are in. A stalled one runs to
+ * three 30-second timeouts (lib/http.ts), and nothing books until it's done:
+ * most of the two minutes Amplify gives a whole sync (docs/amplify.md). An
+ * object, so verify:ledger can shorten it.
+ */
+export const meowBalanceWait = { ms: 10_000 };
+
+/**
  * The accounts whose rows book. Every Meow row books to 1020 as US dollars,
  * which is all Meow says it holds; an account that says otherwise is left out
  * and said, each sync, rather than booked at one for one. The cursor isn't
@@ -165,6 +181,21 @@ export async function syncMeow(
   const { dollars, notes } = meowDollarAccounts(accounts);
   res.errors.push(...notes);
 
+  // Every booked account books to 1020, so Meow's figure for 1020 is their
+  // sum — when every one of them gave a balance (as Brex's, S9). A balance
+  // that couldn't be read is logged, not a sync error: the rows still book,
+  // and an account that never gives one (closed, say) would be an error on
+  // every sync.
+  const readBalances = Promise.all(
+    dollars.map((a) =>
+      meow.currentBalance(apiKey, a.accountId, entityId).catch((e) => {
+        console.warn("[sync] meow balance:", e instanceof Error ? e.message : String(e));
+        return null;
+      })
+    )
+  );
+
+  let listingFailed = false;
   const txnsByAccount = await Promise.all(
     dollars.map(async (a) => {
       try {
@@ -176,12 +207,38 @@ export async function syncMeow(
         }
         return { id: a.accountId, items: pulled.items };
       } catch (e) {
+        listingFailed = true;
         res.fetchedThrough = null;
         res.errors.push(`txns ${a.accountId}: ${e instanceof Error ? e.message : String(e)}`);
         return { id: a.accountId, items: [] as MeowDepositTxn[] };
       }
     })
   );
+
+  // Nor with an account's rows still to come: the balance beside books without
+  // them offers the gap as an opening balance (lib/reconcile.ts), and the next
+  // sync books those rows on top of it.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Array<number | null>>((resolve) => {
+    timer = setTimeout(() => {
+      console.warn("[sync] meow balance: too slow, left for the next sync");
+      resolve(dollars.map(() => null));
+    }, meowBalanceWait.ms);
+  });
+  const balances = await Promise.race([readBalances, late]);
+  clearTimeout(timer);
+  if (!listingFailed && balances.length > 0 && balances.every((b) => b !== null)) {
+    res.reported = [
+      {
+        accountId: ctx.meowChecking,
+        cents: balances.reduce((sum, b) => sum + toCents(b), 0),
+        currency: "USD",
+        asOf: startedAt.toISOString(),
+      },
+    ];
+  } else {
+    res.unreported = [ctx.meowChecking];
+  }
 
   // Each row with the deposit account it came from: several of them book to
   // 1020, and a move between two pairs as a transfer by this (S12).
@@ -226,7 +283,12 @@ export async function syncMeow(
   const wrote = await bookFeedTransactions(db, bookings);
   // A row that failed for a reason that may pass holds the cursor, so the
   // next sync pulls it again (sweep S11).
-  if (wrote.retry) res.fetchedThrough = null;
+  // And so has no figure to compare with until then, as above.
+  if (wrote.retry) {
+    res.fetchedThrough = null;
+    delete res.reported;
+    res.unreported = [ctx.meowChecking];
+  }
   res.created += wrote.created;
   res.errors.push(...wrote.errors.map((e) => `${e.externalId}: ${e.error}`));
   return res;
